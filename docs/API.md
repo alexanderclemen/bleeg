@@ -22,6 +22,7 @@ File only the parts that are needed are read, so long recordings don't have to f
 | `stretches(text, notes?)` | when the annotations with this text hold, as pairs of start and end |
 | `epochs({ events, before, after, baseline, reject, channels, notes, ...filters })` | the time around every annotation with one of these texts, epochs × lines × samples; 0.2 s before to 0.8 s after |
 | `average(…)` | the mean of those epochs and its standard error, with the same options |
+| `trials({ events, windows, …the options of epochs })` | one row per event with the mean over `windows` of seconds, such as `[[0.3, 0.5]]`; `toCSV(name)` writes the table for mixed models in R |
 | `ica({ channels, from, to, components, seed, eog, ecg, ...filters })` | independent components, by default of all head electrodes above 1 Hz, and which look like blinks or heartbeats |
 | `toSVG({ channels, from, to, width, row, scale, negativeUp, ...filters })` | a page of traces |
 | `deidentify({ keepDate, removeNotes })` | a cleaned copy as a Blob, for EDF and BDF |
@@ -40,6 +41,9 @@ These work on arrays and need no recording:
 | `tTest(a, b?, { paired })` | t, two-sided p and degrees of freedom: against 0, two groups (Welch) or pairs |
 | `fdr(p)` | p adjusted after Benjamini and Hochberg |
 | `clusterTest(a, b?, { lines, neighbours, threshold, permutations, seed, paired })` | the cluster permutation test |
+| `effectSize(a, b?, { paired, level })` | the difference, Cohen's d and Hedges' g, with 95 % intervals |
+| `anova(groups, { within })` | analysis of variance: F, p, partial eta squared, and p after Greenhouse and Geisser, for every effect |
+| `anovaClusterTest(groups, { within, effect, …the options of clusterTest })` | the cluster permutation test of one of these effects |
 | `neighbours(names)`, `place(name)` | which electrodes are next to each other, and where one sits |
 | `topography(values, names, { title, unit, kind, limit, size })` | a map of the head as SVG |
 
@@ -50,6 +54,15 @@ const table = e => ({ data: e.data, count: e.count, size: e.lines.length * e.tim
 const a = await recording.epochs({ events: 'T1' }), b = await recording.epochs({ events: 'T2' });
 const pairs = await neighbours(a.lines.map(l => l.label));
 const { clusters } = await clusterTest(table(a), table(b), { lines: a.lines.length, neighbours: pairs });
+```
+
+For an analysis of variance, give one table per group of people. With factors inside people, `within` names them (two at most) and each group is a list of
+tables, one per condition with the same people in the same order; the last factor changes fastest. This asks whether two groups differ in what a word does:
+
+```js
+const design = { within: { word: 2 } }, groups = [[youngReal, youngNonsense], [oldReal, oldNonsense]];
+const { group, word, 'group:word': both } = await anova(groups, design);
+const { clusters } = await anovaClusterTest(groups, { ...design, effect: 'group:word', lines: 64, neighbours: pairs });
 ```
 
 Everything that can go wrong with a file throws an `EegError` with a `code` and a `message` that can be shown to people.

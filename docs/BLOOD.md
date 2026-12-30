@@ -13,8 +13,8 @@ each function are the reference.
 | `spectrum.blood` | power per frequency: `welch`, `Spectrum.band`, `stretches` |
 | `pauses.blood` | interrupted recordings: `Recording.settle`, `Recording.elapsed` |
 | `brainvision.blood` | BrainVision headers and markers: `is_brainvision`, `brainvision_files`, `Recording.markers` |
-| `epochs.blood` | epochs and their mean: `plan_epochs`, `epochs`, `Mean` |
-| `stats.blood` | `t_test`, `fdr`, `cluster_test` |
+| `epochs.blood` | epochs and their mean: `plan_epochs`, `epochs`, `Mean`, `window_means` |
+| `stats.blood`, `effect.blood`, `anova.blood` | `t_test`, `fdr`, `cluster_test`; `effects`; `anova`, `anova_clusters` |
 | `ica.blood` | independent components: `ica` |
 | `places.blood`, `topography.blood` | electrode places, `neighbours`, and maps of the head: `topography` |
 | `picture.blood` | a page as SVG: `Recording.svg` |
@@ -39,7 +39,12 @@ epochs kept and dropped, and why, appears on the terminal and not in the table.
 `--reference ears` finds A1 and A2, M1 and M2, LM and RM, or EARL and EARR.
 
 `compare` tests whether two events differ, and roughly where. Neighbouring electrodes are joined into clusters, bipolar lines aren't. All clusters are listed, also those with a large p.
-A mass above 0 means that the first event is higher.
+A mass above 0 means that the first event is higher. With three events or more it is an analysis of variance and the mass a sum of F.
+
+`trials FILE OUT --events A,B --window 0.3:0.5` writes the mean of every channel over that time, one row per event. Dropped events keep their row, so the
+table fits a list of trials from elsewhere row by row. `effect` takes the same options and tells how large the difference is: in µV, as Cohen's d and as Hedges' g, with 95 %
+intervals. Choose the window before you look at the data, or the effect comes out too large.
+Both work on one recording. For many people, join the tables in R ([example](../examples/README.md#mixed-models-in-r)).
 
 `ica FILE OUT.csv` writes the components with their maps, `ica FILE OUT.edf --remove blinks` a copy without them. A copy keeps its format,
 so its name has to end like the original's: `.edf` or `.bdf`. `map` draws the tables of `bands`, `average` and `ica`.

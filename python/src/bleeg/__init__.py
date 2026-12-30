@@ -7,7 +7,7 @@
 
 The work is done by the same WebAssembly engine that the JavaScript library uses, run by wasmtime.
 """
-from ._epochs import Average, Dropped, Epochs, Event
+from ._epochs import Average, Dropped, Epochs, Event, Trials
 from ._errors import EegError
 from ._ica import Ica, Likeness
 from ._places import neighbours, place, topography
@@ -22,10 +22,25 @@ from ._recording import (
     open_sample,
 )
 from ._spectrum import BANDS, Spectrum, spectrum
-from ._stats import Cluster, ClusterTest, TTest, cluster_test, fdr, t_test
+from ._stats import (
+    Anova,
+    AnovaClusterTest,
+    Cluster,
+    ClusterTest,
+    EffectSize,
+    TTest,
+    anova,
+    anova_cluster_test,
+    cluster_test,
+    effect_size,
+    fdr,
+    t_test,
+)
 
 __all__ = [
     "BANDS",
+    "Anova",
+    "AnovaClusterTest",
     "Average",
     "Channel",
     "Cluster",
@@ -33,6 +48,7 @@ __all__ = [
     "Difference",
     "Dropped",
     "EegError",
+    "EffectSize",
     "Epochs",
     "Event",
     "Ica",
@@ -43,7 +59,11 @@ __all__ = [
     "Samples",
     "Spectrum",
     "TTest",
+    "Trials",
+    "anova",
+    "anova_cluster_test",
     "cluster_test",
+    "effect_size",
     "fdr",
     "neighbours",
     "open",

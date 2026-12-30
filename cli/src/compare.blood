@@ -1,6 +1,6 @@
 namespace bleeg_cli
 
-// Where two conditions differ, as a table of clusters.
+// Where conditions differ, as a table of clusters.
 
 /// What makes this test weaker than it looks: channels that can't join others, and too few orders for a small p.
 fn caveats(lines: u64, neighbours: Vec<(u32, u32)>, orders: u64, exact: bool) -> str {
@@ -25,14 +25,20 @@ test "what makes a comparison weak is said" {
     assert caveats(1, [], 10, true) == "with 10 orders no p can be below 0.1, so this can't show a difference; it needs more epochs"
 }
 
-/// Epochs × lines × samples of two conditions; `names` are the lines and `times` the samples in seconds. A mass above
-/// 0 is where the first condition is higher.
-priv fn clusters_table(a: [f64], b: [f64], names: Vec<str>, times: Vec<f64>, neighbours: Vec<(u32, u32)>, o: Options) -> Vec<u8> needs { std.sys.Stdio } fails { Wrong } {
+/// Epochs × lines × samples of each condition behind the last, `groups` says how many epochs each has; `names` are the
+/// lines and `times` the samples in seconds. With two conditions a mass above 0 is where the first one is higher.
+priv fn clusters_table(data: [f64], groups: Vec<u64>, names: Vec<str>, times: Vec<f64>, neighbours: Vec<(u32, u32)>, o: Options) -> Vec<u8> needs { std.sys.Stdio } fails { Wrong } {
     if o.permutations < 1.0 || o.permutations > 100000000.0 || o.permutations != o.permutations.floor() { fail Wrong { why: "--permutations has to be a whole number between 1 and 100000000" } }
     let search = bleeg.ClusterSearch { lines: names.len(), neighbours: neighbours.clone(), threshold: o.threshold, permutations: o.permutations.to_u64(), seed: o.seed }
-    let r = bleeg.cluster_test(a, b, names.len() * times.len(), .Groups, search) catch { e => fail wrong(e) }
+    let size = names.len() * times.len()
+    let two = groups.len() == 2
+    let r = if two {
+        bleeg.cluster_test(data[0..groups[0] * size], data[groups[0] * size..data.len()], size, .Groups, search) catch { e => fail wrong(e) }
+    } else {
+        bleeg.anova_clusters(data, size, bleeg.Subjects { groups: groups.clone() }, bleeg.Factors { group: true }, search) catch { e => fail wrong(e) }
+    }
     let sure = r.clusters.filter { c => c.p <= 0.05 }.len()
-    std.sys.Stdio.eprintln("${r.clusters.len()} ${if r.clusters.len() == 1 { "cluster" } else { "clusters" }} of t beyond ${r.threshold}, $sure with p up to 0.05, from ${if r.exact { "all " } else { "" }}${r.permutations} orders of the epochs")
+    std.sys.Stdio.eprintln("${r.clusters.len()} ${if r.clusters.len() == 1 { "cluster" } else { "clusters" }} of ${if two { "t" } else { "F" }} beyond ${r.threshold}, $sure with p up to 0.05, from ${if r.exact { "all " } else { "" }}${r.permutations} orders of the epochs")
     let note = caveats(names.len(), neighbours, r.permutations, r.exact)
     if note.len() > 0 { std.sys.Stdio.eprintln(note) }
     let out = std.bytes.Bytes.new()
@@ -46,16 +52,24 @@ priv fn clusters_table(a: [f64], b: [f64], names: Vec<str>, times: Vec<f64>, nei
     std.bytes.Bytes.into_vec(move out)
 }
 
-/// The clusters between the epochs of two events, heaviest first, each with the times of its first and last sample.
+/// The clusters between the epochs of two or more events, heaviest first, each with the times of its first and last sample.
 fn compare_table(path: str, file: Opened, m: bleeg.Montage, o: Options) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
     let r = file.r.clone()
     let (notes, texts): (Vec<bleeg.Note>, Vec<str>) = events_in(path, file, o)?
-    if texts.len() != 2 { fail Wrong { why: "compare needs two annotations: --events A,B" } }
-    let a = cut(path, r, m, o, notes.filter { n => n.text == texts[0] }, .Data)?
-    tally(texts[0], a, o.reject)
-    let b = cut(path, r, m, o, notes.filter { n => n.text == texts[1] }, .Data)?
-    tally(texts[1], b, o.reject)
+    if texts.len() < 2 { fail Wrong { why: "compare needs two annotations or more: --events A,B" } }
+    let groups: Vec<u64> = []
+    let data: Vec<f64> = []
+    let shape = bleeg.Shape { first: 0, size: 0 }
+    let rate = 1.0
+    for t in texts {
+        let c = cut(path, r, m, o, notes.filter { n => n.text == t }, .Data)?
+        tally(t, c, o.reject)
+        shape = c.shape
+        rate = c.rate
+        groups.push(c.kept.len())
+        for v in c.data { data.push(v) }
+    }
     let names: Vec<str> = [r.trace_name(t) for t in m.traces]
-    let times: Vec<f64> = [seconds_of(a.shape, i, a.rate) for i in 0..a.shape.size]
-    clusters_table(a.data, b.data, names, times, bleeg.neighbours([bleeg.short_name(n) for n in names]), o)?
+    let times: Vec<f64> = [seconds_of(shape, i, rate) for i in 0..shape.size]
+    clusters_table(data, groups, names, times, bleeg.neighbours([bleeg.short_name(n) for n in names]), o)?
 }

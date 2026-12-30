@@ -16,8 +16,11 @@ Tables are written as CSV and pictures as SVG. Every table has a line of names o
   bands FILE OUT [options]     power in delta, theta, alpha, beta and gamma, and the share of each
   average FILE OUT [options]   mean of the epochs around annotations (ERP), and its standard error
   epochs FILE OUT [options]    every epoch by itself
+  trials FILE OUT [options]    one row per event with the mean over a window of time, ready for mixed models in R
+  effect FILE OUT [options]    how large the difference between two events is in such a window (Cohen's d and intervals)
   map TABLE OUT [options]      maps of the head from a table that bands, average or ica wrote
-  compare FILE OUT [options]   whether the epochs of two events differ, and roughly where (cluster permutation test)
+  compare FILE OUT [options]   whether the epochs of two or more events differ, and roughly where (cluster permutation
+                               test on t, with three or more events on F of an analysis of variance)
   ica FILE OUT.csv [options]   take the recording apart into components: their maps, and which are blinks or heartbeats
   ica FILE OUT.edf --remove blinks|1,4 [--heartbeat]
                                a copy without these components, everything else untouched
@@ -36,16 +39,19 @@ Options for spectrum and bands:
   --each-note                  bands: every annotation text by itself
   --every S                    bands: one row per so many seconds
   --notes FILE                 annotations for --during and --each-note from another file, such as a sleep scoring
-Options for average, epochs and compare:
+Options for average, epochs, compare, trials and effect:
   --events A,B                 cut around annotations with these texts; average gives one mean for each, compare needs two
+                               or more, effect two, or one to set against 0
   --together                   average: one mean of all these events
   --before S, --after S        length of an epoch around the event (0.2 and 0.8), both ends included
   --baseline A:B               take away the mean between these seconds from the event (from --before to 0), or none
   --reject UV                  drop epochs in which a channel varies by more than this from peak to peak
   --notes FILE                 annotations from another file
+Options for trials and effect:
+  --window A:B,C:D             seconds from the event over which to take the mean, both ends included
 Options for compare:
   --permutations N             how often to shuffle the epochs (1000)
-  --threshold T                the t from which moments form clusters (the one with p = 0.05)
+  --threshold T                the t (or F) from which moments form clusters (the one with p = 0.05)
   --seed N                     another number shuffles differently (1)
 Options for ica, which finds the components in what --from, --seconds, --low (1) and --reference leave:
   --components N               at most so many
@@ -63,7 +69,7 @@ Options for map:
 
 priv fn known(cmd: str) -> bool {
     match cmd {
-        "info" | "notes" | "csv" | "svg" | "clean" | "spectrum" | "bands" | "average" | "epochs" | "map" | "compare" | "ica" | "sample" => true,
+        "info" | "notes" | "csv" | "svg" | "clean" | "spectrum" | "bands" | "average" | "epochs" | "map" | "compare" | "trials" | "effect" | "ica" | "sample" => true,
         _ => false,
     }
 }
@@ -169,6 +175,7 @@ struct Options {
     baseline: str = ""
     reject: f64 = 0.0
     together: bool = false
+    windows: str = ""
     permutations: f64 = 1000.0
     threshold: f64 = 0.0
     components: u64 = 0
@@ -214,7 +221,8 @@ priv fn options(cmd: str, a: Vec<str>, from: u64) -> Options fails { Wrong } {
     if ica { o.look.low = 1.0 }
     let bands = cmd == "bands"
     let power = bands || cmd == "spectrum"
-    let cuts = cmd == "average" || cmd == "epochs" || cmd == "compare"
+    let windowed = cmd == "trials" || cmd == "effect"
+    let cuts = cmd == "average" || cmd == "epochs" || cmd == "compare" || windowed
     while i < a.len() {
         let k = a[i].clone()
         if clean && k == "--keep-date" {
@@ -249,6 +257,8 @@ priv fn options(cmd: str, a: Vec<str>, from: u64) -> Options fails { Wrong } {
                 o.before = number(a, i)?
             } else if cuts && k == "--after" {
                 o.after = number(a, i)?
+            } else if windowed && k == "--window" {
+                o.windows = word(a, i)?
             } else if cuts && k == "--reject" {
                 o.reject = number(a, i)?
             } else if cmd == "compare" && k == "--permutations" {
@@ -412,7 +422,8 @@ priv fn run(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
         return
     }
     let power = cmd == "spectrum" || cmd == "bands"
-    let cuts = cmd == "average" || cmd == "epochs" || cmd == "compare"
+    let windowed = cmd == "trials" || cmd == "effect"
+    let cuts = cmd == "average" || cmd == "epochs" || cmd == "compare" || windowed
     let writes = cmd == "csv" || cmd == "svg" || cmd == "clean" || cmd == "ica" || power || cuts
     if !writes && cmd != "info" && cmd != "notes" { fail Wrong { why: "no command called $cmd" } }
     if a[1].starts_with("--") { fail Wrong { why: "the recording comes first: bleeg $cmd FILE${if writes { " OUT [options]" } else { "" }}" } }
@@ -465,7 +476,7 @@ priv fn run(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
         return
     }
     if cuts {
-        save(a[2], if cmd == "average" { average_table(a[1], file, m, o)? } else if cmd == "compare" { compare_table(a[1], file, m, o)? } else { epochs_table(a[1], file, m, o)? })?
+        save(a[2], if cmd == "average" { average_table(a[1], file, m, o)? } else if cmd == "compare" { compare_table(a[1], file, m, o)? } else if cmd == "trials" { trials_table(a[1], file, m, o)? } else if cmd == "effect" { effect_table(a[1], file, m, o)? } else { epochs_table(a[1], file, m, o)? })?
         return
     }
     if cmd == "ica" {

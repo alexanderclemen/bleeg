@@ -29,7 +29,7 @@ pub struct Tests {
 const ROUNDING: f64 = 0.0000000000001
 
 /// Gamma(a + 1/2) / Gamma(a). Subtracting two logarithms of gamma would lose digits for large a.
-priv fn half_step(a: f64) -> f64 {
+fn half_step(a: f64) -> f64 {
     let f = 1.0
     let x = a
     while x < 16.0 {
@@ -45,7 +45,7 @@ priv fn half_step(a: f64) -> f64 {
 priv fn off_zero(v: f64) -> f64 { if v.abs() < 1.0e-300 { 1.0e-300 } else { v } }
 
 /// The continued fraction of the incomplete beta function, after Lentz.
-priv fn beta_fraction(a: f64, b: f64, x: f64) -> f64 {
+fn beta_fraction(a: f64, b: f64, x: f64) -> f64 {
     let c = 1.0
     let d = 1.0 / off_zero(1.0 - (a + b) * x / (a + 1.0))
     let h = d
@@ -95,7 +95,7 @@ pub fn t_edge(p: f64, df: f64) -> f64 {
 }
 
 /// Mean and variance of every value. `most` is the largest number that its measurements were made from.
-priv fn mean_and_variance(x: [f64], count: u64, size: u64, most: Vec<f64>) -> (Vec<f64>, Vec<f64>) {
+fn mean_and_variance(x: [f64], count: u64, size: u64, most: Vec<f64>) -> (Vec<f64>, Vec<f64>) {
     let n = count.to_f64()
     let mean: Vec<f64> = Vec.filled(size, 0.0)
     for r in 1..count {
@@ -120,7 +120,7 @@ priv fn mean_and_variance(x: [f64], count: u64, size: u64, most: Vec<f64>) -> (V
 }
 
 /// The largest absolute value in each column.
-priv fn largest_per_value(x: [f64], size: u64, mut most: Vec<f64>) {
+fn largest_per_value(x: [f64], size: u64, mut most: Vec<f64>) {
     for r in 0..x.len() / size {
         for i in 0..size { most[i] = std.f64.max(most[i], x[r * size + i].abs()) }
     }
@@ -133,7 +133,7 @@ priv fn fitting_tables(a: [f64], b: [f64], size: u64, how: Design) fails { Bad }
 }
 
 /// Paired tables become one table of differences, anything else stays as it is.
-priv fn paired_differences(a: [f64], b: [f64], how: Design) -> Vec<f64> {
+fn paired_differences(a: [f64], b: [f64], how: Design) -> Vec<f64> {
     if !(how is .Paired) { return a.to_vec() }
     let out: Vec<f64> = Vec.with_capacity(a.len())
     for i in 0..a.len() { out.push(a[i] - b[i]) }
@@ -254,7 +254,7 @@ struct ClusterRuns {
     up: Vec<u64>
 }
 
-priv fn cluster_runs(lines: u64, samples: u64, pairs: Vec<(u32, u32)>, threshold: f64) -> ClusterRuns {
+fn cluster_runs(lines: u64, samples: u64, pairs: Vec<(u32, u32)>, threshold: f64) -> ClusterRuns {
     let most = lines * samples
     ClusterRuns { lines, samples, pairs: pairs.clone(), threshold, first: Vec.filled(lines + 1, 0u64), from: Vec.filled(most, 0u64), to: Vec.filled(most, 0u64), mass: Vec.filled(most, 0.0), up: Vec.filled(most, 0u64) }
 }
@@ -427,7 +427,7 @@ const VALUES_TOGETHER: u64 = 256
 /// The sum of the measurements that each order lists: orders × values. `rows` has `count` places per order, of which
 /// `used` say how many count.
 @overflow(wrap)
-priv fn sums_of_rows(x: [f64], rows: [u64], used: [u64], count: u64, wide: u64, orders: u64, mut out: [f64]) {
+fn sums_of_rows(x: [f64], rows: [u64], used: [u64], count: u64, wide: u64, orders: u64, mut out: [f64]) {
     let from: u64 = 0
     while from < wide {
         let to = std.num.min(from + VALUES_TOGETHER, wide)
@@ -510,6 +510,14 @@ priv fn t_of_groups(sums: [f64], sums2: [f64], total: [f64], squares: [f64], na:
     }
 }
 
+fn ClusterSearch.fits(search: ClusterSearch, size: u64) fails { Bad } {
+    if search.lines == 0 || size % search.lines != 0 || size > 0xffffffff { fail .BadShape }
+    if !(search.threshold >= 0.0) || !search.threshold.is_finite() || search.permutations == 0 || search.permutations > 100000000 { fail .BadShape }
+    for (p, q) in search.neighbours {
+        if p.to_u64() >= search.lines || q.to_u64() >= search.lines { fail .BadShape }
+    }
+}
+
 /// Where do two conditions differ, or one differ from 0? Neighbouring values with a large t form clusters, up and down
 /// apart, and each is compared with the heaviest cluster in data whose signs or groups were shuffled. That keeps the
 /// chance of any false alarm on the whole map at the p-value asked for. It says that the conditions differ, not that
@@ -517,11 +525,7 @@ priv fn t_of_groups(sums: [f64], sums2: [f64], total: [f64], squares: [f64], na:
 pub fn cluster_test(a: [f64], b: [f64], size: u64, how: Design, search: ClusterSearch) -> ClusterTest fails { Bad } {
     fitting_tables(a, b, size, how)?
     let groups = how is .Groups
-    if search.lines == 0 || size % search.lines != 0 || size > 0xffffffff { fail .BadShape }
-    if !(search.threshold >= 0.0) || !search.threshold.is_finite() || search.permutations == 0 || search.permutations > 100000000 { fail .BadShape }
-    for (p, q) in search.neighbours {
-        if p.to_u64() >= search.lines || q.to_u64() >= search.lines { fail .BadShape }
-    }
+    search.fits(size)?
     let samples = size / search.lines
     let na = a.len() / size
     let nb = if groups { b.len() / size } else { 0 }

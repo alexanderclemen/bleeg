@@ -25,15 +25,26 @@ priv fn design(how: u32) -> bleeg.Design { if how == 0 { .One } else if how == 1
     0
 }
 
+priv fn searching(lines: u32, neighbours: [u32], v: [f64]) -> bleeg.ClusterSearch fails { bleeg.Bad } {
+    if !(v[1] >= 0.0 && v[1] < 4294967296.0) || !(v[2] >= 0.0 && v[2] <= 9007199254740991.0) { fail .BadShape }
+    bleeg.ClusterSearch { lines: lines.to_u64(), neighbours: [(neighbours[2 * i], neighbours[2 * i + 1]) for i in 0..neighbours.len() / 2], threshold: v[0], permutations: v[1].to_u64(), seed: v[2].to_u64() }
+}
+
 /// The cluster permutation test. `neighbours` holds pairs of line numbers, `v` the threshold, permutations and seed.
 /// `out` has 3 + 4 * size places: the threshold used, the permutations made, 1 when those were all, every t, for every
 /// value the number of its cluster from 1 or 0, and mass and p of each cluster. Returns how many clusters there are.
 @export("eeg_cluster_test") pub fn eeg_cluster_test(a: [f64], b: [f64], size: u32, how: u32, lines: u32, neighbours: [u32], v: [f64], mut out: [f64]) -> i32 {
     let n = size.to_u64()
     if v.len() < 3 || neighbours.len() % 2 != 0 || out.len() < 3 + 4 * n { return -7 }
-    if !(v[1] >= 0.0 && v[1] < 4294967296.0) || !(v[2] >= 0.0 && v[2] <= 9007199254740991.0) { return code(.BadShape) }
-    let search = bleeg.ClusterSearch { lines: lines.to_u64(), neighbours: [(neighbours[2 * i], neighbours[2 * i + 1]) for i in 0..neighbours.len() / 2], threshold: v[0], permutations: v[1].to_u64(), seed: v[2].to_u64() }
+    let search = searching(lines, neighbours, v) catch { e => return code(e) }
     let r = bleeg.cluster_test(a, b, n, design(how), search) catch { e => return code(e) }
+    clusters_out(r, mut out)
+}
+
+/// The threshold used, the permutations made, 1 when those were all, every t or F, for every value the number of its
+/// cluster from 1 or 0, and mass and p of each cluster. Returns how many clusters there are.
+priv fn clusters_out(r: bleeg.ClusterTest, mut out: [f64]) -> i32 {
+    let n = r.t.len()
     out[0] = r.threshold
     out[1] = r.permutations.to_f64()
     out[2] = if r.exact { 1.0 } else { 0.0 }
@@ -47,4 +58,53 @@ priv fn design(how: u32) -> bleeg.Design { if how == 0 { .One } else if how == 1
         out[3 + 2 * n + 2 * c + 1] = r.clusters[c].p
     }
     r.clusters.len().to_i32()
+}
+
+/// See `bleeg.effects`: 7 * size places, for the difference, its lower and upper end, d, its lower and upper end, and g.
+@export("eeg_effects") pub fn eeg_effects(a: [f64], b: [f64], size: u32, how: u32, level: f64, mut out: [f64]) -> i32 {
+    let n = size.to_u64()
+    if out.len() < 7 * n { return -7 }
+    let r = bleeg.effects(a, b, n, design(how), level) catch { e => return code(e) }
+    for i in 0..n {
+        out[i] = r.difference[i]
+        out[n + i] = r.low[i]
+        out[2 * n + i] = r.high[i]
+        out[3 * n + i] = r.d[i]
+        out[4 * n + i] = r.d_low[i]
+        out[5 * n + i] = r.d_high[i]
+        out[6 * n + i] = r.g[i]
+    }
+    0
+}
+
+/// `groups` holds the levels of the two factors within persons, and then how many persons each group has.
+priv fn subjects(groups: [u32]) -> bleeg.Subjects { bleeg.Subjects { groups: [n.to_u64() for n in groups[2..groups.len()]], first: groups[0].to_u64(), second: groups[1].to_u64() } }
+
+/// 1 for the group, 2 for the first factor within persons, 4 for the second; several added up are their interaction.
+priv fn factors(which: u32) -> bleeg.Factors { bleeg.Factors { group: which % 2 == 1, first: which / 2 % 2 == 1, second: which / 4 % 2 == 1 } }
+
+/// See `bleeg.anova`: degrees of freedom of effect and error, then all F, p, partial eta squared, epsilon and corrected p.
+@export("eeg_anova") pub fn eeg_anova(x: [f64], size: u32, groups: [u32], which: u32, mut out: [f64]) -> i32 {
+    let n = size.to_u64()
+    if groups.len() < 3 || out.len() < 2 + 5 * n { return -7 }
+    let r = bleeg.anova(x, n, subjects(groups), factors(which)) catch { e => return code(e) }
+    out[0] = r.df
+    out[1] = r.df_error
+    for i in 0..n {
+        out[2 + i] = r.f[i]
+        out[2 + n + i] = r.p[i]
+        out[2 + 2 * n + i] = r.eta[i]
+        out[2 + 3 * n + i] = r.epsilon[i]
+        out[2 + 4 * n + i] = r.p_corrected[i]
+    }
+    0
+}
+
+/// See `bleeg.anova_clusters`. `neighbours`, `v` and `out` are as for `eeg_cluster_test`, with F in the place of t.
+@export("eeg_anova_clusters") pub fn eeg_anova_clusters(x: [f64], size: u32, groups: [u32], which: u32, lines: u32, neighbours: [u32], v: [f64], mut out: [f64]) -> i32 {
+    let n = size.to_u64()
+    if groups.len() < 3 || v.len() < 3 || neighbours.len() % 2 != 0 || out.len() < 3 + 4 * n { return -7 }
+    let search = searching(lines, neighbours, v) catch { e => return code(e) }
+    let r = bleeg.anova_clusters(x, n, subjects(groups), factors(which), search) catch { e => return code(e) }
+    clusters_out(r, mut out)
 }

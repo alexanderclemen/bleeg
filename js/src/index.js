@@ -1,6 +1,6 @@
 import { boot, EegError } from './engine.js';
 import { gather, across } from './brainvision.js';
-import { cutEpochs, averageEpochs } from './epochs.js';
+import { cutEpochs, averageEpochs, windowsOfTrials } from './epochs.js';
 import { takeApart } from './ica.js';
 
 /** Start the engine. `open` does this by itself. */
@@ -224,6 +224,8 @@ export class Recording {
   async epochs(how = {}) { return cutEpochs(this.#engine, this, this.#voltages(how), how); }
   /** The mean of those epochs and its standard error, as lines × samples; not a number where there is none. */
   async average(how = {}) { return averageEpochs(this.#engine, this, this.#voltages(how), how); }
+  /** One row per event with the mean over `windows` of seconds, such as [[0.3, 0.5]], for mixed models in R and the like. */
+  async trials(how = {}) { return windowsOfTrials(this.#engine, this, this.#voltages(how), how); }
   /** Take the recording apart into components (ICA). Give blinks or heartbeats among them as `without` to leave them out. */
   async ica(how = {}) {
     const heads = this.signals.filter(c => c.kind === 'scalp' || c.kind === 'bipolar'), lines = channels => channels && this.#montage({ channels: [channels].flat() })[0];

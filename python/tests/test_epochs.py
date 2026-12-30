@@ -58,3 +58,22 @@ def test_against_mne(request):
     ours = rec.epochs(text)
     assert ours.data.shape == theirs.get_data(copy=False).shape
     assert np.abs(ours.data - theirs.get_data(copy=False) * 1e6).max() < 1e-9
+
+
+def test_a_row_per_trial(tmp_path):
+    rec = bleeg.open_sample()
+    texts = [n.text for n in rec.notes()]
+    text = next(t for t in texts if texts.count(t) > 1)
+    e = rec.epochs(text, ["O1", "O2"], after=0.5)
+    t = rec.trials(text, [(0.1, 0.2), (0.3, 0.5)], ["O1", "O2"], after=0.5)
+    assert len(t.events) == texts.count(text) and t.data.shape == (len(t.events), 4) and t.columns[1].endswith("_0.3_0.5")
+    kept = np.array(t.dropped) == ""
+    assert np.allclose(t.data[kept, 1], e.data[:, 0, (e.times >= 0.3) & (e.times <= 0.5)].mean(1))
+    none = rec.trials(text, (0.1, 0.2), "O1", after=0.5, reject=1e-6)
+    assert np.isnan(none.data).all() and set(none.dropped) <= {"too-large", "outside"}
+    t.to_csv(tmp_path / "t.csv", "one, two")
+    lines = (tmp_path / "t.csv").read_text("utf-8").splitlines()
+    assert lines[0].startswith("recording,trial,event,at,dropped,") and lines[1].startswith('"one, two",1,') and len(lines) == len(t.events) + 1
+    assert t.rows("one")[0]["recording"] == "one"
+    with pytest.raises(bleeg.EegError):
+        rec.trials(text, (0.4, 0.9), after=0.5)

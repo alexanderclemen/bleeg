@@ -38,17 +38,46 @@ pub fn shape(rate: f64, before: f64, after: f64, baseline: Option<(f64, f64)>) -
     let s = Shape { first: a.to_i64(), size: (b - a).to_u64() + 1 }
     let .Some((from, to)) = baseline else { return s }
     if !(from <= to) || !(from >= (a - 1.0) / rate) || !(to <= (b + 1.0) / rate) { fail .BadEpoch }
-    let any = false
+    let (first, end): (u64, u64) = held(s, rate, from, to)?
+    s.base_from = first
+    s.base_to = end
+    s
+}
+
+/// Which samples of an epoch lie from one time to another, both included: the first, and the one after the last.
+fn held(s: Shape, rate: f64, from: f64, to: f64) -> (u64, u64) fails { Bad } {
+    let first: u64 = 0
+    let end: u64 = 0
     for k in 0..s.size {
-        let t = (a + k.to_f64()) / rate
+        let t = (s.first + k.to_i64()).to_f64() / rate
         if t >= from && t <= to {
-            if !any { s.base_from = k }
-            any = true
-            s.base_to = k + 1
+            if end == 0 { first = k }
+            end = k + 1
         }
     }
-    if !any { fail .BadEpoch }
-    s
+    if end == 0 { fail .BadEpoch }
+    (first, end)
+}
+
+/// The mean of every line over windows of seconds from the event, both ends included: epochs × lines × windows, one row
+/// for each trial. `data` is epochs × lines × samples.
+pub fn window_means(data: [f64], s: Shape, rate: f64, windows: [(f64, f64)]) -> Vec<f64> fails { Bad } {
+    if data.len() % s.size != 0 || windows.len() == 0 { fail .BadEpoch }
+    let spans: Vec<(u64, u64)> = []
+    for (from, to) in windows {
+        // A window that reaches past the epoch would be the mean of something else than was asked for.
+        if !(from >= (s.first.to_f64() - 1.0) / rate) || !(to <= ((s.first + s.size.to_i64()).to_f64()) / rate) { fail .BadEpoch }
+        spans.push(held(s, rate, from, to)?)
+    }
+    let out: Vec<f64> = Vec.with_capacity(data.len() / s.size * spans.len())
+    for q in 0..data.len() / s.size {
+        for (from, to) in spans {
+            let sum = 0.0
+            for i in from..to { sum += data[q * s.size + i] }
+            out.push(sum / (to - from).to_f64())
+        }
+    }
+    out
 }
 
 /// The sample of an event at `t` seconds: the nearest one, and the even one of two equally near.

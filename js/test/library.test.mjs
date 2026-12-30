@@ -1,7 +1,7 @@
 // The packed library in Node: node --test js/test/library.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { open, openSample, EegError, BANDS, place, neighbours, topography, tTest, fdr, clusterTest } from '../dist/index.js';
+import { open, openSample, EegError, BANDS, place, neighbours, topography, tTest, fdr, clusterTest, effectSize, anova, anovaClusterTest } from '../dist/index.js';
 
 const bytes = async blob => new Uint8Array(await blob.arrayBuffer());
 /** The example as bytes: cleaning with everything kept is the shortest way to a copy, so only its header differs. */
@@ -286,4 +286,38 @@ test('an annotation keeps its sample when the first record starts late', async (
   // 8.204 - 0.25 is 7.954000000000001 in floating point.
   put(8, '+8.25\x14\x14\0+8.204\x14x\x14\0');
   assert.equal((await (await open(d)).notes())[0].at, 7.954);
+});
+
+test('effect sizes, analysis of variance and its clusters', async () => {
+  const of = (count, f) => ({ count, size: 8, data: Float64Array.from({ length: 8 * count }, (_, k) => f(Math.floor(k / 8), k % 8)) }), noise = (u, i, g) => (u * 7 + i * 3 + g * 5) % 11 / 10;
+  const e = await effectSize({ data: [1, 2, 4, 5, 8], count: 5, size: 1 });
+  assert.deepEqual([e.difference[0], ...[e.d, e.dLow, e.dHigh, e.low, e.high].map(v => +v[0].toFixed(6))], [4, 1.460593, .116812, 2.737385, .599563, 7.400437]);
+  const young = [0, 1].map(c => of(6, (u, i) => noise(u, i, c))), old = [0, 1].map(c => of(9, (u, i) => noise(u, i, c + 2) + (c && i % 4 === 1 ? 5 : 0))), within = { word: 2 };
+  const all = await anova([young, old], { within });
+  assert.deepEqual(Object.keys(all), ['group', 'word', 'group:word']);
+  assert.deepEqual(all['group:word'].df, [1, 13]);
+  const t = await tTest(young[0], young[1], { paired: true }), own = (await anova([young], { within })).word;
+  own.f.forEach((f, i) => assert.ok(Math.abs(f - t.t[i] ** 2) < 1e-9 * (1 + f)));
+  const r = await anovaClusterTest([young, old], { within, effect: 'group:word', lines: 2, neighbours: [[0, 1]], threshold: 50 });
+  assert.deepEqual(r.clusters.map(c => [...c.members]), [[1, 5]]);
+  assert.ok(r.clusters[0].p < .01 && r.f[1] > 50);
+  await assert.rejects(anovaClusterTest([young, old], { within }), /group, word, group:word/);
+  await assert.rejects(anova([young[0]]), { code: 'bad-shape' });
+  await assert.rejects(anova([young, old]), { code: 'bad-shape' });
+  await assert.rejects(anova([[young[0], old[0]]], { within }), { code: 'bad-shape' });
+});
+
+test('a row per trial', async () => {
+  const r = await openSample(), text = (await r.notes()).find((n, _, all) => all.filter(m => m.text === n.text).length > 1).text;
+  const how = { events: text, channels: ['O1', 'O2'], after: .5, reference: 'average' }, e = await r.epochs(how), t = await r.trials({ ...how, windows: [[.1, .2], [.3, .5]] });
+  assert.equal(t.trials.length, e.count + e.dropped.length);
+  assert.deepEqual(t.columns.length, 4);
+  const first = t.trials.find(x => !x.dropped), own = [...e.times.keys()].filter(i => e.times[i] >= .3 && e.times[i] <= .5);
+  assert.ok(Math.abs(first.values[1] - own.reduce((s, i) => s + e.data[i], 0) / own.length) < 1e-10);
+  const none = await r.trials({ ...how, windows: [.1, .2], reject: 1e-6 });
+  assert.ok(none.trials.every(x => x.dropped && x.values.every(Number.isNaN)));
+  const lines = none.toCSV('=a,b').split('\n');
+  assert.ok(lines[0].startsWith('recording,trial,event,at,dropped,') && lines[1].startsWith(`"'=a,b",1,`) && lines[1].endsWith(',,'));
+  await assert.rejects(r.trials({ ...how, windows: [.4, .9] }), { code: 'bad-epoch' });
+  await assert.rejects(r.trials(how), { code: 'bad-epoch' });
 });

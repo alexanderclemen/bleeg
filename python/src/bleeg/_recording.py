@@ -14,7 +14,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ._engine import Out, as_json, boot, sample_at
-from ._epochs import Average, Baseline, Cut, Epochs, average_epochs, cut_epochs
+from ._epochs import Average, Baseline, Cut, Epochs, Trials, average_epochs, cut_epochs, trials_of
 from ._errors import EegError
 from ._files import gather
 from ._ica import Ica, Without, take_apart
@@ -444,6 +444,17 @@ class Recording:
         refs, average = self._against(reference)
         cut = Cut(events, before, after, baseline, reject, notes, refs, self._look(low, high, notch, average, without))
         return cut_epochs(self, self._voltages(channels), cut)
+
+    def trials(
+        self, events: str | Sequence[str], windows: Sequence[tuple[float, float]] | tuple[float, float], channels: Which | Sequence[Which] | None = None, *,
+        before: float = 0.2, after: float = 0.8, baseline: Baseline = "before", reject: float = 0, notes: Sequence[Note] | None = None,
+        low: float = 0, high: float = 0, notch: float = 0, reference: Reference = None, without: Without | None = None,
+    ) -> Trials:
+        """One row per event with the mean of every line over ``windows`` of seconds from the event, both ends included,
+        such as ``[(0.3, 0.5)]``: for mixed models in R and the like. Takes the options of ``epochs``."""
+        refs, average = self._against(reference)
+        cut = Cut(events, before, after, baseline, reject, notes, refs, self._look(low, high, notch, average, without))
+        return trials_of(self, self._voltages(channels), cut, windows)
 
     def average(
         self, events: str | Sequence[str], channels: Which | Sequence[Which] | None = None, *,

@@ -117,6 +117,8 @@ export class Recording {
   epochs(how: EpochWindow): Promise<Epochs>;
   /** The mean of those epochs (ERP). Only a part of them is in memory at a time. */
   average(how: EpochWindow): Promise<Average>;
+  /** The mean of every line over `windows` of seconds from the event, both ends included, such as [[0.3, 0.5]]: one row per event, for mixed models in R and the like. */
+  trials(how: EpochWindow & { windows: readonly [number, number] | readonly (readonly [number, number])[] }): Promise<Trials>;
   /**
    * Take the recording apart into independent components (FastICA), by default all head electrodes above 1 Hz.
    * `eog` and `ecg` name channels that show the eyes and the heart; without them the names decide.
@@ -126,6 +128,15 @@ export class Recording {
   toSVG(page?: Window & { width?: number; row?: number; scale?: number; negativeUp?: boolean }): Promise<string>;
   /** A copy without patient, staff, equipment and date in the header. Annotations stay unless `removeNotes`. EDF and BDF only. */
   deidentify(how?: { keepDate?: boolean; removeNotes?: boolean }): Promise<Blob>;
+}
+
+/** One event. Dropped ones keep their row, with NaN as `values`, so that the rows fit a list of trials from elsewhere. */
+export interface Trial { /** From 1, in order of time. */ trial: number; text: string; at: number; dropped: 'outside' | 'pause' | 'too-large' | null; /** One per column. */ values: Float64Array; }
+export interface Trials {
+  lines: { label: string; unit: string }[]; rate: number; windows: [number, number][];
+  /** What `values` hold: the line, with several windows followed by the window, as in Cz_0.3_0.5. */ columns: string[];
+  trials: Trial[];
+  /** A table with a row per event. `recording` fills its first column, to tell persons apart when tables are joined. */ toCSV(recording?: string): string;
 }
 
 /** Where an electrode of the 10-20 or 10-10 system sits, in metres from the middle of the head: to the right, to the front, up. */
@@ -151,8 +162,29 @@ export interface Tests { t: Float64Array; /** Two-sided. */ p: Float64Array; /**
 export function tTest(a: Table, b?: Table | null, how?: { paired?: boolean }): Promise<Tests>;
 /** p-values adjusted after Benjamini and Hochberg: compare them with the share of false alarms to allow. NaN doesn't count. */
 export function fdr(p: ArrayLike<number>): Promise<Float64Array>;
+/** Each with the interval that holds the true value with the probability `level`. NaN where the values never vary. */
+export interface EffectSizes {
+  /** The mean of `a` minus that of `b` or 0, in the unit of the data. */ difference: Float64Array; low: Float64Array; high: Float64Array;
+  /** Cohen's d: over the standard deviation of the differences for pairs, over the pooled one for two groups. */ d: Float64Array; dLow: Float64Array; dHigh: Float64Array;
+  /** d corrected for small groups after Hedges. */ g: Float64Array;
+}
+/** How large the differences are that `tTest` tests. `level` is 0.95 by default. */
+export function effectSize(a: Table, b?: Table | null, how?: { paired?: boolean; level?: number }): Promise<EffectSizes>;
+/** One table per group of persons, or with factors within persons a list of tables per group: one per condition, the last factor changing fastest. */
+export type Groups = readonly (Table | readonly Table[])[];
+/** Up to two factors within persons, each with its number of levels, such as { word: 2, side: 3 }. */
+export type Within = Readonly<Record<string, number>>;
+export interface Anova {
+  f: Float64Array; p: Float64Array; /** Of the effect and of the error. */ df: [number, number];
+  /** Partial eta squared. */ eta: Float64Array;
+  /** Greenhouse and Geisser's epsilon, 1 when the conditions vary alike. */ epsilon: Float64Array; /** p with both degrees of freedom times epsilon. */ pCorrected: Float64Array;
+}
+/** Analysis of variance for every value, with type III sums of squares. One entry per effect: `group`, the names in `within`, and their interactions, such as `group:word`. */
+export function anova(groups: Groups, how?: { within?: Within }): Promise<Record<string, Anova>>;
+/** The cluster permutation test of one effect of `anova`. `effect` can be left out when there is only one. `mass` is the sum of F. */
+export function anovaClusterTest(groups: Groups, how?: Omit<ClusterOptions, 'paired'> & { within?: Within; effect?: string }): Promise<{ f: Float64Array; /** Heaviest first. */ clusters: Cluster[]; threshold: number; permutations: number; exact: boolean }>;
 export interface Cluster {
-  /** The sum of t over the members. */ mass: number;
+  /** The sum of t (or F) over the members. */ mass: number;
   /** How often shuffled data had a cluster at least this heavy. */ p: number;
   /** Line numbers from 0. */ lines: number[];
   /** The first sample, and the one after the last. */ from: number; to: number;

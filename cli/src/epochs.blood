@@ -13,6 +13,8 @@ struct Cut {
     kept: Vec<bleeg.Note>
     mean: bleeg.Mean
     dropped: Vec<bleeg.Why>
+    /// For every event why it was dropped, or nothing.
+    fates: Vec<Option<bleeg.Why>>
     rows: std.bytes.Bytes
     data: Vec<f64>
 }
@@ -59,13 +61,14 @@ fn cut(path: str, r: bleeg.Recording, m: bleeg.Montage, o: Options, events: Vec<
     let s = bleeg.shape(rate, o.before, o.after, base) catch { e => fail wrong(e) }
     // The limit is in microvolts, so it can't say anything about other units.
     let limits: Vec<f64> = [if r.trace_kind(t) is .Other { 0.0 } else { o.reject } for t in m.traces]
-    let out = Cut { shape: s, rate: rate, kept: [], mean: bleeg.no_mean(if want is .Mean { lines * s.size } else { 0 }), dropped: [], rows: std.bytes.Bytes.new(), data: [] }
+    let out = Cut { shape: s, rate: rate, kept: [], mean: bleeg.no_mean(if want is .Mean { lines * s.size } else { 0 }), dropped: [], fates: [], rows: std.bytes.Bytes.new(), data: [] }
     let runs = r.runs(c)
     let gap = (2.0 * bleeg.margin(o.look) * rate).to_i64()
     let at: Vec<i64> = [bleeg.event_sample(n.at, rate) for n in events]
     let p = bleeg.plan_epochs(s, at, runs, lines, gap)
     let left: Vec<u64> = []
     for i in 0..events.len() {
+        out.fates.push(p.dropped[i])
         if p.dropped[i] is .Some(why) { out.dropped.push(why) } else { left.push(i) }
     }
     let done: u64 = 0
@@ -78,6 +81,7 @@ fn cut(path: str, r: bleeg.Recording, m: bleeg.Montage, o: Options, events: Vec<
         let k: u64 = 0
         for j in 0..l.events.len() {
             let n = left[done + j]
+            out.fates[n] = got.dropped[j]
             if got.dropped[j] is .Some(why) {
                 out.dropped.push(why)
                 continue

@@ -52,3 +52,45 @@ def test_wrong_questions():
         with pytest.raises(bleeg.EegError) as e:
             call()
         assert e.value.code == code
+
+
+def test_effect_sizes(groups):
+    a, b = groups
+    e = bleeg.effect_size(a, b)
+    assert e.d.shape == (4, 50) and np.allclose(e.difference, a.mean(0) - b.mean(0))
+    assert (e.d_low < e.d).all() and (e.d < e.d_high).all() and (e.low < e.difference).all() and (np.abs(e.g) < np.abs(e.d)).all()
+    r = bleeg.t_test(a, b)
+    # An interval without 0 and p below 0.05 are the same statement.
+    assert ((e.low > 0) | (e.high < 0)).tolist() == (r.p < 0.05).tolist()
+    assert (bleeg.effect_size(a, b, level=0.5).d_low > e.d_low).all()
+    stats = pytest.importorskip("scipy.stats")
+    part = (1 / 12 + 1 / 15) ** 0.5
+    assert np.allclose(stats.nct.cdf(e.d / part, 25, e.d_low / part), 0.975) and np.allclose(stats.nct.cdf(e.d / part, 25, e.d_high / part), 0.025)
+
+
+def test_anova(groups):
+    a, b = groups
+    stats = pytest.importorskip("scipy.stats")
+    c = b[:9] + 0.5
+    r = bleeg.anova([a, b, c])
+    want = stats.f_oneway(a, b, c)
+    assert list(r) == ["group"] and r["group"].df == (2, 33) and np.allclose(r["group"].f, want.statistic) and np.allclose(r["group"].p, want.pvalue)
+    x = np.stack([a, b[:12]], 1)
+    word = bleeg.anova([x], within={"word": 2})["word"]
+    assert np.allclose(word.f, bleeg.t_test(a, b[:12], paired=True).t ** 2) and (word.epsilon == 1).all()
+    assert list(bleeg.anova([x[:5], x[5:]], within={"word": 2})) == ["group", "word", "group:word"]
+    for groups_, how in (([a], {}), ([a, b[:, :2]], {}), ([a, b], {"within": {"word": 2}}), (a, {}), ([x], {"within": {"group": 2}})):
+        with pytest.raises(ValueError):
+            bleeg.anova(groups_, **how)
+
+
+def test_anova_clusters(groups):
+    a, b = groups
+    pairs = [(0, 1), (1, 2), (2, 3)]
+    r = bleeg.anova_cluster_test([a, b, b[:8]], neighbours=pairs, permutations=300)
+    assert r.f.shape == (4, 50) and r.clusters[0].p < 0.02 and r.clusters[0].mask[1:3, 22:28].all()
+    assert np.isclose(r.clusters[0].mass, r.f[r.clusters[0].mask].sum())
+    x = np.stack([a, b[:12]], 1)
+    with pytest.raises(ValueError, match="group:word"):
+        bleeg.anova_cluster_test([x, x], within={"word": 2})
+    assert bleeg.anova_cluster_test([a[:, 0], b[:, 0]], permutations=50).f.shape == (50,)

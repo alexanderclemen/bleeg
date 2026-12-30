@@ -89,4 +89,18 @@ says("write it with its unit: \"alpha (µV²)\"", "map", "notes.csv", "o.svg", "
 
 run("csv", "ears.edf", "ears.csv", "--reference", "ears"), run("csv", "ears.edf", "named.csv", "--reference", "LM+RM")
 check("LM and RM are ears", os.path.exists("ears.csv") and table("ears.csv") == table("named.csv"))
+
+edf("trials.edf", [("Cz", "uV", 100)], 30, [(t, 0, "AB"[t % 2]) for t in range(0, 30, 2)] + [(t, 0, "BCA"[t % 3]) for t in range(1, 30, 2)])
+says("--window", "trials", "trials.edf", "o", "--events", "A,B")
+says("reaches past the epoch", "effect", "trials.edf", "o", "--events", "A,B", "--window", "0.5:0.9")
+says("needs two times", "trials", "trials.edf", "o", "--events", "A,B", "--window", "0.5")
+says("one annotation or two", "effect", "trials.edf", "o", "--events", "A,B,C", "--window", "0.1:0.2")
+says("doesn't know --window", "epochs", "trials.edf", "o", "--events", "A", "--window", "0.1:0.2")
+says("two annotations or more", "compare", "trials.edf", "o", "--events", "A")
+says("F beyond", "compare", "trials.edf", "three.csv", "--events", "A,B,C", code=0)
+says("dropped", "trials", "trials.edf", "t.csv", "--events", "A,B", "--window", "0.1:0.2,0.3:0.4", code=0)
+rows = table("t.csv")
+check("every event has its row", rows[0] == ["recording", "trial", "event", "at", "dropped", "Cz_0.1_0.2", "Cz_0.3_0.4"] and rows[1][4:] == ["outside", "", ""] and all(r[4] == "" and r[5] and r[6] for r in rows[2:]), rows[:3])
+says("kept", "effect", "trials.edf", "e.csv", "--events", "A", "--window", "0.1:0.2", code=0)
+check("the size of an effect", len(table("e.csv")) == 2 and len(table("e.csv")[1]) == 13, table("e.csv"))
 sys.exit(bad > 0)

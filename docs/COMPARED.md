@@ -17,6 +17,9 @@ The scripts are in [`tests`](../tests); each fails when the tools disagree.
 | BrainVision, 19 headers | MNE | rounding |
 | t-tests, adjusted p | SciPy | 1e-13 |
 | Clusters and their exact p | MNE, SciPy | the same |
+| Effect sizes and their intervals | SciPy, R (effectsize) | 1e-8 |
+| Analysis of variance: one to three factors, groups of different size | MNE, SciPy, R (afex) | 1e-8 |
+| Clusters of F | MNE | the same clusters, p within chance |
 | Electrode places | MNE | 0.05 mm, from rounding |
 
 Where they differ:
@@ -26,6 +29,7 @@ Where they differ:
   at f Hz, don't trust the first and last 2/f seconds, in either tool.
 - **Annotations after a pause:** bleeg moves them to their samples. MNE leaves them late by the length of the pause.
 - **Standard error:** bleeg divides by n - 1 like SciPy, MNE's `standard_error()` by n.
+- **Greenhouse and Geisser:** bleeg's epsilon is that of R. MNE leaves the effect itself in the covariances, so its corrected p is another.
 - **ICA** starts at random and gives other components each time, in MNE too. The blink component matched MNE's with a correlation of 0.98 or more in three
   recordings. Of the 64 components of a two-minute recording, only 13 to 17 agreed with MNE's above 0.95, and MNE with another seed did no better (14 to 20).
 - **Maps** between the electrodes: bleeg uses spherical splines, MNE another method. At the electrodes both show the measured value.
@@ -91,7 +95,9 @@ Repeat it with [`bench/compare.py`](../bench/compare.py). EDFbrowser and EEGLAB 
 | Power spectrum, frequency bands | yes | yes | no | no |
 | Epochs, averages, evoked potentials | yes | yes | no | no |
 | Artefact removal (ICA) | FastICA | FastICA, Infomax, Picard | no | no |
-| t-tests, cluster permutation test | two conditions | yes, also more conditions | no | no |
+| t-tests, analysis of variance, cluster permutation test | yes | yes | no | no |
+| Effect sizes with intervals; a table of trials for R | yes | the table | no | no |
+| Regression, threshold-free clusters (TFCE) | no | yes | no | no |
 | Maps of the head | yes | yes | no | no |
 | Time-frequency, connectivity, decoding | no | yes, partly in sister packages | no | no |
 | Source localisation | no | yes | no | no |
@@ -111,6 +117,12 @@ overlap in time. Keep their numbers similar when one condition is noisier: with 
 of 5 %. `bleeg compare` works
 within one recording, so its result speaks of that recording and not of people. bleeg makes no averages
 over people; for a group, give `clusterTest` or `tTest` one average per person.
+
+**Analysis of variance.** One factor between people and up to two inside them. Two factors between people, covariates and mixed models aren't there; for those write a
+table with `trials` and use R. F takes the groups to vary alike, unlike the t-test here, which is Welch's. The cluster test of an interaction of two factors inside people flips signs, which takes the
+noise to be symmetric. In 1000 maps of noise it gave 4.6 % false alarms, three groups 5.3 %, group × condition 5.0 %, and three conditions 5.0 % of 6000.
+
+**Effect sizes.** For pairs, d is over the spread of the differences (d_z), so don't compare it with the d of two groups. For single trials it is small, because one trial is noisy.
 
 **ICA.** Without an EOG channel, sideways eye movements are mostly missed. Blinks can be split over several components, and then some stay. Look at the
 maps before you remove anything. Only blinks and heartbeats are proposed. The fit uses data above 1 Hz and the removal applies to everything, so slow drifts change too.

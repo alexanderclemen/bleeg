@@ -1,0 +1,83 @@
+namespace bleeg_cli
+
+// Means over a window of time: one for each trial, as a table for mixed models, or their difference between two events.
+
+/// "0.3:0.5,0.6:0.8" in seconds from the event.
+priv fn windows(o: Options) -> Vec<(f64, f64)> fails { Wrong } {
+    if o.windows.len() == 0 { fail Wrong { why: "say with --window over which seconds from the event to take the mean, such as 0.3:0.5" } }
+    let out: Vec<(f64, f64)> = []
+    for w in o.windows.split(",") {
+        let p = w.trim().split(":")
+        let a = std.num.parse_f64(p[0]) ?? std.f64.NAN
+        let b = if p.len() == 2 { std.num.parse_f64(p[1]) ?? std.f64.NAN } else { std.f64.NAN }
+        if !(a <= b) || !a.is_finite() || !b.is_finite() { fail Wrong { why: "--window needs two times such as 0.3:0.5, and commas between several" } }
+        // Moments of rest are allowed to stand before the event.
+        if a < 0.0 - o.before || b > o.after { fail Wrong { why: "the window $w reaches past the epoch, which lasts from ${0.0 - o.before} to ${o.after} s; see --before and --after" } }
+        out.push((a, b))
+    }
+    out
+}
+
+priv fn means(c: Cut, w: Vec<(f64, f64)>) -> Vec<f64> fails { Wrong } { bleeg.window_means(c.data, c.shape, c.rate, w) catch { _ => fail Wrong { why: "a window holds no sample" } } }
+
+/// A row per event. Those without an epoch keep theirs with empty fields, so that the rows fit a list of trials from
+/// elsewhere, and R leaves them out by itself.
+fn trials_table(path: str, file: Opened, m: bleeg.Montage, o: Options) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+    let r = file.r.clone()
+    let w = windows(o)?
+    let (notes, texts): (Vec<bleeg.Note>, Vec<str>) = events_in(path, file, o)?
+    let events = notes.filter { n => texts.contains(n.text) }
+    let c = cut(path, r, m, o, events, .Data)?
+    tally(o.events, c, o.reject)
+    let x = means(c, w)?
+    let wide = m.traces.len() * w.len()
+    let out = std.bytes.Bytes.new()
+    out.push_str("recording,trial,event,at,dropped")
+    for t in m.traces {
+        for (a, b) in w { out.push_str(",${cell(if w.len() > 1 { "${r.trace_name(t)}_${a}_${b}" } else { r.trace_name(t) })}") }
+    }
+    out.push_str("\n")
+    let k: u64 = 0
+    for i in 0..events.len() {
+        let why = match c.fates[i] {
+            .None => "",
+            .Some(.Outside) => "outside",
+            .Some(.Pause) => "pause",
+            .Some(.TooLarge) => "too-large",
+        }
+        out.push_str("${cell(last(path))},${i + 1},${cell(events[i].text)},${events[i].at},$why")
+        for q in 0..wide { out.push_str(if why.len() > 0 { "," } else { ",${x[k * wide + q]}" }) }
+        if why.len() == 0 { k += 1 }
+        out.push_str("\n")
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// A row per channel and window: the difference between two events, or one against 0, with its size and intervals.
+fn effect_table(path: str, file: Opened, m: bleeg.Montage, o: Options) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+    let r = file.r.clone()
+    let w = windows(o)?
+    let (notes, texts): (Vec<bleeg.Note>, Vec<str>) = events_in(path, file, o)?
+    if texts.len() > 2 { fail Wrong { why: "effect needs one annotation or two: --events A,B" } }
+    let x: Vec<Vec<f64>> = [[], []]
+    for i in 0..texts.len() {
+        let c = cut(path, r, m, o, notes.filter { n => n.text == texts[i] }, .Data)?
+        tally(texts[i], c, o.reject)
+        x[i] = means(c, w)?
+    }
+    let size = m.traces.len() * w.len()
+    let how = if texts.len() == 2 { bleeg.Design.Groups } else { bleeg.Design.One }
+    let e = bleeg.effects(x[0], x[1], size, how, 0.95) catch { e => fail wrong(e) }
+    let t = bleeg.t_test(x[0], x[1], size, how) catch { e => fail wrong(e) }
+    let out = std.bytes.Bytes.new()
+    out.push_str("channel,from,to,difference,low,high,d,d_low,d_high,g,t,df,p\n")
+    for l in 0..m.traces.len() {
+        for k in 0..w.len() {
+            let i = l * w.len() + k
+            out.push_str("${cell(r.trace_name(m.traces[l]))},${w[k].0},${w[k].1}")
+            for v in [e.difference[i], e.low[i], e.high[i], e.d[i], e.d_low[i], e.d_high[i], e.g[i], t.t[i], t.df[i], t.p[i]] { out.push_str(if v.is_nan() { "," } else { ",$v" }) }
+            out.push_str("\n")
+        }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}

@@ -1,0 +1,355 @@
+namespace bleeg
+
+// Analysis of variance: do three or more conditions differ, or do groups differ in what a condition does? One factor
+// between persons, up to two within them, for many values at once and with the cluster permutation test.
+//
+// Every effect is brought to one form first. A person's conditions are averaged or have means taken away until only
+// what the effect is about is left: `cells` numbers that add up to 0. Then either the groups are compared, or the mean
+// of the groups' means with 0. Groups of different size count alike (type III sums of squares).
+
+/// The persons (or epochs) of each group, and the conditions that each has. Tables are persons × conditions × values,
+/// group after group; with two factors the levels of the second one change fastest.
+pub struct Subjects {
+    pub groups: Vec<u64>
+    pub first: u64 = 1
+    pub second: u64 = 1
+}
+
+/// The factors that take part: one is a main effect, several are their interaction.
+@derive(Copy, Eq)
+pub struct Factors {
+    pub group: bool = false
+    pub first: bool = false
+    pub second: bool = false
+}
+
+pub struct Anova {
+    pub f: Vec<f64>
+    pub p: Vec<f64>
+    /// Degrees of freedom of the effect and of the error.
+    pub df: f64
+    pub df_error: f64
+    /// Partial eta squared: the share of the effect in what it and the error vary.
+    pub eta: Vec<f64>
+    /// How far the conditions are from varying alike (sphericity), after Greenhouse and Geisser. 1 is ideal, and always
+    /// so with one degree of freedom inside persons.
+    pub epsilon: Vec<f64>
+    /// p with both degrees of freedom times epsilon.
+    pub p_corrected: Vec<f64>
+}
+
+/// The logarithm of gamma, after Stirling.
+priv fn log_gamma(a: f64) -> f64 {
+    let x = a
+    let f = 1.0
+    while x < 16.0 {
+        f *= x
+        x += 1.0
+    }
+    let y = 1.0 / (x * x)
+    let s = ((((1.0 / 1188.0 * y - 1.0 / 1680.0) * y + 1.0 / 1260.0) * y - 1.0 / 360.0) * y + 1.0 / 12.0) / x
+    (x - 0.5) * x.ln() - x + (2.0 * std.f64.PI).ln() / 2.0 + s - f.ln()
+}
+
+/// How likely an F at least this large is by chance.
+pub fn f_chance(f: f64, df: f64, df_error: f64) -> f64 {
+    if f.is_nan() || !(df > 0.0) || !(df_error > 0.0) || !df.is_finite() || !df_error.is_finite() { return std.f64.NAN }
+    if f <= 0.0 { return 1.0 }
+    if f.is_infinite() { return 0.0 }
+    if df == 1.0 { return t_chance(f.sqrt(), df_error) }
+    let a = df_error / 2.0
+    let b = df / 2.0
+    let u = df * f / df_error
+    let x = 1.0 / (1.0 + u)
+    let rest = 1.0 / (1.0 + 1.0 / u)
+    let front = (0.0 - a * u.log1p() - b * (1.0 / u).log1p() + log_gamma(a + b) - log_gamma(a) - log_gamma(b)).exp()
+    if x < (a + 1.0) / (a + b + 2.0) { front * beta_fraction(a, b, x) / a } else { 1.0 - front * beta_fraction(b, a, rest) / b }
+}
+
+/// The F that chance goes beyond with probability p.
+pub fn f_edge(p: f64, df: f64, df_error: f64) -> f64 {
+    let low = 0.0
+    let high = 1.0
+    while high < 1.0e300 && f_chance(high, df, df_error) > p { high *= 2.0 }
+    for _ in 0..200u64 {
+        let middle = low + (high - low) / 2.0
+        if middle <= low || middle >= high { break }
+        if f_chance(middle, df, df_error) > p { low = middle } else { high = middle }
+    }
+    high
+}
+
+/// What one effect is about: persons × cells × values, and how the persons are grouped.
+struct Reduced {
+    x: Vec<f64>
+    /// The values of a cell, filled up with 0 to whole vectors.
+    wide: u64
+    cells: u64
+    count: u64
+    /// Of every person.
+    group: Vec<u64>
+    sizes: Vec<u64>
+    of_group: bool
+    /// Both factors within persons take part, so the cells aren't conditions that could change places.
+    crossed: bool
+    df: f64
+    df_error: f64
+    /// Below this a sum of squares is left over from rounding.
+    least: Vec<f64>
+}
+
+priv fn reduced(x: [f64], size: u64, l: Subjects, e: Factors) -> Reduced fails { Bad } {
+    let count: u64 = 0
+    let group: Vec<u64> = []
+    for g in 0..l.groups.len() {
+        if l.groups[g] == 0 || l.groups[g] > x.len() { fail .TooFew }
+        count += l.groups[g]
+        for _ in 0..l.groups[g] { group.push(g) }
+    }
+    if size == 0 || l.first == 0 || l.second == 0 || l.first > 1000 || l.second > 1000 || count == 0 { fail .BadShape }
+    let conditions = l.first * l.second
+    if x.len() % size != 0 || x.len() / size != count * conditions { fail .BadShape }
+    // A factor with one level has no effect.
+    if !(e.group || e.first || e.second) || (e.group && l.groups.len() < 2) || (e.first && l.first < 2) || (e.second && l.second < 2) { fail .BadShape }
+    if count <= l.groups.len() { fail .TooFew }
+    let na = if e.first { l.first } else { 1 }
+    let nb = if e.second { l.second } else { 1 }
+    let cells = na * nb
+    let wide = (size + 3) / 4 * 4
+    let most: Vec<f64> = Vec.filled(size, 0.0)
+    largest_per_value(x, size, mut most)
+    let y: Vec<f64> = Vec.filled(count * cells * wide, 0.0)
+    let part = cells.to_f64() / conditions.to_f64()
+    let zero: Vec<f64> = x[0..size].to_vec()
+    for u in 0..count {
+        for a in 0..l.first {
+            for b in 0..l.second {
+                let from = ((u * l.first + a) * l.second + b) * size
+                let to = ((u * na + (if e.first { a } else { 0 })) * nb + (if e.second { b } else { 0 })) * wide
+                // Counted from the first number, so that a large offset doesn't cost digits.
+                for i in 0..size { y[to + i] += (x[from + i] - zero[i]) * part }
+            }
+        }
+        let own = u * cells * wide
+        for i in 0..size {
+            if e.first {
+                for b in 0..nb {
+                    let mean = 0.0
+                    for a in 0..na { mean += y[own + (a * nb + b) * wide + i] }
+                    mean /= na.to_f64()
+                    for a in 0..na { y[own + (a * nb + b) * wide + i] -= mean }
+                }
+            }
+            if e.second {
+                for a in 0..na {
+                    let mean = 0.0
+                    for b in 0..nb { mean += y[own + (a * nb + b) * wide + i] }
+                    mean /= nb.to_f64()
+                    for b in 0..nb { y[own + (a * nb + b) * wide + i] -= mean }
+                }
+            }
+        }
+    }
+    if cells == 1 {
+        for i in 0..size {
+            let mean = 0.0
+            for u in 0..count { mean += y[u * wide + i] }
+            mean /= count.to_f64()
+            for u in 0..count { y[u * wide + i] -= mean }
+        }
+    }
+    let inside = ((if e.first { na - 1 } else { 1 }) * (if e.second { nb - 1 } else { 1 })).to_f64()
+    let least: Vec<f64> = [(count * cells).to_f64() * (ROUNDING * m) * (ROUNDING * m) for m in most]
+    Reduced {
+        x: move y, wide, cells, count, group: move group, sizes: l.groups.clone(), of_group: e.group, crossed: e.first && e.second,
+        df: inside * (if e.group { l.groups.len() - 1 } else { 1 }).to_f64(), df_error: inside * (count - l.groups.len()).to_f64(), least: move least,
+    }
+}
+
+/// An analysis of variance for each of `size` values.
+pub fn anova(x: [f64], size: u64, l: Subjects, e: Factors) -> Anova fails { Bad } {
+    let r = reduced(x, size, l, e)?
+    let out = Anova { f: [], p: [], df: r.df, df_error: r.df_error, eta: [], epsilon: [], p_corrected: [] }
+    let n = r.sizes.len()
+    let k = r.cells
+    let inside = r.df_error / (r.count - n).to_f64()
+    let one = 0.0
+    for s in r.sizes { one += 1.0 / s.to_f64() }
+    let mean: Vec<f64> = Vec.filled(n * k, 0.0)
+    let left: Vec<f64> = Vec.filled(k, 0.0)
+    let square: Vec<f64> = Vec.filled(k * k, 0.0)
+    for i in 0..size {
+        for q in 0..n * k { mean[q] = 0.0 }
+        for u in 0..r.count {
+            for c in 0..k { mean[r.group[u] * k + c] += r.x[(u * k + c) * r.wide + i] / r.sizes[r.group[u]].to_f64() }
+        }
+        for q in 0..k * k { square[q] = 0.0 }
+        for u in 0..r.count {
+            for c in 0..k { left[c] = r.x[(u * k + c) * r.wide + i] - mean[r.group[u] * k + c] }
+            for c in 0..k {
+                for q in 0..k { square[c * k + q] += left[c] * left[q] }
+            }
+        }
+        let error = 0.0
+        let squares = 0.0
+        for c in 0..k { error += square[c * k + c] }
+        for q in 0..k * k { squares += square[q] * square[q] }
+        let effect = 0.0
+        for c in 0..k {
+            let middle = 0.0
+            if r.of_group {
+                for g in 0..n { middle += mean[g * k + c] * r.sizes[g].to_f64() / r.count.to_f64() }
+                for g in 0..n { effect += (mean[g * k + c] - middle) * (mean[g * k + c] - middle) * r.sizes[g].to_f64() }
+            } else {
+                for g in 0..n { middle += mean[g * k + c] }
+                effect += middle * middle / one
+            }
+        }
+        let f = (effect / r.df) / (error / r.df_error)
+        if !(error > r.least[i]) || !error.is_finite() || !f.is_finite() {
+            f = std.f64.NAN
+            effect = std.f64.NAN
+        }
+        let epsilon = if f.is_nan() { std.f64.NAN } else if inside == 1.0 { 1.0 } else { std.f64.min(1.0, error * error / (inside * squares)) }
+        out.f.push(f)
+        out.eta.push(effect / (effect + error))
+        out.epsilon.push(epsilon)
+        let p = f_chance(f, r.df, r.df_error)
+        out.p.push(p)
+        out.p_corrected.push(if epsilon == 1.0 { p } else { f_chance(f, r.df * epsilon, r.df_error * epsilon) })
+    }
+    out
+}
+
+/// The cluster permutation test of one effect. Values with an F above the threshold form clusters, and the mass of a
+/// cluster is the sum of its F. `t` holds the F. What gets shuffled is what the effect is about: who is in which group;
+/// or for a factor within persons each one's own conditions; or for the interaction of two such factors the sign of each
+/// person's interaction, which takes it to be spread evenly to both sides when there is none. All orders are drawn at random.
+pub fn anova_clusters(x: [f64], size: u64, l: Subjects, e: Factors, search: ClusterSearch) -> ClusterTest fails { Bad } {
+    let r = reduced(x, size, l, e)?
+    search.fits(size)?
+    let f = anova(x, size, l, e)?.f
+    let threshold = if search.threshold > 0.0 { search.threshold } else { f_edge(0.05, r.df, r.df_error) }
+    let runs = cluster_runs(search.lines, size / search.lines, search.neighbours, threshold * 1.0000000001)
+    runs.search(f)
+    let clusters = runs.clusters()
+    let out = ClusterTest { t: move f, threshold, clusters: [], permutations: search.permutations, exact: false }
+    if clusters.len() == 0 { return out }
+
+    let wide = r.wide
+    let n = r.sizes.len()
+    let k = r.cells
+    let rows = r.count * k
+    let squares: Vec<f64> = Vec.filled(wide, 0.0)
+    for q in 0..rows {
+        for i in 0..size { squares[i] += r.x[q * wide + i] * r.x[q * wide + i] }
+    }
+    // A value that never varies would leave nothing but rounding to divide.
+    for i in 0..size {
+        if out.t[i].is_nan() {
+            squares[i] = 0.0
+            for q in 0..rows { r.x[q * wide + i] = 0.0 }
+        }
+    }
+    // The sums of every group and cell. In signs only those that turn are added up, and `total` holds the sums of all.
+    let sums: Vec<f64> = Vec.filled(n * k * wide, 0.0)
+    let total: Vec<f64> = Vec.filled(n * k * wide, 0.0)
+    let list: Vec<u64> = Vec.filled(n * k * rows, 0u64)
+    let used: Vec<u64> = Vec.filled(n * k, 0u64)
+    let signs = !r.of_group && r.crossed
+    if signs {
+        for u in 0..r.count {
+            for c in 0..k {
+                let at = (r.group[u] * k + c) * wide
+                for i in 0..size { total[at + i] += r.x[(u * k + c) * wide + i] }
+            }
+        }
+    }
+    let map: Vec<f64> = Vec.filled(wide, 0.0)
+    let beaten: Vec<u64> = Vec.filled(clusters.len(), 0u64)
+    let drawn: u64 = 0
+    let place: Vec<u64> = r.group.clone()
+    let cell: Vec<u64> = [c for c in 0..k]
+    for _ in 1..search.permutations {
+        for q in 0..n * k { used[q] = 0 }
+        if r.of_group {
+            for u in 0..r.count - 1 {
+                let j = u + std.rand.splitmix_word(search.seed, drawn) % (r.count - u)
+                drawn += 1
+                place.swap(u, j)
+            }
+        }
+        for u in 0..r.count {
+            if signs {
+                drawn += 1
+                if std.rand.splitmix_word(search.seed, drawn - 1) % 2 == 0 { continue }
+            } else if !r.of_group {
+                for c in 0..k - 1 {
+                    let j = c + std.rand.splitmix_word(search.seed, drawn) % (k - c)
+                    drawn += 1
+                    cell.swap(c, j)
+                }
+            }
+            for c in 0..k {
+                let q = place[u] * k + cell[c]
+                list[q * rows + used[q]] = u * k + c
+                used[q] += 1
+            }
+        }
+        sums_of_rows(r.x, list, used, rows, wide, n * k, mut sums.items.slice_mut(0, sums.len()))
+        if signs {
+            for i in 0..sums.len() { sums[i] = total[i] - 2.0 * sums[i] }
+        }
+        r.map_of(sums, squares, mut map.items.slice_mut(0, wide))
+        runs.search(map)
+        let heavy = runs.heaviest() * 1.0000000001
+        for c in 0..clusters.len() {
+            if heavy >= clusters[c].mass {
+                beaten[c] += 1
+                break
+            }
+        }
+    }
+    let as_heavy: u64 = 1
+    for c in 0..clusters.len() {
+        as_heavy += beaten[c]
+        clusters[c].p = as_heavy.to_f64() / search.permutations.to_f64()
+    }
+    out.clusters = move clusters
+    out
+}
+
+/// F from the sums of every group and cell. The sum of all squares is the same in every order.
+@overflow(wrap)
+priv fn Reduced.map_of(r: Reduced, sums: [f64], squares: [f64], mut f: [f64]) {
+    let n = r.sizes.len()
+    let parts: Vec<f64> = [1.0 / s.to_f64() for s in r.sizes]
+    let one = 0.0
+    for p in parts { one += p }
+    let none = std.simd.f64x4.splat(0.0)
+    let flat = std.simd.f64x4.splat(FLAT_SPREAD)
+    let whole = std.simd.f64x4.splat(1.0 / r.count.to_f64())
+    let over = std.simd.f64x4.splat(1.0 / one)
+    let scale = std.simd.f64x4.splat(r.df_error / r.df)
+    let i: u64 = 0
+    while i < f.len() {
+        // Squares of the groups' means, and of what the effect compares them with.
+        let own = none
+        let middle = none
+        for c in 0..r.cells {
+            let sum = none
+            for g in 0..n {
+                let v = std.simd.f64x4.load_slice(sums, (g * r.cells + c) * r.wide + i)
+                let m = v * std.simd.f64x4.splat(parts[g])
+                own = own + v * m
+                sum = sum + (if r.of_group { v } else { m })
+            }
+            middle = middle + sum * sum
+        }
+        let q = std.simd.f64x4.load_slice(squares, i)
+        let error = q - own
+        let effect = if r.of_group { own - middle * whole } else { middle * over }
+        std.simd.f64x4.store_slice(std.simd.f64x4.select(error > q * flat, effect * scale / error, none), mut f, i)
+        i += 4
+    }
+}

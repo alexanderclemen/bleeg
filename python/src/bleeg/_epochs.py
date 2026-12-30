@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import math
+import os
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
 import numpy as np
@@ -84,6 +85,9 @@ class Cut:
     #: Reference electrodes and look, as the engine takes them.
     refs: NDArray[np.uint32]
     look: NDArray[np.float64]
+    #: What `each` found: every event in order of time, and the number in WHY of its fate.
+    found: list[Event] = field(default_factory=list)
+    why: list[int] = field(default_factory=list)
 
     def each(self, rec: Recording, lines: list[Channel | Difference], take: Callable[[NDArray[np.float64]], None]) -> tuple[float, NDArray[np.float64], list[Event], list[Dropped]]:
         """Hand epochs to ``take``, one load at a time. Returns the rate, the times, and which events were kept and dropped."""
@@ -120,6 +124,7 @@ class Cut:
             if n:
                 take(out[:n])
         times = (first + np.arange(size)) / rate
+        self.found, self.why = found, [int(w) for w in why]
         return rate, times, [e for e, w in zip(found, why) if not w], [Dropped(e.at, e.text, WHY[int(w)]) for e, w in zip(found, why) if w]
 
 
@@ -128,6 +133,65 @@ def cut_epochs(rec: Recording, lines: list[Channel | Difference], cut: Cut) -> E
     rate, times, kept, dropped = cut.each(rec, lines, parts.append)
     data = np.concatenate(parts) if parts else np.empty((0, len(lines), len(times)))
     return Epochs(data, [l.label for l in lines], [l.unit for l in lines], rate, times, kept, dropped)
+
+
+def _field(s: str) -> str:
+    """A field of a table: quoted when it has to be, and never read as a formula by a spreadsheet."""
+    s = "'" + s if s.strip()[:1] in ("=", "+", "-", "@") and s.strip() else s
+    return '"' + s.replace('"', '""') + '"' if any(c in s for c in '",\r\n') else s
+
+
+@dataclass(frozen=True)
+class Trials:
+    """One row per event with the mean of every line over windows of time. An event without an epoch keeps its row, with
+    NaN, so that the rows fit a list of trials from elsewhere."""
+
+    #: Events × columns.
+    data: NDArray[np.float64]
+    #: The line, with several windows followed by the window, as in ``Cz_0.3_0.5``.
+    columns: list[str]
+    events: list[Event]
+    #: For every event "" or why it has no epoch.
+    dropped: list[str]
+
+    def rows(self, recording: str = "") -> list[dict[str, str | int | float]]:
+        """A dictionary per event: ``pandas.DataFrame(trials.rows("person 1"))``."""
+        return [
+            {"recording": recording, "trial": i + 1, "event": e.text, "at": e.at, "dropped": why, **dict(zip(self.columns, values, strict=True))}
+            for i, (e, why, values) in enumerate(zip(self.events, self.dropped, self.data.tolist(), strict=True))
+        ]
+
+    def to_csv(self, path: str | os.PathLike[str], recording: str = "") -> None:
+        """Write the table for R: ``read.csv(path)``. ``recording`` fills the first column, to tell persons apart when
+        tables are joined."""
+        lines = [",".join(["recording", "trial", "event", "at", "dropped", *map(_field, self.columns)])]
+        for i, (e, why, values) in enumerate(zip(self.events, self.dropped, self.data.tolist(), strict=True)):
+            lines.append(",".join([_field(recording), str(i + 1), _field(e.text), repr(e.at), why, *("" if math.isnan(v) else repr(v) for v in values)]))
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            f.write("\n".join(lines) + "\n")
+
+
+def trials_of(rec: Recording, lines: list[Channel | Difference], cut: Cut, windows: Sequence[tuple[float, float]] | tuple[float, float]) -> Trials:
+    spans = np.asarray(windows, np.float64)
+    if spans.ndim == 1:
+        spans = spans[None]
+    if spans.ndim != 2 or spans.shape[1] != 2 or not len(spans):
+        raise ValueError("windows are pairs of seconds from the event, such as [(0.3, 0.5)]")
+    how = np.array([rec._one_rate(lines), cut.before, cut.after, 0, 0, 0], np.float64)
+    parts: list[NDArray[np.float64]] = []
+
+    def take(part: NDArray[np.float64]) -> None:
+        out = np.zeros((len(part), len(lines) * len(spans)))
+        boot().call("eeg_epochs_windows", part, how, spans, Out(out))
+        parts.append(out)
+
+    # Windows that don't fit are an error even when no epoch is left.
+    take(np.zeros((0, len(lines), 1)))
+    cut.each(rec, lines, take)
+    data = np.full((len(cut.found), len(lines) * len(spans)), math.nan)
+    data[np.array(cut.why, np.int64) == 0] = np.concatenate(parts)
+    names = [l.label if len(spans) == 1 else f"{l.label}_{a:g}_{b:g}" for l in lines for a, b in spans.tolist()]
+    return Trials(data, names, cut.found, [WHY[k] for k in cut.why])
 
 
 def average_epochs(rec: Recording, lines: list[Channel | Difference], cut: Cut) -> Average:

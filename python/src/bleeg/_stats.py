@@ -1,8 +1,10 @@
 """Tests on arrays whose first dimension is the measurements, such as epochs or persons."""
 from __future__ import annotations
 
-from collections.abc import Sequence
+import math
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -25,7 +27,7 @@ class TTest:
 class Cluster:
     """Neighbouring values that all differ in one direction."""
 
-    #: The sum of t over the cluster.
+    #: The sum of t (or F) over the cluster.
     mass: float
     #: How often shuffled data had a cluster at least this heavy.
     p: float
@@ -48,6 +50,48 @@ class ClusterTest:
     permutations: int
     #: All possible orders were compared, so p isn't an estimate.
     exact: bool
+
+
+@dataclass(frozen=True)
+class AnovaClusterTest:
+    f: NDArray[np.float64]
+    #: The heaviest first. ``mass`` is the sum of F.
+    clusters: list[Cluster]
+    threshold: float
+    permutations: int
+    exact: bool
+
+
+@dataclass(frozen=True)
+class EffectSize:
+    """One entry per value, NaN where it never varies."""
+
+    #: The mean of the first array minus that of the second or 0, in the unit of the data, and its interval.
+    difference: NDArray[np.float64]
+    low: NDArray[np.float64]
+    high: NDArray[np.float64]
+    #: Cohen's d and its interval: over the standard deviation of the differences for pairs, over the pooled one for two groups.
+    d: NDArray[np.float64]
+    d_low: NDArray[np.float64]
+    d_high: NDArray[np.float64]
+    #: d corrected for small groups after Hedges.
+    g: NDArray[np.float64]
+
+
+@dataclass(frozen=True)
+class Anova:
+    """One effect, with an entry per value. NaN where the values never vary."""
+
+    f: NDArray[np.float64]
+    p: NDArray[np.float64]
+    #: Degrees of freedom of the effect and of the error.
+    df: tuple[float, float]
+    #: Partial eta squared.
+    eta: NDArray[np.float64]
+    #: Greenhouse and Geisser's epsilon: 1 when the conditions vary alike.
+    epsilon: NDArray[np.float64]
+    #: p with both degrees of freedom times epsilon.
+    p_corrected: NDArray[np.float64]
 
 
 def _tables(a: ArrayLike, b: ArrayLike | None, paired: bool) -> tuple[NDArray[np.float64], NDArray[np.float64], int]:
@@ -98,19 +142,96 @@ def cluster_test(
     x, y, how = _tables(a, b, paired)
     if x.ndim not in (2, 3):
         raise ValueError(f"expected measurements × lines × samples, but this array has {x.ndim} dimensions")
-    shape = x.shape[1:]
-    lines, samples, n = shape[0] if x.ndim == 3 else 1, shape[-1], x[0].size if len(x) else 0
+    n = x[0].size if len(x) else 0
+    t, *rest = _clusters(x.shape[1:], neighbours, threshold, permutations, seed, lambda *more: boot().call("eeg_cluster_test", x, y, n, how, *more))
+    return ClusterTest(t, *rest)
+
+
+def _clusters(shape: tuple[int, ...], neighbours: Sequence[tuple[int, int]], threshold: float | None, permutations: int, seed: int, call: Callable[..., int]) -> tuple[Any, ...]:
+    lines, samples, n = shape[0] if len(shape) == 2 else 1, shape[-1], math.prod(shape)
     pairs = np.asarray(neighbours, np.int64).reshape(-1, 2)
     if pairs.size and not (0 <= pairs.min() and pairs.max() < lines):
         raise ValueError("neighbours are pairs of line numbers from 0")
     if threshold is not None and not threshold > 0:
         raise ValueError("threshold has to be above 0")
     out = np.zeros(3 + 4 * n)
-    count = boot().call("eeg_cluster_test", x, y, n, how, lines, pairs.astype(np.uint32), np.array([threshold or 0, permutations, seed], np.float64), Out(out))
+    count = call(lines, pairs.astype(np.uint32), np.array([threshold or 0, permutations, seed], np.float64), Out(out))
     t, owner, rest = out[3 : 3 + n], out[3 + n : 3 + 2 * n], out[3 + 2 * n :]
     clusters = []
     for k in range(count):
         member = owner == k + 1
         line, sample = np.divmod(np.flatnonzero(member), samples)
         clusters.append(Cluster(float(rest[2 * k]), float(rest[2 * k + 1]), np.unique(line).tolist(), int(sample.min()), int(sample.max()) + 1, member.reshape(shape)))
-    return ClusterTest(t.reshape(shape), clusters, float(out[0]), int(out[1]), bool(out[2]))
+    return t.reshape(shape), clusters, float(out[0]), int(out[1]), bool(out[2])
+
+
+def effect_size(a: ArrayLike, b: ArrayLike | None = None, *, paired: bool = False, level: float = 0.95) -> EffectSize:
+    """How large the differences are that ``t_test`` tests, each with the interval that holds the true one with the
+    probability ``level``."""
+    x, y, how = _tables(a, b, paired)
+    out = np.zeros((7, *x.shape[1:]))
+    boot().call("eeg_effects", x, y, out[0].size, how, level, Out(out))
+    return EffectSize(*(out[k, ...] for k in range(7)))
+
+
+def _design(groups: Sequence[ArrayLike], within: Mapping[str, int] | None) -> tuple[NDArray[np.float64], tuple[int, ...], NDArray[np.uint32], dict[str, int]]:
+    """All persons in one array, the shape of a condition, the design as the engine takes it, and the effects it has."""
+    names, levels = list(within or {}), list((within or {}).values())
+    if len(names) > 2 or not all(isinstance(n, (int, np.integer)) and n > 1 for n in levels):
+        raise ValueError("within names up to two factors, each with its number of levels, such as {'word': 2}")
+    if any(n in ("group", "") or ":" in n for n in names):
+        raise ValueError("a factor can't be called group or have a colon in its name")
+    if isinstance(groups, np.ndarray):
+        raise ValueError("groups is a list of arrays, one per group; for a single group write [data]")
+    x = [np.asarray(g, np.float64) for g in groups]
+    skip = 2 if levels else 1
+    if not x or any(g.ndim < skip or g.shape[1:] != x[0].shape[1:] for g in x):
+        raise ValueError(f"these arrays don't go together: {[g.shape for g in x]}")
+    if levels and x[0].shape[1] != math.prod(levels):
+        raise ValueError(f"expected persons × {math.prod(levels)} conditions × values, but got {x[0].shape}")
+    some = ([("group", 1)] if len(x) > 1 else []) + [(n, 2 << i) for i, n in enumerate(names)]
+    if not some:
+        raise ValueError("this needs two groups or more, or a factor in within")
+    effects = {}
+    for bits in range(1, 1 << len(some)):
+        own = [f for i, f in enumerate(some) if bits >> i & 1]
+        effects[":".join(n for n, _ in own)] = sum(b for _, b in own)
+    return np.concatenate(x), x[0].shape[skip:], np.array([*levels, *[1] * (2 - len(levels)), *map(len, x)], np.uint32), effects
+
+
+def anova(groups: Sequence[ArrayLike], *, within: Mapping[str, int] | None = None) -> dict[str, Anova]:
+    """Analysis of variance for every value, with type III sums of squares.
+
+    ``groups`` is a list with one array per group of persons (or of epochs): persons × values. ``within`` names up to two
+    factors within persons with their levels, such as ``{"word": 2, "side": 3}``; then the arrays are persons ×
+    conditions × values, and the last factor changes fastest. The result has an entry for every effect: ``"group"``,
+    ``"word"``, ``"group:word"`` and so on.
+    """
+    x, shape, how, effects = _design(groups, within)
+    n, found = math.prod(shape), {}
+    for name, which in effects.items():
+        out = np.zeros(2 + 5 * n)
+        boot().call("eeg_anova", x, n, how, which, Out(out))
+        f, p, eta, epsilon, corrected = out[2:].reshape(5, *shape)
+        found[name] = Anova(f[...], p[...], (float(out[0]), float(out[1])), eta[...], epsilon[...], corrected[...])
+    return found
+
+
+def anova_cluster_test(
+    groups: Sequence[ArrayLike], *, within: Mapping[str, int] | None = None, effect: str | None = None, neighbours: Sequence[tuple[int, int]] = (),
+    threshold: float | None = None, permutations: int = 1000, seed: int = 1,
+) -> AnovaClusterTest:
+    """The cluster permutation test of one effect of ``anova``, which needs no ``effect`` when it has only one.
+
+    The values are lines × samples, or samples alone. The other options are those of ``cluster_test``, with F in the
+    place of t.
+    """
+    x, shape, how, effects = _design(groups, within)
+    if len(shape) not in (1, 2):
+        raise ValueError(f"expected lines × samples as values, but these have {len(shape)} dimensions")
+    if effect is None and len(effects) == 1:
+        effect = next(iter(effects))
+    if effect not in effects:
+        raise ValueError(f"choose with effect one of {', '.join(effects)}")
+    f, *rest = _clusters(shape, neighbours, threshold, permutations, seed, lambda *more: boot().call("eeg_anova_clusters", x, math.prod(shape), how, effects[effect], *more))
+    return AnovaClusterTest(f, *rest)

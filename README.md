@@ -3,7 +3,7 @@
 **Bleeg is blood and EEG: an EEG library and viewer, written in [Blood](https://github.com/anomalyco/blood).**
 
 Read, show, filter, analyse, convert and de-identify EEG recordings (EDF, EDF+, BDF and BrainVision) in the browser, in Node, in Python, from the
-command line and from Blood. The analyses are power spectra, epochs and averages, cluster statistics, head maps and ICA. The project is
+command line and from Blood. The analyses are power spectra, epochs and averages, t-tests, analysis of variance, cluster tests, effect sizes, head maps and ICA. The project is
 laid out like [3Bloodicom](https://github.com/threebdev/3Bloodicom), which does this for DICOM.
 
 ![Twenty channels of the made-up example, eyes closing at 30 seconds](docs/viewer.png)
@@ -81,7 +81,7 @@ MNE does far more analysis and has years of use behind it. [All numbers and what
 
 ## Checked against
 
-Samples, filters, references, spectra, epochs, averages, t-tests, clusters and electrode places were compared with MNE, SciPy, pyedflib or edfio.
+Samples, filters, references, spectra, epochs, averages, statistics and electrode places were compared with MNE, SciPy, R, pyedflib or edfio.
 [What agrees, how closely, and what differs](docs/COMPARED.md#same-numbers), and [how to repeat it](docs/BLOOD.md#tests). The viewer was tried in Chromium
 only, the Python package on Linux only.
 

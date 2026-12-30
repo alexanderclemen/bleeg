@@ -1,5 +1,5 @@
 // Only compiled, never run: npx -p typescript tsc --noEmit --strict --target es2022 --module nodenext --lib es2022,dom js/test/types.ts
-import { open, openSample, place, neighbours, topography, tTest, fdr, clusterTest, EegError, type Samples } from '../dist/index.js';
+import { open, openSample, place, neighbours, topography, tTest, fdr, clusterTest, effectSize, anova, anovaClusterTest, EegError, type Samples } from '../dist/index.js';
 import type { EegViewer } from '../dist/viewer.js';
 
 export async function use(file: File, viewer: EegViewer) {
@@ -25,6 +25,8 @@ export async function use(file: File, viewer: EegViewer) {
   const a = { data: [1, 2, 3, 4], count: 2, size: 2 }, { p: chance } = await tTest(a, a, { paired: true });
   const { clusters: [c], exact } = await clusterTest(a, null, { lines: 2, neighbours: [[0, 1]], permutations: 200 });
   (await fdr(chance))[0].toFixed(exact ? c.lines[0] : c.members[0]);
+  const { 'group:word': both } = await anova([[a, a], [a, a]], { within: { word: 2 } }), { f } = await anovaClusterTest([a, a], { effect: 'group' }), { dLow } = await effectSize(a, a, { level: .9 });
+  (await r.trials({ events: 'a', windows: [.3, .5] })).toCSV('one').at((both?.df[0] ?? 0) + f[0] + dLow[0]);
   // @ts-expect-error: the end and the columns are needed here
   await r.lines({ from: 0 });
   return [missing, from, s[0].values.length, lines[0].channel.label, clean.size, (await r.toSVG({ scale: 50 })).length, EegError.name];

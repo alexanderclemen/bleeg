@@ -1,0 +1,148 @@
+namespace bleeg
+
+// How large is a difference? The difference itself, and in units of the spread (Cohen's d), each with the interval that
+// holds the true value in, say, 95 of 100 studies. Tables are measurements × values, as for `t_test`.
+
+pub struct Effects {
+    /// The mean of the first table minus that of the second or 0, in the unit of the data.
+    pub difference: Vec<f64>
+    pub low: Vec<f64>
+    pub high: Vec<f64>
+    /// The difference over the standard deviation: of the differences for pairs, pooled for two groups.
+    pub d: Vec<f64>
+    pub d_low: Vec<f64>
+    pub d_high: Vec<f64>
+    /// d without what it exaggerates in small groups, after Hedges.
+    pub g: Vec<f64>
+}
+
+/// How likely a value of the bell curve below x is.
+priv fn below(x: f64) -> f64 {
+    let z = x.abs()
+    let height = (0.0 - z * z / 2.0).exp() / (2.0 * std.f64.PI).sqrt()
+    if z < 3.0 {
+        let part = z
+        let sum = z
+        let k: f64 = 1.0
+        while part > sum * 0.00000000000000001 {
+            k += 2.0
+            part *= z * z / k
+            sum += part
+        }
+        return if x < 0.0 { 0.5 - height * sum } else { 0.5 + height * sum }
+    }
+    // A continued fraction, from its end.
+    let f = z
+    let k = (12.0 + 300.0 / z).floor()
+    while k > 0.0 {
+        f = z + k / f
+        k -= 1.0
+    }
+    if x < 0.0 { height / f } else { 1.0 - height / f }
+}
+
+/// The logarithm of the curve in `spreads`, 0 at its top.
+priv fn spread_height(df: f64, u: f64) -> f64 { df * (u - ((2.0 * u).exp() - 1.0) / 2.0) }
+
+/// The spread that a t divides by, over the true one: its values with how likely each is. The points are even in the
+/// logarithm, where the curve is smooth and falls to 0 on both sides, so that a plain sum is as good as exact.
+priv fn spreads(df: f64, t: f64) -> Vec<(f64, f64)> {
+    let step = std.f64.min(0.25 / (2.0 * df).sqrt(), 0.25 / (1.0 + t.abs()))
+    let left = 0.0
+    while spread_height(df, left) > 0.0 - 42.0 { left -= 1.0 / df.sqrt() }
+    let right = 0.0
+    while spread_height(df, right) > 0.0 - 42.0 { right += 0.1 / df.sqrt() }
+    // With a t beyond all reason the points stay further apart than they should.
+    step = std.f64.max(step, (right - left) / 20000.0)
+    let out: Vec<(f64, f64)> = []
+    let sum = 0.0
+    let u = left
+    while u <= right {
+        let h = spread_height(df, u).exp()
+        sum += h
+        out.push((u.exp(), h))
+        u += step
+    }
+    [(s, h / sum) for (s, h) in out]
+}
+
+/// How far the true mean lies from 0, in standard errors, when a t up to this one has the chance p.
+priv fn true_shift(t: f64, p: f64, s: Vec<(f64, f64)>, start: f64) -> f64 {
+    let x = start
+    // Between these it is, as far as known.
+    let low = 0.0 - std.f64.INFINITY
+    let high = std.f64.INFINITY
+    for _ in 0..100u64 {
+        let chance = 0.0
+        let slope = 0.0
+        for (v, h) in s {
+            let z = t * v - x
+            if z < 0.0 - 9.0 { continue }
+            chance += h * (if z > 9.0 { 1.0 } else { below(z) })
+            if z < 9.0 { slope += h * (0.0 - z * z / 2.0).exp() }
+        }
+        slope /= (2.0 * std.f64.PI).sqrt()
+        // The larger the shift, the smaller the chance.
+        if chance > p { low = x } else { high = x }
+        let next = x + (chance - p) / slope
+        if !(next > low && next < high) {
+            next = if low.is_infinite() { high - 1.0 - high.abs() } else if high.is_infinite() { low + 1.0 + low.abs() } else { (low + high) / 2.0 }
+        }
+        let done = (next - x).abs() <= 0.0000000000001 * (1.0 + x.abs())
+        x = next
+        if done { break }
+    }
+    x
+}
+
+/// The sizes of the effects that `t_test` tests, with intervals that hold the true ones with the probability `level`.
+/// The interval of the difference is Welch's for two groups, that of d follows from the noncentral t distribution.
+pub fn effects(a: [f64], b: [f64], size: u64, how: Design, level: f64) -> Effects fails { Bad } {
+    if !(level > 0.0 && level < 1.0) { fail .BadShape }
+    let tests = t_test(a, b, size, how)?
+    let na = (a.len() / size).to_f64()
+    let nb = (b.len() / size).to_f64()
+    let groups = how is .Groups
+    let none: Vec<f64> = Vec.filled(size, 0.0)
+    let (ma, va): (Vec<f64>, Vec<f64>) = mean_and_variance(paired_differences(a, b, how), a.len() / size, size, none)
+    let (mb, vb): (Vec<f64>, Vec<f64>) = if groups { mean_and_variance(b, b.len() / size, size, none) } else { (none.clone(), none.clone()) }
+    let df = if groups { na + nb - 2.0 } else { na - 1.0 }
+    // d is t without the number of measurements.
+    let part = if groups { (1.0 / na + 1.0 / nb).sqrt() } else { (1.0 / na).sqrt() }
+    let shrink = if df > 1.0 { half_step((df - 1.0) / 2.0) / (df / 2.0).sqrt() } else { std.f64.NAN }
+    let out = Effects { difference: [], low: [], high: [], d: [], d_low: [], d_high: [], g: [] }
+    let tail = (1.0 - level) / 2.0
+    let wide = t_edge(2.0 * tail, 100000.0)
+    let edge = 0.0
+    let edge_df = 0.0
+    for i in 0..size {
+        let m = ma[i] - mb[i]
+        out.difference.push(m)
+        if tests.t[i].is_nan() {
+            // Without a spread the difference has no interval, and no unit to measure it in.
+            out.low.push(std.f64.NAN)
+            out.high.push(std.f64.NAN)
+            out.d.push(std.f64.NAN)
+            out.d_low.push(std.f64.NAN)
+            out.d_high.push(std.f64.NAN)
+            out.g.push(std.f64.NAN)
+            continue
+        }
+        if tests.df[i] != edge_df {
+            edge_df = tests.df[i]
+            edge = t_edge(2.0 * tail, edge_df)
+        }
+        let error = if groups { (va[i] / na + vb[i] / nb).sqrt() } else { (va[i] / na).sqrt() }
+        out.low.push(m - edge * error)
+        out.high.push(m + edge * error)
+        let sd = if groups { (((na - 1.0) * va[i] + (nb - 1.0) * vb[i]) / df).sqrt() } else { va[i].sqrt() }
+        let t = m / sd / part
+        out.d.push(m / sd)
+        let s = spreads(df, t)
+        let near = wide * (1.0 + t * t / (2.0 * df)).sqrt()
+        out.d_low.push(part * true_shift(t, 1.0 - tail, s, t - near))
+        out.d_high.push(part * true_shift(t, tail, s, t + near))
+        out.g.push(m / sd * shrink)
+    }
+    out
+}

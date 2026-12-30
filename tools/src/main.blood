@@ -5,7 +5,7 @@ namespace bleeg_tools
 
 struct Wrong { why: str }
 
-const LIBRARY: str = "load, open, openSample, Recording, EegError, BANDS, place, neighbours, topography, tTest, fdr, clusterTest"
+const LIBRARY: str = "load, open, openSample, Recording, EegError, BANDS, place, neighbours, topography, tTest, fdr, clusterTest, effectSize, anova, anovaClusterTest"
 const NOTICE: str = "/*! bleeg, MIT. Not for diagnosis. Contains Blood's standard library (MIT, Anomaly) and lines from 3Bloodicom (MIT, ThreeB) and electrode places from MNE-Python (BSD-3); see NOTICE. */\n"
 
 pub fn main() -> u8 {

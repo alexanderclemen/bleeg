@@ -61,8 +61,26 @@ a = rec.epochs("Eyes open", before=0.2, after=0.3)       # .data is epochs × li
 erp = rec.average("Eyes open", before=0.2, after=0.3)    # .mean and .error, lines × samples
 ```
 
+```python
+words = rec.trials("Eyes open", (0.1, 0.3), ["O1", "O2"])   # one row per event: the mean from 0.1 to 0.3 s
+words.to_csv("person1.csv", "person 1")                     # for mixed models in R; words.rows() is for pandas
+```
+
 With epochs of two conditions, `bleeg.t_test(a.data, b.data)` tests every value and `bleeg.fdr(p)` adjusts for their number.
-`bleeg.cluster_test(a.data, b.data, neighbours=bleeg.neighbours(names))` is the cluster permutation test. These and `bleeg.spectrum(array, rate)` take
+`bleeg.cluster_test(a.data, b.data, neighbours=bleeg.neighbours(names))` is the cluster permutation test, and
+`bleeg.effect_size(a.data, b.data)` tells how large the differences are (Cohen's d, with intervals).
+
+Three or more conditions, or groups of people, need an analysis of variance. It takes a list with one array per group, people × conditions × lines × samples:
+
+```python
+import numpy as np
+young, old = np.random.default_rng(1).normal(size=(2, 12, 2, 4, 50))        # averages of 12 people each, in 2 conditions
+effects = bleeg.anova([young, old], within={"word": 2})                     # "group", "word" and "group:word"
+effects["group:word"].p                                                     # 4 × 50; also .f, .eta and .p_corrected
+bleeg.anova_cluster_test([young, old], within={"word": 2}, effect="group:word").clusters
+```
+
+Without `within`, the arrays are people (or epochs) × lines × samples. These and `bleeg.spectrum(array, rate)` take
 arrays from anywhere. MNE's are in volts, so for a spectrum in µV²: `bleeg.spectrum(raw.get_data() * 1e6, raw.info["sfreq"])`.
 
 ## Good to know

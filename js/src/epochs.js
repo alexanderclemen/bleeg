@@ -33,7 +33,7 @@ async function eachEpoch(engine, recording, lines, { events, before = 0.2, after
     if (n) take(out.subarray(0, n * each), n, each);
   }
   return {
-    lines: lines.map(({ label, unit }) => ({ label, unit })), rate, times: Float64Array.from({ length: size }, (_, i) => (first + i) / rate),
+    found, why, lines: lines.map(({ label, unit }) => ({ label, unit })), rate, times: Float64Array.from({ length: size }, (_, i) => (first + i) / rate),
     kept: found.filter((_, i) => !why[i]), dropped: found.flatMap((n, i) => why[i] ? [{ ...n, why: WHY[why[i]] }] : []),
   };
 }
@@ -58,4 +58,23 @@ async function averageEpochs(engine, recording, lines, how) {
   return { lines: names, rate, times, count, dropped, mean: mean ?? none(), error: error ?? none() };
 }
 
-export { cutEpochs, averageEpochs };
+const field = s => /[",\r\n]/.test(s = /^\s*[=+\-@]/.test(s) ? `'${s}` : s) ? `"${s.replaceAll('"', '""')}"` : s;
+
+/** One row per event with the mean of every line over each window of seconds. An event without an epoch keeps its row, so that the rows fit a list of trials from elsewhere. */
+async function windowsOfTrials(engine, recording, lines, { windows, ...how }) {
+  const spans = [windows ?? []].flat(), pairs = typeof spans[0] === 'number' ? [spans] : spans;
+  if (!pairs.length || pairs.some(w => w?.length !== 2)) throw new EegError('bad-epoch', 'Say with `windows` over which seconds from the event to average, such as [[0.3, 0.5]].');
+  const each = lines.length * pairs.length, parts = [], edges = Float64Array.from(pairs.flat());
+  const given = [how.before ?? 0.2, how.after ?? 0.8];
+  const means = (data, count) => { const out = new Float64Array(count * each); engine.call('eeg_epochs_windows', data, new Float64Array([lines[0].rate, ...given, 0, 0, 0]), edges, { out }); return out; };
+  const { found, why, lines: names, rate } = await eachEpoch(engine, recording, lines, how, (part, count) => parts.push(means(part, count)));
+  // Windows that don't fit are an error even when no epoch was left.
+  if (!parts.length) means(new Float64Array(0), 0);
+  const kept = parts.flatMap(p => Array.from({ length: p.length / each }, (_, i) => p.slice(i * each, (i + 1) * each)));
+  const trials = found.map(({ at, text }, i) => ({ trial: i + 1, text, at, dropped: WHY[why[i]], values: why[i] ? new Float64Array(each).fill(NaN) : kept.shift() }));
+  const columns = names.flatMap(l => pairs.map(([a, b]) => pairs.length > 1 ? `${l.label}_${a}_${b}` : l.label));
+  const toCSV = (name = '') => [['recording', 'trial', 'event', 'at', 'dropped', ...columns.map(field)].join(','), ...trials.map(t => [field(name), t.trial, field(t.text), t.at, t.dropped ?? '', ...Array.from(t.values, v => Number.isNaN(v) ? '' : v)].join(',')), ''].join('\n');
+  return { lines: names, rate, windows: pairs, columns, trials, toCSV };
+}
+
+export { cutEpochs, averageEpochs, windowsOfTrials };

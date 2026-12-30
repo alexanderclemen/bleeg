@@ -66,6 +66,28 @@ bleeg compare S001R04.edf fists.csv --events T1,T2 --permutations 10000
 Eight epochs of imagining the left fist against seven of the right. All 6435 ways to divide them are compared, and one of 63 clusters has a p up to 0.05
 (p = 0.015). This shows the command and proves nothing about movement: it is one person with 15 trials, and the eyes weren't corrected for.
 
+## Mixed models in R
+
+The same tones for 12 people. Fetch their recordings as above (sub-001, 013 to 018, 020 to 024), then write one table each, with a row per tone:
+
+```
+for f in sub-*.vhdr; do
+  bleeg trials $f ${f%.vhdr}.csv --events "Stimulus/S 80,Stimulus/S 70" --window 0.145:0.245 --channels Fz --reference ears --low 0.1 --high 30 --after 0.5 --reject 100
+done
+```
+
+In R:
+
+```r
+library(lme4)
+trials <- do.call(rbind, lapply(Sys.glob("sub-*.csv"), read.csv))
+summary(lmer(Fz ~ event + (1 + event | recording), trials))
+```
+
+The frequent tone is 2.07 µV above the rare one (standard error 0.52, t = 3.9), from 3945 tones of 12 people. R leaves out the dropped ones by itself.
+
+For one person, `bleeg effect` with the same options and `--events "Stimulus/S 70,Stimulus/S 80"` gives the size: for sub-013 -5.1 µV (95 % interval -9.3 to -0.9), d = -0.33 (-0.60 to -0.07).
+
 ## Blinks out
 
 ```
