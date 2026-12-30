@@ -48,6 +48,17 @@ priv fn save(path: str, move body: Vec<u8>) needs { std.sys.Fs } fails { Wrong }
     std.sys.Fs.write(path, body) catch { _ => fail Wrong { why: "could not write $path" } }
 }
 
+/// Part of a file, so that long recordings don't have to be read whole.
+priv fn piece(path: str, at: u64, len: u64) -> Vec<u8> needs { std.sys.Fs } fails { Wrong } {
+    let fd = std.sys.Fs.open(path, .Read) catch { _ => fail Wrong { why: "could not read this file" } }
+    let got = try std.sys.Fs.read_exact_at(fd, at, len)
+    std.sys.Fs.close(move fd) catch { _ => fail Wrong { why: "could not close this file" } }
+    match move got {
+        .Ok(b) => b,
+        .Err(_) => fail Wrong { why: "could not read this file" },
+    }
+}
+
 struct Options {
     from: f64 = 0.0
     seconds: f64 = 0.0
@@ -189,8 +200,9 @@ priv fn run(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
     if !writes && cmd != "info" && cmd != "notes" { fail Wrong { why: "no command called $cmd" } }
     if writes && a.len() < 3 { fail Wrong { why: "$cmd needs a name for the result" } }
     if writes && a[1] == a[2] { fail Wrong { why: "the result can't replace the recording itself" } }
-    let d = std.sys.Fs.read(a[1]) catch { _ => fail Wrong { why: "could not read this file" } }
-    let r = bleeg.parse(d, d.len()) catch { e => fail wrong(e) }
+    let size = (std.sys.Fs.stat(a[1]) catch { _ => fail Wrong { why: "could not read this file" } }).len
+    let d = piece(a[1], 0, if cmd == "csv" || cmd == "info" { std.num.min(size, bleeg.MOST_HEADER) } else { size })?
+    let r = bleeg.parse(d, size) catch { e => fail wrong(e) }
     let end = r.header + r.records * r.size
     if cmd == "info" {
         info(r)
@@ -217,12 +229,13 @@ priv fn run(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
     let long = if o.seconds > 0.0 { o.seconds } else if cmd == "svg" { 10.0 } else { r.seconds() }
     let to = std.f64.min(o.from + long, r.seconds())
     let (first, n) = r.plan(o.from, to, o.look)
-    let part = d[r.header + first * r.size..r.header + (first + n) * r.size]
     if cmd == "csv" {
+        let part = piece(a[1], r.header + first * r.size, n * r.size)?
         let lines = r.values(part, first, chosen, o.from, to, o.look) catch { e => fail wrong(e) }
         save(a[2], table(r, chosen, lines, o.from)?)?
         return
     }
+    let part = d[r.header + first * r.size..r.header + (first + n) * r.size]
     let page = bleeg.Page { from: o.from, to: to, width: o.width, row: o.row, scale: o.scale, negative_up: !o.positive }
     let s = r.svg(part, first, chosen, o.look, page, r.notes(d[r.header..end], false)) catch { e => fail wrong(e) }
     save(a[2], std.bytes.of_str(s))?

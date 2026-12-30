@@ -58,9 +58,21 @@ More: [the JavaScript API and the viewer](docs/API.md) · [Blood, the command li
   Channel names and filter texts always stay, so look at them before you share a file.
 - **Interrupted recordings (EDF+D) are refused**, because their pauses aren't supported yet. Bipolar montages and saving edits aren't there either.
 
+## Speed, and next to MNE
+
+![Time for four jobs on a one-hour recording: bleeg next to MNE, pyedflib and edfio](docs/speed.svg)
+
+Three to six times as fast as MNE with the same filters, no faster at loading a long file, and ready in 17 ms where MNE needs a second to start.
+bleeg has no epochs, spectra or ICA; for analysis, MNE does far more. [All numbers, what each tool can do, and what is missing](docs/COMPARED.md).
+
+![The start of a seizure in the viewer](docs/seizure.png)
+
+*A seizure begins at 0:49:56. Recording chb01_03 from the [CHB-MIT Scalp EEG Database](https://physionet.org/content/chbmit/1.0.0/) (Guttag 2010;
+Goldberger et al. 2000, PhysioNet), [ODC-BY 1.0](https://opendatacommons.org/licenses/by/1-0/).*
+
 ## Checked against
 
-[pyedflib](https://github.com/holgern/pyedflib) and SciPy on the example and three public test files (16 and 24 bit, 11 to 139 channels): samples,
-annotations and filtered signals agree. [How to repeat it](docs/BLOOD.md#tests). The viewer was tried in Chromium only.
+[pyedflib](https://github.com/holgern/pyedflib), SciPy and MNE on the example and public recordings (16 and 24 bit, 7 to 139 channels, up to 22 hours):
+samples, annotations and filtered signals agree. [How to repeat it](docs/BLOOD.md#tests). The viewer was tried in Chromium only.
 
 MIT, see [LICENSE](LICENSE) and [NOTICE](NOTICE).

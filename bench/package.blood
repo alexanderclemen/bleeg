@@ -1,0 +1,6 @@
+Package {
+    name: "bleeg_bench"
+    version: "0.1.0"
+    entry: "bleeg_bench.main"
+    deps: [Dep { name: "bleeg", source: .Path { path: "../core" }, caps: [] }]
+}

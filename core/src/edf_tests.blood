@@ -53,12 +53,46 @@ test "damaged headers never trap" (seed: u64, mut random: std.Tape) {
     }
 }
 
+test "a scoring without signals has notes and no length" {
+    // The example's annotation channel as a file of its own, with records of no length.
+    let d = sample()
+    let r = parse(d, d.len())?
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(d[0..184])
+    put(mut b, "512", 8)
+    put(mut b, "EDF+C", 44)
+    put(mut b, "1", 8)
+    put(mut b, "0", 8)
+    put(mut b, "1", 4)
+    put(mut b, "EDF Annotations", 16)
+    put(mut b, "", 88)
+    put(mut b, "-1", 8)
+    put(mut b, "1", 8)
+    put(mut b, "-32768", 8)
+    put(mut b, "32767", 8)
+    put(mut b, "", 80)
+    put(mut b, "32", 8)
+    put(mut b, "", 32)
+    b.push_bytes(d[r.header + 30 * r.size + r.channels[20].at..r.header + 31 * r.size])
+    let whole = std.bytes.Bytes.into_vec(move b)
+    let one = parse(whole, whole.len())?
+    assert one.seconds() == 0.0
+    assert one.rate(0) == 0.0
+    assert one.notes(whole[one.header..whole.len()], false)[0].text == "Eyes closed"
+}
+
 priv fn wave(hz: f64, rate: f64, n: u64) -> Vec<f64> { [(std.f64.TAU * hz * i.to_f64() / rate).sin() for i in 0..n] }
 
 priv fn peak(x: Vec<f64>) -> f64 {
     let top = 0.0
     for i in x.len() / 3..2 * x.len() / 3 { top = std.f64.max(top, std.f64.max(x[i], 0.0 - x[i])) }
     top
+}
+
+priv fn filtered(move x: Vec<f64>, rate: f64, look: Look) -> Vec<f64> {
+    let lines: Vec<Vec<f64>> = [move x]
+    filter(mut lines, [0], rate, look)
+    lines[0].clone()
 }
 
 test "filters keep what they should and remove the rest" {

@@ -72,7 +72,8 @@ pub struct Recording {
 
 pub fn Recording.width(r: Recording) -> u64 { if r.wide { 3 } else { 2 } }
 pub fn Recording.seconds(r: Recording) -> f64 { r.records.to_f64() * r.span }
-pub fn Recording.rate(r: Recording, c: u64) -> f64 { r.channels[c].count.to_f64() / r.span }
+/// Samples per second; 0 for the channels of a file that holds only annotations.
+pub fn Recording.rate(r: Recording, c: u64) -> f64 { if r.span > 0.0 { r.channels[c].count.to_f64() / r.span } else { 0.0 } }
 
 /// Header text is ASCII by the standard, but recorders write a Latin-1 micro sign.
 priv fn latin(b: [u8]) -> str {
@@ -183,7 +184,7 @@ pub fn parse(d: [u8], size: u64) -> Recording fails { Bad } {
     if count(d, 184, 8)? != header { fail .BadHeader }
     if d.len() < header { fail .Truncated }
     let span = number(d, 244, 8)?
-    if span <= 0.0 { fail .BadHeader }
+    if span < 0.0 { fail .BadHeader }
 
     let r = Recording {
         wide: wide
@@ -234,6 +235,12 @@ pub fn parse(d: [u8], size: u64) -> Recording fails { Bad } {
             if r.channels[i].kind is .Volts && !aside(r.channels[i].label) { r.channels[i].kind = .Scalp }
         }
     }
+    // A file of annotations alone, such as a sleep scoring, has records without a length.
+    if span == 0.0 {
+        for c in r.channels {
+            if !(c.kind is .Notes) { fail .BadHeader }
+        }
+    }
     if r.size == 0 { fail .NoData }
     let there = if size > header { (size - header) / r.size } else { 0 }
     if there == 0 { fail .NoData }
@@ -257,14 +264,24 @@ pub fn Recording.samples(r: Recording, d: [u8], first: u64, c: u64, from: u64, t
     let offset = r.channels[c].offset
     let base = r.channels[c].at
     let out: Vec<f64> = Vec.with_capacity(to - from)
-    for i in from..to {
-        let p = (i / n - first) * r.size + base + (i % n) * w
-        let raw = if r.wide {
-            ((d[p].to_u32() << 8) | (d[p + 1].to_u32() << 16) | (d[p + 2].to_u32() << 24)).to_i32() >> 8
+    let i = from
+    // A record at a time: inside one, the samples of a channel stand side by side.
+    while i < to {
+        let start = (i / n - first) * r.size + base + (i % n) * w
+        let m = std.num.min(n - i % n, to - i)
+        let run = d[start..start + m * w]
+        if r.wide {
+            for k in 0..m {
+                let raw = ((run[3 * k].to_u32() << 8) | (run[3 * k + 1].to_u32() << 16) | (run[3 * k + 2].to_u32() << 24)).to_i32() >> 8
+                out.push(raw.to_f64() * gain + offset)
+            }
         } else {
-            ((d[p].to_u32() << 16) | (d[p + 1].to_u32() << 24)).to_i32() >> 16
+            for k in 0..m {
+                let raw = ((run[2 * k].to_u32() << 16) | (run[2 * k + 1].to_u32() << 24)).to_i32() >> 16
+                out.push(raw.to_f64() * gain + offset)
+            }
         }
-        out.push(raw.to_f64() * gain + offset)
+        i += m
     }
     out
 }

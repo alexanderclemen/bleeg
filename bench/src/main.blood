@@ -1,0 +1,59 @@
+namespace bleeg_bench
+
+// Times the library itself, without the start of a program: bench FILE JOB LOW HIGH. Prints milliseconds per run.
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let a = std.os.args()
+        if a.len() != 4 {
+            std.sys.Stdio.eprintln("bench FILE window|read|filter LOW HIGH")
+            return 2
+        }
+        let look = bleeg.Look { low: std.num.parse_f64(a[2]) ?? 0.0, high: std.num.parse_f64(a[3]) ?? 0.0 }
+        for _ in 0..8 {
+            let t = std.time.Timer.start()
+            let sum = job(a[0], a[1], look) catch {
+                e => {
+                    std.sys.Stdio.eprintln(e.why)
+                    return 1
+                },
+            }
+            let ms = t.elapsed_ns().to_f64() / 1000000.0
+            // Printing the sum keeps the work from being left out.
+            std.sys.Stdio.write_out("$ms $sum\n") catch { _ => return 1 }
+        }
+        0
+    }
+}
+
+struct Stop { why: str }
+
+priv fn signals(r: bleeg.Recording) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for i in 0..r.channels.len() {
+        if !(r.channels[i].kind is .Notes) { out.push(i.to_u32()) }
+    }
+    out
+}
+
+priv fn job(path: str, what: str, look: bleeg.Look) -> f64 needs { std.sys.Fs } fails { Stop } {
+    let size = (std.sys.Fs.stat(path) catch { _ => fail Stop { why: "could not read this file" } }).len
+    let fd = std.sys.Fs.open(path, .Read) catch { _ => fail Stop { why: "could not read this file" } }
+    let got = try work(fd, size, what, look)
+    std.sys.Fs.close(move fd) catch { _ => fail Stop { why: "could not read this file" } }
+    got?
+}
+
+priv fn work(fd: std.os.Fd, size: u64, what: str, look: bleeg.Look) -> f64 needs { std.sys.Fs } fails { Stop } {
+    let head = std.sys.Fs.read_exact_at(fd, 0, std.num.min(size, bleeg.MOST_HEADER)) catch { _ => fail Stop { why: "could not read this file" } }
+    let r = bleeg.parse(head, size) catch { e => fail Stop { why: e.message() } }
+    let middle = (r.seconds() / 2.0).floor()
+    let (from, to): (f64, f64) = if what == "window" { (middle, middle + 10.0) } else { (0.0, r.seconds()) }
+    let how = if what == "filter" { look } else { bleeg.Look {} }
+    let (first, n) = r.plan(from, to, how)
+    let part = std.sys.Fs.read_exact_at(fd, r.header + first * r.size, n * r.size) catch { _ => fail Stop { why: "could not read this file" } }
+    let lines = r.values(part, first, signals(r), from, to, how) catch { e => fail Stop { why: e.message() } }
+    let sum = 0.0
+    for l in lines { sum += l[l.len() / 2] }
+    sum
+}
