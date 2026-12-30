@@ -1,0 +1,96 @@
+"""Check what the command line does with odd files, hostile texts and dangerous paths. Needs only Python.
+
+    python3 tests/check_files.py build/bleeg
+"""
+import csv, io, math, os, random, struct, subprocess, sys, tempfile
+import xml.dom.minidom
+
+tool, bad = os.path.abspath(sys.argv[1]), 0
+random.seed(1)
+
+def run(*a):
+    try: return subprocess.run([tool, *a], capture_output=True, timeout=20)
+    except subprocess.TimeoutExpired: return subprocess.CompletedProcess(a, "endless", b"", b"")
+
+def check(what, good):
+    global bad
+    bad += not good
+    print(f"{'ok ' if good else 'BAD'} {what}")
+
+def field(s, n): return (s if isinstance(s, bytes) else str(s).encode("latin1"))[:n].ljust(n)
+
+def edf(path, names, notes=b"", span="1", records=20, told=None, n=50, begin=None, tail=b""):
+    """Some channels of noise with a wave in it, and annotations in the first record."""
+    ns = len(names) + 1
+    body = b"".join(
+        b"".join(struct.pack(f"<{n}h", *(int(900 * math.sin(k * n + i)) + random.randrange(-400, 400) * (c + 1) for i in range(n))) for c in range(len(names)))
+        + ((begin or b"+0\x14\x14\0") + notes if k == 0 else b"+%d\x14\x14\0" % k).ljust(400, b"\0") for k in range(records))
+    all_names = [*names, "EDF Annotations"]
+    head = field("0", 8) + field("Jane Doe", 80) + field("Startdate X", 80) + b"01.02.0304.05.06" + field(256 * (ns + 1), 8) + field("EDF+C", 44) + field(records if told is None else told, 8) + field(span, 8) + field(ns, 4)
+    head += b"".join(field(x, 16) for x in all_names) + b" " * 80 * ns + b"".join(field(u, 8) for u in ["uV"] * len(names) + [""])
+    for v in (-1000, 1000, -32768, 32767): head += field(v, 8) * ns
+    head += b" " * 80 * ns + b"".join(field(x, 8) for x in [n] * len(names) + [200]) + b" " * 32 * ns
+    with open(path, "wb") as f: f.write(head + body + tail)
+
+def bytes_of(path):
+    with open(path, "rb") as f: return f.read()
+
+with tempfile.TemporaryDirectory() as tmp:
+    os.chdir(tmp)
+
+    # The result never replaces what it is made from, whatever the path is called.
+    edf("a.edf", ["Fp1", "Cz"], b"+1\x14T1\x14\0")
+    whole = bytes_of("a.edf")
+    os.symlink("a.edf", "soft.edf")
+    os.link("a.edf", "hard.edf")
+    os.mkdir("sub")
+    for to in ("a.edf", "./a.edf", "sub/../a.edf", os.path.abspath("a.edf"), "soft.edf", "hard.edf"):
+        got = run("csv", "a.edf", to)
+        check(f"no writing over the recording as {to if not os.path.isabs(to) else 'a whole path'}", got.returncode == 1 and b"can't replace" in got.stderr and bytes_of("a.edf") == whole)
+    edf("notes.edf", ["Cz"], b"+1\x14T1\x14\0")
+    check("nor over the annotations", run("bands", "a.edf", "./notes.edf", "--each-note", "--notes", "notes.edf").returncode == 1)
+    with open("b.vhdr", "w") as f: f.write("Brain Vision Data Exchange Header File Version 1.0\n[Common Infos]\nDataFile=b.eeg\nMarkerFile=b.vmrk\nDataFormat=BINARY\nDataOrientation=MULTIPLEXED\nNumberOfChannels=1\nSamplingInterval=10000\n[Binary Infos]\nBinaryFormat=INT_16\n[Channel Infos]\nCh1=Cz,,1\n")
+    with open("b.eeg", "wb") as f: f.write(bytes(4000))
+    with open("b.vmrk", "w") as f: f.write("Brain Vision Data Exchange Marker File, Version 1.0\n[Marker Infos]\nMk1=Stimulus,T1,1,1,0\n")
+    check("nor over the markers of a BrainVision recording with the annotations", run("bands", "a.edf", "b.vmrk", "--each-note", "--notes", "b.vhdr").returncode == 1)
+    run("bands", "a.edf", "bands.csv")
+    os.symlink("bands.csv", "again.csv")
+    check("nor over the table of a map", b"can't replace" in run("map", "bands.csv", "again.csv").stderr)
+
+    # What is no file has no length and no end.
+    os.mkfifo("pipe")
+    for path in ("pipe", ".", "/dev/zero"):
+        for a in (["info", path], ["map", path, "m.svg"]):
+            got = run(*a)
+            check(f"{a[0]} of {path} says that it isn't a file", got.returncode == 1 and b"is not a file" in got.stderr)
+
+    # Texts of a file can't command the terminal, break a picture or become formulas.
+    edf("evil.edf", ["Cz\x1b[31m", "=1+1"], b"+1\x14\x1b]0;x\x07<b>\xc2\x9b31m\x14\0+2\x14a\nb,\"c\"\x14\0+3\x14\t=1+1\x14\0")
+    out = b"".join(run(*a).stdout + run(*a).stderr for a in (["info", "evil.edf"], ["notes", "evil.edf"], ["average", "evil.edf", "x.csv", "--events", "\x1b[31m"]))
+    check("no control characters reach the terminal", not any(c < 32 and c not in b"\n\t" for c in out) and b"\xc2\x9b" not in out)
+    run("svg", "evil.edf", "evil.svg")
+    try: xml.dom.minidom.parse("evil.svg"); good = True
+    except Exception: good = False
+    check("a picture with such texts opens", good)
+    run("bands", "evil.edf", "evil.csv", "--each-note", "--segment", "0.5")
+    rows = list(csv.reader(io.StringIO(bytes_of("evil.csv").decode(), newline="")))
+    check("a table with such texts keeps its columns", len(rows) == 7 and len({len(r) for r in rows}) == 1)
+    check("and holds no formulas", not any(c.strip()[:1] in ("=", "+", "@") for r in rows for c in r))
+
+    # Cleaning leaves nothing that the header doesn't tell of, and no text where a time should be.
+    edf("tail.edf", ["Cz"], told=10, tail=b"Jane Doe" * 9)
+    run("clean", "tail.edf", "c.edf")
+    check("cleaning drops what follows the last record", b"Jane Doe" not in bytes_of("c.edf") and b"+15\x14" not in bytes_of("c.edf"))
+    edf("odd.edf", ["Cz"], begin=b"Jane Doe\x14\x14\0")
+    run("clean", "odd.edf", "c.edf", "--remove-notes")
+    check("cleaning removes a text in the place of a time", b"Jane Doe" not in bytes_of("c.edf"))
+
+    # Numbers that make no sense end in an answer.
+    edf("zero.edf", ["Cz"], told=0)
+    check("a header that counts no records", b"0:00:20" in run("info", "zero.edf").stdout)
+    edf("slow.edf", ["Fp1", "Cz", "F3"], span="1e300", records=40)
+    check("components of samples that lie ages apart", run("ica", "slow.edf", "slow.csv").returncode in (0, 1))
+    with open("many.csv", "w") as f: f.write("event,seconds,Fz (µV),Cz (µV),Pz (µV)\n" + "".join(f"e{i},0.1,1,2,3\n" for i in range(60000)))
+    check("a table with too many events for a map", b"60000 maps" in run("map", "many.csv", "m.svg", "--at", "0.1").stderr)
+    os.chdir("/")
+sys.exit(int(bad > 0))

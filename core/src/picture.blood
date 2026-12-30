@@ -18,13 +18,19 @@ pub struct Page {
 const LEFT: f64 = 120.0
 const TOP: f64 = 46.0
 
-priv fn escaped(s: str) -> str {
-    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+fn escaped(s: str) -> str {
+    // Control characters aren't allowed in XML, and one of them would keep the whole picture from opening.
+    let b = std.bytes.of_str(s)
+    for i in 0..b.len() {
+        if b[i] < 32 { b[i] = ' ' }
+    }
+    let t = (std.text.from_utf8_slice(b) ?? "").replace("\u{fffe}", " ").replace("\u{ffff}", " ")
+    t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
 }
 
 /// One decimal is a tenth of a pixel.
-priv fn px(x: f64) -> str {
-    let t = (x * 10.0).round().to_i64()
+fn px(x: f64) -> str {
+    let t = (std.f64.clamp(x, -1000000.0, 1000000.0) * 10.0).round().to_i64()
     let a = if t < 0 { 0 - t } else { t }
     "${if t < 0 { "-" } else { "" }}${a / 10}.${a % 10}"
 }
@@ -64,6 +70,12 @@ pub fn Recording.svg(r: Recording, d: [u8], first: u64, m: Montage, look: Look, 
         o.push_str("<path d=\"M${px(x)} ${px(TOP)}V${px(high)}\" stroke=\"#dcdcd6\"/><text x=\"${px(x)}\" y=\"38\" text-anchor=\"middle\" fill=\"#5d636d\">${clock(k * every)}</text>\n")
         k += 1.0
     }
+    for p in r.pauses {
+        let at = r.pause_at(p)
+        if at < page.from || at > page.to { continue }
+        let x = LEFT + (at - page.from) / length * wide
+        o.push_str("<path d=\"M${px(x)} 18V${px(high)}\" stroke=\"#1b1e23\" stroke-width=\"2\" stroke-dasharray=\"6 4\"/><text x=\"${px(x + 4.0)}\" y=\"27\">Pause of ${pause_length(p.lasts)}</text>\n")
+    }
     for n in notes {
         if n.at < page.from || n.at > page.to { continue }
         let x = LEFT + (n.at - page.from) / length * wide
@@ -84,21 +96,31 @@ pub fn Recording.svg(r: Recording, d: [u8], first: u64, m: Montage, look: Look, 
         let lo = std.f64.INFINITY
         let hi = std.f64.NEG_INFINITY
         let sum = 0.0
+        let good: f64 = 0.0
         for j in 0..n {
             let v = nums[at + 4 + j].to_f64()
+            // Files with floating-point samples may hold gaps that are no numbers.
+            if !v.is_finite() { continue }
+            good += 1.0
             lo = std.f64.min(lo, v)
             hi = std.f64.max(hi, v)
             sum += v
         }
-        let zero = if !head { (lo + hi) / 2.0 } else if look.low > 0.0 { 0.0 } else { sum / n.to_f64() }
+        let zero = if !head { (lo + hi) / 2.0 } else if look.low > 0.0 { 0.0 } else { sum / std.f64.max(good, 1.0) }
         let by = if head { row / page.scale } else if hi > lo { 0.85 * row / (hi - lo) } else { 0.0 }
         let sign = if head && page.negative_up { 1.0 } else { -1.0 }
         let pairs = nums[at] == 2.0
         o.push_str("<path fill=\"none\" stroke=\"#1b1e23\" stroke-width=\"0.8\" stroke-linejoin=\"round\" d=\"")
+        let begun = false
         for j in 0..n {
+            if !nums[at + 4 + j].is_finite() {
+                begun = false
+                continue
+            }
             let t = if pairs { (j / 2).to_f64() * nums[at + 3].to_f64() } else { nums[at + 2].to_f64() + j.to_f64() * nums[at + 3].to_f64() }
             let x = LEFT + std.f64.clamp(t / length, 0.0, 1.0) * wide
-            o.push_byte(if j == 0 { 'M' } else { 'L' })
+            o.push_byte(if begun { 'L' } else { 'M' })
+            begun = true
             o.push_str("${px(x)} ${px(mid + sign * (nums[at + 4 + j].to_f64() - zero) * by)}")
         }
         o.push_str("\"/>\n")

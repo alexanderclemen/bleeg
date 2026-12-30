@@ -13,18 +13,44 @@ pub enum Bad {
     BadWindow
     BufferTooSmall
     MixedRates
+    BadEpoch
+    NoPlaces
+    BadMap
+    TooFew
+    BadShape
+    Overlap
+    Flat
+    NotWaves
+    OddLayout
+    Averages
+    WrongLength
+    NotMarkers
+    OnlyEdf
 }
 
 pub fn Bad.message(b: Bad) -> str {
     match b {
-        .NotEdf => "This is not an EDF or BDF recording.",
+        .NotEdf => "This is not an EDF, BDF or BrainVision recording.",
         .Truncated => "The file ends inside its own header.",
         .BadHeader => "The header holds values that make no sense, so the file can't be read safely.",
-        .Interrupted => "This is an interrupted recording (EDF+D). Its pauses aren't supported yet, and the times would be wrong.",
+        .Interrupted => "This is an interrupted recording (EDF+D), but not all of its records say when they start, so its pauses can't be found.",
         .NoData => "The file has a header but no samples.",
         .BadWindow => "That part of the recording could not be read.",
         .BufferTooSmall => "The buffer for the result is too small.",
         .MixedRates => "These electrodes have different sample rates, so one can't be subtracted from the other.",
+        .BadEpoch => "An epoch has to end after it starts, and its baseline has to lie inside it.",
+        .NoPlaces => "A map needs values at three or more electrodes with names of the 10-20 or 10-10 system.",
+        .BadMap => "A map can be 100 to 4000 pixels wide, and its colour scale has to end above where it starts.",
+        .Overlap => "The parts of this interrupted recording (EDF+D) overlap or are out of order in time, so its times can't be trusted.",
+        .TooFew => "There is too little data for this: a test needs two measurements in each group, and components need many samples per channel.",
+        .BadShape => "These numbers don't fit together, or a setting makes no sense.",
+        .Flat => "These channels hold nothing that varies, or values that aren't numbers.",
+        .NotWaves => "This BrainVision file holds a spectrum or another analysis, not signals over time.",
+        .OddLayout => "This BrainVision file stores its samples as text or in another way that isn't supported. Export it again as binary data.",
+        .Averages => "This BrainVision file holds several averages side by side, not one signal over time.",
+        .WrongLength => "The data file doesn't have the length that the header promises, so its channels can't be told apart.",
+        .NotMarkers => "This is not a BrainVision marker file.",
+        .OnlyEdf => "Only EDF and BDF recordings can be cleaned so far.",
     }
 }
 
@@ -56,9 +82,30 @@ pub struct Channel {
     pub offset: f64
 }
 
+/// How one sample is stored, the lowest byte first.
+@derive(Copy, Eq)
+pub enum Format {
+    Int16
+    /// Three bytes, as in BDF.
+    Int24
+    Int32
+    Float32
+}
+
+@derive(Copy, Eq)
+pub enum Layout {
+    /// Records with a stretch of samples per channel, as in EDF and BDF.
+    Records
+    /// Frames with one sample of every channel (BrainVision, multiplexed).
+    Frames
+    /// All samples of the first channel, then all of the next (BrainVision, vectorized). A record is a frame here too:
+    /// whoever loads some of them puts each channel's part one after the other.
+    Rows
+}
+
 pub struct Recording {
-    /// Three bytes per sample (BDF) instead of two.
-    pub wide: bool
+    pub format: Format
+    pub layout: Layout
     pub header: u64
     pub records: u64
     /// Seconds in one record.
@@ -70,15 +117,34 @@ pub struct Recording {
     pub date: str
     pub time: str
     pub channels: Vec<Channel>
+    /// Marked as interrupted, and `settle` hasn't looked for the pauses yet. Until then times would be wrong, so
+    /// samples are refused.
+    pub unsettled: bool = false
+    /// When the first record starts, in seconds after the start time in the header: by the standard less than one.
+    pub begin: f64 = 0.0
+    pub pauses: Vec<Pause> = []
 }
 
-pub fn Recording.width(r: Recording) -> u64 { if r.wide { 3 } else { 2 } }
+pub fn Recording.width(r: Recording) -> u64 {
+    match r.format {
+        .Int16 => 2,
+        .Int24 => 3,
+        .Int32 | .Float32 => 4,
+    }
+}
+/// The name of the file format.
+pub fn Recording.format_name(r: Recording) -> str { if !(r.layout is .Records) { "BrainVision" } else if r.format is .Int24 { "BDF" } else { "EDF" } }
 pub fn Recording.seconds(r: Recording) -> f64 { r.records.to_f64() * r.span }
 /// Samples per second; 0 for the channels of a file that holds only annotations.
-pub fn Recording.rate(r: Recording, c: u64) -> f64 { if r.span > 0.0 { r.channels[c].count.to_f64() / r.span } else { 0.0 } }
+pub fn Recording.rate(r: Recording, c: u64) -> f64 {
+    if r.span <= 0.0 { return 0.0 }
+    // The interval in seconds is a rounded number already, so that 80 µs would give 12499.999999999998.
+    if !(r.layout is .Records) { return 1000000.0 / (r.span * 1000000.0) }
+    r.channels[c].count.to_f64() / r.span
+}
 
 /// Header text is ASCII by the standard, but recorders write a Latin-1 micro sign.
-priv fn latin(b: [u8]) -> str {
+fn latin(b: [u8]) -> str {
     let out = std.bytes.Bytes.with_capacity(b.len())
     for x in b {
         if x < 128 {
@@ -94,7 +160,7 @@ priv fn latin(b: [u8]) -> str {
 
 priv fn field(d: [u8], at: u64, n: u64) -> str { latin(d[at..at + n]) }
 
-priv fn number(d: [u8], at: u64, n: u64) -> f64 fails { Bad } {
+fn number(d: [u8], at: u64, n: u64) -> f64 fails { Bad } {
     let x = std.num.parse_f64(field(d, at, n)) catch { _ => fail .BadHeader }
     if !x.is_finite() { fail .BadHeader }
     x
@@ -107,7 +173,7 @@ priv fn count(d: [u8], at: u64, n: u64) -> u64 fails { Bad } {
 }
 
 /// How many microvolts one unit is, or 0 when it isn't a voltage.
-priv fn microvolts(unit: str) -> f64 {
+fn microvolts(unit: str) -> f64 {
     match unit {
         "uV" | "µV" | "μV" | "UV" | "uv" | "microV" => 1.0,
         "mV" | "MV" | "mv" => 1000.0,
@@ -183,13 +249,25 @@ priv fn aside(label: str) -> bool {
     false
 }
 
-/// Parse the header. `size` is the length of the whole file; `d` needs only its beginning.
+/// Caps like BioSemi's number their electrodes A1 to D32. With no known place in the file, every voltage counts
+/// as an electrode unless its name says otherwise.
+fn Recording.unnamed(mut r: Recording) {
+    for c in r.channels {
+        if c.kind is .Scalp | .Bipolar { return }
+    }
+    for i in 0..r.channels.len() {
+        if r.channels[i].kind is .Volts && !aside(r.channels[i].label) { r.channels[i].kind = .Scalp }
+    }
+}
+
+/// Parse the header. `size` is the length of the whole file; `d` needs only its beginning. For a BrainVision recording
+/// `d` is its header file, and `size` the length of its data file.
 pub fn parse(d: [u8], size: u64) -> Recording fails { Bad } {
+    if is_brainvision(d) { return parse_brainvision(d, size)? }
     if d.len() < 256 { fail .NotEdf }
     let wide = d[0] == 255 && field(d, 1, 7) == "BIOSEMI"
     if !wide && field(d, 0, 8) != "0" { fail .NotEdf }
     let sort = field(d, 192, 44)
-    if sort.starts_with("EDF+D") || sort.starts_with("BDF+D") { fail .Interrupted }
     let ns = count(d, 252, 4)?
     if ns == 0 || ns > 8192 { fail .BadHeader }
     let header = 256 * (ns + 1)
@@ -199,7 +277,8 @@ pub fn parse(d: [u8], size: u64) -> Recording fails { Bad } {
     if span < 0.0 { fail .BadHeader }
 
     let r = Recording {
-        wide: wide
+        format: if wide { .Int24 } else { .Int16 }
+        layout: .Records
         header: header
         records: 0
         span: span
@@ -209,7 +288,6 @@ pub fn parse(d: [u8], size: u64) -> Recording fails { Bad } {
         time: field(d, 176, 8)
         channels: []
     }
-    let named = false
     for i in 0..ns {
         let label = field(d, 256 + 16 * i, 16)
         let unit = field(d, 256 + 96 * ns + 8 * i, 8)
@@ -224,7 +302,6 @@ pub fn parse(d: [u8], size: u64) -> Recording fails { Bad } {
             if dlo == dhi || lo == hi { fail .BadHeader }
             let uv = microvolts(unit)
             let k: Kind = if uv == 0.0 { .Other } else { kind_of(label) }
-            if k is .Scalp | .Bipolar { named = true }
             let by = if uv == 0.0 { 1.0 } else { uv }
             let gain = (hi - lo) / (dhi - dlo)
             r.channels.push(Channel {
@@ -240,13 +317,7 @@ pub fn parse(d: [u8], size: u64) -> Recording fails { Bad } {
         }
         r.size += n * r.width()
     }
-    // Caps like BioSemi's number their electrodes A1 to D32. With no known place in the file, every voltage counts
-    // as an electrode unless its name says otherwise.
-    if !named {
-        for i in 0..ns {
-            if r.channels[i].kind is .Volts && !aside(r.channels[i].label) { r.channels[i].kind = .Scalp }
-        }
-    }
+    r.unnamed()
     // A file of annotations alone, such as a sleep scoring, has records without a length.
     if span == 0.0 {
         for c in r.channels {
@@ -259,8 +330,14 @@ pub fn parse(d: [u8], size: u64) -> Recording fails { Bad } {
     // -1 means that the recorder never came back to write the number.
     let told = number(d, 236, 8)?
     r.records = there
-    if told > 0.0 && told.to_u64() < there { r.records = told.to_u64() }
+    if told >= 1.0 && told.to_u64() < there { r.records = told.to_u64() }
     r.short = told > there.to_f64()
+    // Without signals there is no recorded time, and annotations simply keep theirs.
+    if sort.starts_with("EDF+D") || sort.starts_with("BDF+D") {
+        for c in r.channels {
+            if !(c.kind is .Notes) { r.unsettled = true }
+        }
+    }
     r
 }
 
@@ -271,35 +348,52 @@ pub fn Recording.samples(r: Recording, d: [u8], first: u64, c: u64, from: u64, t
     if to <= from || n == 0 { return [] }
     if from / n < first { fail .BadWindow }
     if ((to - 1) / n - first + 1) * r.size > d.len() { fail .BadWindow }
+    if !(r.layout is .Records) {
+        let all = r.unmix(d, d.len() / r.size, [c])?
+        return all[0].slice(from - first, to - first)
+    }
     let w = r.width()
     let gain = r.channels[c].gain
     let offset = r.channels[c].offset
     let base = r.channels[c].at
-    let out: Vec<f64> = Vec.with_capacity(to - from)
+    let out: Vec<f64> = Vec.filled(to - from, 0.0)
     let i = from
     // A record at a time: inside one, the samples of a channel stand side by side.
     while i < to {
         let start = (i / n - first) * r.size + base + (i % n) * w
         let m = std.num.min(n - i % n, to - i)
-        let run = d[start..start + m * w]
-        if r.wide {
-            for k in 0..m {
-                let raw = ((run[3 * k].to_u32() << 8) | (run[3 * k + 1].to_u32() << 16) | (run[3 * k + 2].to_u32() << 24)).to_i32() >> 8
-                out.push(raw.to_f64() * gain + offset)
-            }
-        } else {
-            for k in 0..m {
-                let raw = ((run[2 * k].to_u32() << 16) | (run[2 * k + 1].to_u32() << 24)).to_i32() >> 16
-                out.push(raw.to_f64() * gain + offset)
-            }
-        }
+        side_by_side(d[start..start + m * w], r.format is .Int24, gain, offset, mut out.items.slice_mut(i - from, i - from + m))
         i += m
     }
     out
 }
 
+@overflow(wrap)
+priv fn side_by_side(d: [u8], wide: bool, gain: f64, offset: f64, mut out: [f64]) {
+    let i: u64 = 0
+    if wide {
+        for v in mut out {
+            v = (((d[i].to_u32() << 8) | (d[i + 1].to_u32() << 16) | (d[i + 2].to_u32() << 24)).to_i32() >> 8).to_f64() * gain + offset
+            i += 3
+        }
+        return
+    }
+    let g = std.simd.f64x4.splat(gain)
+    let o = std.simd.f64x4.splat(offset)
+    while i + 8 <= out.len() {
+        let s = std.simd.i16x8.to_array(std.simd.i16x8.load(d, 2 * i))
+        std.simd.f64x4.store_slice(std.simd.f64x4.from_array([s[0].to_f64(), s[1].to_f64(), s[2].to_f64(), s[3].to_f64()]) * g + o, mut out, i)
+        std.simd.f64x4.store_slice(std.simd.f64x4.from_array([s[4].to_f64(), s[5].to_f64(), s[6].to_f64(), s[7].to_f64()]) * g + o, mut out, i + 4)
+        i += 8
+    }
+    while i < out.len() {
+        out[i] = (((d[2 * i].to_u32() << 16) | (d[2 * i + 1].to_u32() << 24)).to_i32() >> 16).to_f64() * gain + offset
+        i += 1
+    }
+}
+
 pub struct Note {
-    /// Seconds after the start time in the header.
+    /// Seconds of recorded time, see `Recording.recorded`.
     pub at: f64
     pub lasts: f64
     pub text: str
@@ -307,7 +401,8 @@ pub struct Note {
 
 priv fn seconds(b: [u8]) -> f64 { std.num.parse_f64(if b.len() > 0 && b[0] == '+' { latin(b[1..b.len()]) } else { latin(b) }) ?? std.f64.NAN }
 
-/// The annotations in a run of whole records. Notes with an empty text keep the time of a record; `clocks` asks for those.
+/// The annotations in a run of whole records, in recorded time. `clocks` asks for the ones with an empty text too, which
+/// keep the time of a record, and leaves all of them in true time.
 pub fn Recording.notes(r: Recording, d: [u8], clocks: bool) -> Vec<Note> {
     let out: Vec<Note> = []
     let w = r.width()
@@ -319,7 +414,8 @@ pub fn Recording.notes(r: Recording, d: [u8], clocks: bool) -> Vec<Note> {
             }
         }
     }
-    out
+    if clocks || (r.begin == 0.0 && r.pauses.len() == 0) { return out }
+    [r.placed(n) for n in out]
 }
 
 /// One block of lists "+onset 21 duration 20 text 20 text 20 0".

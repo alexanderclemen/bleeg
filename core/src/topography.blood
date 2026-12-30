@@ -1,0 +1,300 @@
+namespace bleeg
+
+// A map of the head seen from above, from one value per electrode. Between the electrodes the values follow the
+// spherical splines of Perrin and others (1989, order 4), which pass through every electrode's own value.
+
+const TERMS: u64 = 50
+
+/// How to draw a map.
+pub struct Map {
+    pub title: str = ""
+    pub unit: str = ""
+    /// Values that are never negative, in one hue from light to dark. Otherwise blue is below 0 and red above.
+    pub power: bool = false
+    /// The ends of the colour scale. Without them signed values run as far to both sides as the largest electrode
+    /// does, and powers from the smallest electrode to the largest.
+    pub low: f64 = 0.0
+    pub high: f64 = 0.0
+    /// Width in pixels.
+    pub size: u64 = 320
+}
+
+/// Values all over a sphere, known at some points of it.
+struct Spline {
+    at: Vec<(f64, f64, f64)>
+    weights: Vec<f64>
+    level: f64
+    steps: Vec<(f64, f64, f64)>
+}
+
+priv fn on_sphere(x: f64, y: f64, z: f64) -> (f64, f64, f64) {
+    let r = (x * x + y * y + z * z).sqrt()
+    (x / r, y / r, z / r)
+}
+
+/// What each step of the sum over Legendre polynomials needs, from the last one to the first.
+priv fn steps() -> Vec<(f64, f64, f64)> {
+    let out: Vec<(f64, f64, f64)> = []
+    for k in 0..TERMS {
+        let n = (TERMS - k).to_f64()
+        let q = n * (n + 1.0)
+        out.push(((2.0 * n + 1.0) / (q * q * q * q) / (4.0 * std.f64.PI), (2.0 * n + 1.0) / (n + 1.0), (n + 1.0) / (n + 2.0)))
+    }
+    out
+}
+
+/// The spline around one point, at an angle with this cosine; summed after Clenshaw.
+priv fn bump(cosine: f64, how: [(f64, f64, f64)]) -> f64 {
+    let c = std.f64.clamp(cosine, -1.0, 1.0)
+    let one = 0.0
+    let two = 0.0
+    for (w, up, down) in how {
+        let b = w + up * c * one - down * two
+        two = one
+        one = b
+    }
+    // The first two polynomials are 1, whose weight is 0, and c.
+    one * c - two / 2.0
+}
+
+/// The field through these values at these directions, which have to differ from each other.
+fn spline(at: Vec<(f64, f64, f64)>, values: Vec<f64>) -> Spline {
+    // One equation per electrode, and one that lets the weights add up to 0.
+    let n = at.len()
+    let w = n + 2
+    let how = steps()
+    let m: Vec<f64> = Vec.filled((n + 1) * w, 0.0)
+    for i in 0..n {
+        for j in 0..n { m[i * w + j] = bump(at[i].0 * at[j].0 + at[i].1 * at[j].1 + at[i].2 * at[j].2, how) }
+        m[i * w + n] = 1.0
+        m[n * w + i] = 1.0
+        m[i * w + n + 1] = values[i]
+    }
+    for c in 0..n + 1 {
+        let best = c
+        for r in c + 1..n + 1 {
+            if m[r * w + c].abs() > m[best * w + c].abs() { best = r }
+        }
+        for k in c..w {
+            let t = m[c * w + k]
+            m[c * w + k] = m[best * w + k]
+            m[best * w + k] = t
+        }
+        for r in 0..n + 1 {
+            if r == c { continue }
+            let f = m[r * w + c] / m[c * w + c]
+            if f == 0.0 { continue }
+            for k in c..w { m[r * w + k] -= f * m[c * w + k] }
+        }
+    }
+    let x: Vec<f64> = [m[i * w + n + 1] / m[i * w + i] for i in 0..n + 1]
+    Spline { at: at.clone(), weights: x[0..n].to_vec(), level: x[n], steps: move how }
+}
+
+fn Spline.value(f: Spline, x: f64, y: f64, z: f64) -> f64 {
+    let sum = f.level
+    for i in 0..f.at.len() { sum += f.weights[i] * bump(f.at[i].0 * x + f.at[i].1 * y + f.at[i].2 * z, f.steps) }
+    sum
+}
+
+/// The map looks down on Cz, which lies a little in front of the top of the sphere.
+const TILT: (f64, f64) = (0.1278, 0.9918)
+
+/// The angle from Cz, in radians, that the circle of the head stands for: nasion and inion lie just inside it.
+const RIM: f64 = 1.92
+
+/// Where a direction lies on the map, in radii of the head to the right and to the front.
+priv fn on_map(x: f64, y: f64, z: f64) -> (f64, f64) {
+    let (s, c): (f64, f64) = TILT
+    let front = y * c - z * s
+    let up = y * s + z * c
+    let r = (x * x + front * front).sqrt()
+    if r == 0.0 { return (0.0, 0.0) }
+    let far = std.f64.atan2(r, up) / RIM / r
+    (x * far, front * far)
+}
+
+priv fn hex(r: f64, g: f64, b: f64) -> str {
+    let digits = "0123456789abcdef"
+    let out = "#"
+    for v in [r, g, b] {
+        let k = std.f64.clamp(v.round(), 0.0, 255.0).to_u64()
+        out.push(digits[k / 16..k / 16 + 1])
+        out.push(digits[k % 16..k % 16 + 1])
+    }
+    out
+}
+
+/// A colour of the scale, from 0 to 1.
+priv fn shade(power: bool, t: f64) -> str {
+    let (a, m, b): ((f64, f64, f64), (f64, f64, f64), (f64, f64, f64)) = if power {
+        ((240.0, 244.0, 250.0), (92.0, 143.0, 196.0), (10.0, 45.0, 92.0))
+    } else { ((33.0, 102.0, 172.0), (247.0, 247.0, 247.0), (178.0, 24.0, 43.0)) }
+    let (p, q): ((f64, f64, f64), (f64, f64, f64)) = if t < 0.5 { (a, m) } else { (m, b) }
+    let u = if t < 0.5 { 2.0 * t } else { 2.0 * t - 1.0 }
+    hex(p.0 + (q.0 - p.0) * u, p.1 + (q.1 - p.1) * u, p.2 + (q.2 - p.2) * u)
+}
+
+/// A number with three digits that count.
+pub fn brief(x: f64) -> str {
+    if x == 0.0 || !x.is_finite() { return "0" }
+    let a = x.abs()
+    if a >= 1000000.0 || a < 0.0001 { return "$x" }
+    let by = 1.0
+    while a * by < 100.0 { by *= 10.0 }
+    let s = "${(x * by).round() / by}"
+    if s.ends_with(".0") { s[0..s.len() - 2].clone() } else { s }
+}
+
+const RINGS: u64 = 30
+const SPOKES: u64 = 90
+
+/// A value of the grid; beyond the rim everything is lower than any outline.
+priv fn on_ring(v: Vec<f64>, i: u64, j: u64) -> f64 { if i < RINGS { v[i * SPOKES + j % SPOKES] } else { std.f64.NEG_INFINITY } }
+
+/// The outline of everything that reaches `level`, as the data of an SVG path. `v` holds the values on rings from the
+/// middle to the rim, `cx`, `cy` and `radius` say where they are.
+priv fn outline(v: Vec<f64>, level: f64, cx: f64, cy: f64, radius: f64) -> str {
+    // Every cell between two rings and two spokes sends the outline from one of its sides to another, with the higher
+    // values on the left. Sides along a spoke have even numbers, sides along a ring odd ones.
+    let none = 2 * (RINGS + 1) * SPOKES
+    let next: Vec<u64> = Vec.filled(none, none)
+    for i in 0..RINGS {
+        for j in 0..SPOKES {
+            let corner: Vec<f64> = [on_ring(v, i, j), on_ring(v, i + 1, j), on_ring(v, i + 1, j + 1), on_ring(v, i, j + 1)]
+            let side: Vec<u64> = [2 * (i * SPOKES + j), 2 * ((i + 1) * SPOKES + j) + 1, 2 * (i * SPOKES + (j + 1) % SPOKES), 2 * (i * SPOKES + j) + 1]
+            let leaves: Vec<u64> = []
+            let enters: Vec<u64> = []
+            for k in 0..4u64 {
+                let a = corner[k] >= level
+                let b = corner[(k + 1) % 4] >= level
+                if a && !b { leaves.push(k) }
+                if !a && b { enters.push(k) }
+            }
+            if leaves.len() == 0 { continue }
+            // Where two outlines meet in a cell, its middle decides who belongs together.
+            let swap = leaves.len() == 2 && (enters[0] > leaves[0]) == (corner[0] + corner[1] + corner[2] + corner[3] >= 4.0 * level)
+            for k in 0..leaves.len() { next[side[leaves[k]]] = side[enters[if swap { 1 - k } else { k }]] }
+        }
+    }
+    let out = std.bytes.Bytes.new()
+    for start in 0..none {
+        if next[start] == none { continue }
+        let e = start
+        let first = true
+        let last = ""
+        while next[e] != none {
+            let i = e / 2 / SPOKES
+            let j = e / 2 % SPOKES
+            let a = on_ring(v, i, j)
+            let b = if e % 2 == 0 { on_ring(v, i + 1, j) } else { on_ring(v, i, j + 1) }
+            // Beyond the rim there is nothing, so the outline follows the rim itself.
+            let t = if b.is_finite() && a.is_finite() { (level - a) / (b - a) } else { 0.0 }
+            let r = (i.to_f64() + (if e % 2 == 0 { t } else { 0.0 })) / (RINGS - 1).to_f64() * radius
+            let (s, c) = (std.f64.TAU * j.to_f64() / SPOKES.to_f64()).sin_cos()
+            let x = r * s
+            let y = r * c
+            if e % 2 == 1 {
+                let (s2, c2) = (std.f64.TAU * (j + 1).to_f64() / SPOKES.to_f64()).sin_cos()
+                x += t * (r * s2 - x)
+                y += t * (r * c2 - y)
+            }
+            let here = "${px(cx + x)} ${px(cy - y)}"
+            if here != last { out.push_str("${if first { "M" } else { "L" }}$here") }
+            first = false
+            last = here
+            let following = next[e]
+            next[e] = none
+            e = following
+        }
+        out.push_str("Z")
+    }
+    out.to_str() ?? ""
+}
+
+/// The map as an SVG picture. Electrodes without a place, without a finite value, or at the place of an earlier one
+/// are left out.
+pub fn topography(values: [f64], names: Vec<str>, how: Map) -> str fails { Bad } {
+    if values.len() != names.len() { fail .BufferTooSmall }
+    if how.size < 100 || how.size > 4000 || !how.low.is_finite() || !how.high.is_finite() || how.high < how.low { fail .BadMap }
+    let who: Vec<u64> = []
+    let at: Vec<(f64, f64, f64)> = []
+    let known: Vec<f64> = []
+    let lowest = std.f64.INFINITY
+    let highest = std.f64.NEG_INFINITY
+    let found = places(names)
+    for i in 0..found.len() {
+        let .Some((x, y, z)) = found[i] else { continue }
+        let d = on_sphere(x, y, z)
+        if !(values[i].abs() < 1e100) || at.contains(d) { continue }
+        who.push(i)
+        at.push(d)
+        known.push(values[i])
+        lowest = std.f64.min(lowest, values[i])
+        highest = std.f64.max(highest, values[i])
+    }
+    if who.len() < 3 { fail .NoPlaces }
+    let low = how.low
+    let high = how.high
+    if high == low {
+        low = lowest
+        high = highest
+    }
+    if !how.power {
+        high = std.f64.max(low.abs(), high.abs())
+        low = 0.0 - high
+    }
+    // The same value everywhere, or differences that are only rounding.
+    if high - low <= 1e-12 * std.f64.max(low.abs(), high.abs()) {
+        low = std.f64.min(low, 0.0)
+        high = if high > 0.0 { high } else { low + 1.0 }
+    }
+
+    let f = spline(at, known)
+    let grid: Vec<f64> = Vec.with_capacity(RINGS * SPOKES)
+    let (ts, tc): (f64, f64) = TILT
+    for i in 0..RINGS {
+        let (far, up) = (i.to_f64() / (RINGS - 1).to_f64() * RIM).sin_cos()
+        for j in 0..SPOKES {
+            let (s, c) = (std.f64.TAU * j.to_f64() / SPOKES.to_f64()).sin_cos()
+            grid.push(if i == 0 && j > 0 { grid[0] } else { f.value(far * s, far * c * tc + up * ts, up * tc - far * c * ts) })
+        }
+    }
+
+    let size = how.size.to_f64()
+    let unit = size / 320.0
+    let radius = 0.4 * size
+    let cx = size / 2.0
+    let head = if how.title.len() > 0 { 26.0 * unit } else { 4.0 * unit }
+    let cy = head + 0.06 * size + radius
+    let bar = cy + radius + 18.0 * unit
+    let bands: u64 = if how.power { 10 } else { 15 }
+    let step = (high - low) / bands.to_f64()
+    let o = std.bytes.Bytes.with_capacity(32768)
+    o.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"${how.size}\" height=\"${px(bar + 36.0 * unit)}\" font-family=\"sans-serif\" font-size=\"${px(12.0 * unit)}\" fill=\"#1b1e23\"><rect width=\"100%\" height=\"100%\" fill=\"#fff\"/>\n")
+    if how.title.len() > 0 { o.push_str("<text x=\"${px(cx)}\" y=\"${px(17.0 * unit)}\" font-size=\"${px(14.0 * unit)}\" text-anchor=\"middle\">${escaped(how.title)}</text>\n") }
+    // Nose and ears first, so that the head covers where they begin.
+    o.push_str("<g fill=\"#fff\" stroke=\"#1b1e23\" stroke-width=\"${px(1.5 * unit)}\" stroke-linejoin=\"round\"><path d=\"M${px(cx - 0.14 * radius)} ${px(cy - 0.98 * radius)}L${px(cx)} ${px(cy - 1.13 * radius)}L${px(cx + 0.14 * radius)} ${px(cy - 0.98 * radius)}\"/>")
+    for side in [-1.0f64, 1.0] { o.push_str("<ellipse cx=\"${px(cx + side * 1.01 * radius)}\" cy=\"${px(cy)}\" rx=\"${px(0.08 * radius)}\" ry=\"${px(0.19 * radius)}\"/>") }
+    o.push_str("</g>\n<circle cx=\"${px(cx)}\" cy=\"${px(cy)}\" r=\"${px(radius)}\" fill=\"${shade(how.power, 0.0)}\"/>\n<g stroke=\"#1b1e23\" stroke-opacity=\"0.25\" stroke-width=\"${px(0.5 * unit)}\">\n")
+    for b in 1..bands {
+        let d = outline(grid, low + b.to_f64() * step, cx, cy, radius)
+        if d.len() > 0 { o.push_str("<path fill=\"${shade(how.power, b.to_f64() / (bands - 1).to_f64())}\" fill-rule=\"evenodd\" d=\"$d\"/>\n") }
+    }
+    o.push_str("</g>\n<circle cx=\"${px(cx)}\" cy=\"${px(cy)}\" r=\"${px(radius)}\" fill=\"none\" stroke=\"#1b1e23\" stroke-width=\"${px(1.5 * unit)}\"/>\n")
+    o.push_str("<g stroke=\"#fff\" stroke-width=\"${px(0.7 * unit)}\">\n")
+    for k in 0..who.len() {
+        let (x, y) = on_map(at[k].0, at[k].1, at[k].2)
+        let what = "${short_name(names[who[k]])} ${brief(known[k])} ${how.unit}"
+        o.push_str("<circle cx=\"${px(cx + x * radius)}\" cy=\"${px(cy - y * radius)}\" r=\"${px(2.2 * unit)}\"><title>${escaped(what.trim())}</title></circle>\n")
+    }
+    o.push_str("</g>\n")
+    let wide = 0.5 * size
+    for b in 0..bands { o.push_str("<rect x=\"${px(cx - wide / 2.0 + b.to_f64() * wide / bands.to_f64())}\" y=\"${px(bar)}\" width=\"${px(wide / bands.to_f64() + 0.3)}\" height=\"${px(9.0 * unit)}\" fill=\"${shade(how.power, b.to_f64() / (bands - 1).to_f64())}\"/>") }
+    o.push_str("\n<g text-anchor=\"middle\"><text x=\"${px(cx - wide / 2.0)}\" y=\"${px(bar + 23.0 * unit)}\">${brief(low)}</text><text x=\"${px(cx + wide / 2.0)}\" y=\"${px(bar + 23.0 * unit)}\">${brief(high)}</text>")
+    if !how.power { o.push_str("<text x=\"${px(cx)}\" y=\"${px(bar + 23.0 * unit)}\">0</text>") }
+    o.push_str("</g>")
+    if how.unit.len() > 0 { o.push_str("<text x=\"${px(cx + wide / 2.0 + 8.0 * unit)}\" y=\"${px(bar + 9.0 * unit)}\">${escaped(how.unit)}</text>") }
+    o.push_str("\n</svg>\n")
+    o.to_str() ?? ""
+}

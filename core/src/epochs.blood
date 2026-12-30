@@ -1,0 +1,208 @@
+namespace bleeg
+
+// Epochs: the same stretch of time around every event, and their average (ERP). Works on arrays. `x` holds the samples
+// of the first line, then those of the next; epochs stand one after the other, each again line after line.
+
+/// Which samples around an event make an epoch, and which of those the baseline.
+@derive(Copy)
+pub struct Shape {
+    /// The first sample, counted from the event's own; below 0 when it comes before.
+    pub first: i64
+    /// Samples in an epoch, both ends included.
+    pub size: u64
+    /// The baseline inside the epoch, the end not included; empty for none.
+    pub base_from: u64 = 0
+    pub base_to: u64 = 0
+}
+
+@derive(Copy, Eq)
+pub enum Why {
+    /// It reaches past the recording.
+    Outside
+    /// It spans a pause of the recording.
+    Pause
+    /// A line varies more than allowed.
+    TooLarge
+}
+
+/// The longest epoch and the most memory for one load, in numbers.
+const MOST: f64 = 4194304.0
+
+/// `before` and `after` are seconds, as is the baseline; a time that falls between two samples is taken as MNE does:
+/// the epoch's ends go to the nearest sample, and the baseline holds the samples from its first time to its last.
+pub fn shape(rate: f64, before: f64, after: f64, baseline: Option<(f64, f64)>) -> Shape fails { Bad } {
+    let a = (0.0 - before * rate).round_ties_even()
+    let b = (after * rate).round_ties_even()
+    // Written so that a value that isn't a number fails too.
+    if !(rate > 0.0) || !(b >= a) || !(b - a < MOST) || !(a.abs() < 1000000000000.0) { fail .BadEpoch }
+    let s = Shape { first: a.to_i64(), size: (b - a).to_u64() + 1 }
+    let .Some((from, to)) = baseline else { return s }
+    if !(from <= to) || !(from >= (a - 1.0) / rate) || !(to <= (b + 1.0) / rate) { fail .BadEpoch }
+    let any = false
+    for k in 0..s.size {
+        let t = (a + k.to_f64()) / rate
+        if t >= from && t <= to {
+            if !any { s.base_from = k }
+            any = true
+            s.base_to = k + 1
+        }
+    }
+    if !any { fail .BadEpoch }
+    s
+}
+
+/// The sample of an event at `t` seconds: the nearest one, and the even one of two equally near.
+pub fn event_sample(t: f64, rate: f64) -> i64 {
+    let x = (t * rate).round_ties_even()
+    // Far outside any recording, and a time that isn't a number with it.
+    if x.abs() < 1000000000000.0 { x.to_i64() } else { -2000000000000 }
+}
+
+/// Which run of continuous samples holds a whole epoch, or why none does. Runs are [start, end) and in order.
+priv fn run_of(s: Shape, event: i64, runs: [(i64, i64)]) -> Result<u64, Why> {
+    let a = event + s.first
+    let b = a + s.size.to_i64()
+    // The last run that begins at or before the epoch.
+    let i: u64 = 0
+    let end = runs.len()
+    while i < end {
+        let m = (i + end) / 2
+        if runs[m].0 <= a { i = m + 1 } else { end = m }
+    }
+    if i > 0 && b <= runs[i - 1].1 { return .Ok(i - 1) }
+    if runs.len() == 0 || a < runs[0].0 || b > runs[runs.len() - 1].1 { .Err(.Outside) } else { .Err(.Pause) }
+}
+
+/// Epochs that are loaded together: samples `from` up to, not including, `to`.
+pub struct Load {
+    pub from: i64
+    pub to: i64
+    pub events: Vec<i64>
+}
+
+pub struct Plan {
+    /// For every event why it can't be cut, or nothing.
+    pub dropped: Vec<Option<Why>>
+    pub loads: Vec<Load>
+}
+
+/// What to load for these events, so that a long recording never has to be in memory. Neighbours at most `gap` samples
+/// apart share a load, as long as it and the epochs cut from it stay small and in one run.
+pub fn plan_epochs(s: Shape, events: [i64], runs: [(i64, i64)], lines: u64, gap: i64) -> Plan {
+    let out = Plan { dropped: [], loads: [] }
+    let most = (MOST / std.num.max(lines, 1).to_f64()).to_i64()
+    let last: u64 = 0
+    for e in events {
+        match run_of(s, e, runs) {
+            .Err(why) => out.dropped.push(.Some(why)),
+            .Ok(k) => {
+                out.dropped.push(.None)
+                let a = e + s.first
+                let b = a + s.size.to_i64()
+                let n = out.loads.len()
+                if n > 0 && k == last && a >= out.loads[n - 1].from && a - out.loads[n - 1].to <= gap && b - out.loads[n - 1].from <= most && out.loads[n - 1].events.len().to_i64() * s.size.to_i64() < 4 * most {
+                    out.loads[n - 1].to = std.num.max(out.loads[n - 1].to, b)
+                    out.loads[n - 1].events.push(e)
+                } else { out.loads.push(Load { from: a, to: b, events: [e] }) }
+                last = k
+            },
+        }
+    }
+    out
+}
+
+pub struct Epochs {
+    pub count: u64
+    /// count × lines × samples
+    pub data: Vec<f64>
+    /// For every event why it was dropped, or nothing.
+    pub dropped: Vec<Option<Why>>
+}
+
+/// Highest minus lowest value; endless when one of them isn't a finite number.
+priv fn spread(x: [f64]) -> f64 {
+    let lo = std.f64.INFINITY
+    let hi = 0.0 - std.f64.INFINITY
+    for v in x {
+        if !v.is_finite() { return std.f64.INFINITY }
+        if v < lo { lo = v }
+        if v > hi { hi = v }
+    }
+    hi - lo
+}
+
+/// Cut an epoch around every event sample and take each line's mean over the baseline away. `start` is the number of
+/// the first sample in `x`, and no runs means that `x` is one. An epoch is dropped when a line's highest and lowest
+/// value are further apart than `limits` has for it; 0 is no limit.
+pub fn epochs(x: [f64], lines: u64, start: i64, s: Shape, events: [i64], runs: [(i64, i64)], limits: [f64]) -> Epochs fails { Bad } {
+    if lines == 0 || x.len() % lines != 0 || limits.len() != lines { fail .BadEpoch }
+    let long = x.len() / lines
+    let whole = (start, start + long.to_i64())
+    let out = Epochs { count: 0, data: [], dropped: [] }
+    for e in events {
+        let held = if runs.len() > 0 { run_of(s, e, runs) } else { run_of(s, e, [whole]) }
+        if held is .Err(why) {
+            out.dropped.push(.Some(why))
+            continue
+        }
+        if run_of(s, e, [whole]) is .Err(why) {
+            out.dropped.push(.Some(why))
+            continue
+        }
+        let at = (e + s.first - start).to_u64()
+        let large = false
+        for l in 0..lines {
+            let i = l * long + at
+            if limits[l] > 0.0 && spread(x[i..i + s.size]) > limits[l] { large = true }
+        }
+        if large {
+            out.dropped.push(.Some(.TooLarge))
+            continue
+        }
+        for l in 0..lines {
+            let one = x[l * long + at..l * long + at + s.size]
+            let mean = 0.0
+            if s.base_to > s.base_from {
+                for v in one[s.base_from..s.base_to] { mean += v }
+                mean /= (s.base_to - s.base_from).to_f64()
+            }
+            for v in one { out.data.push(v - mean) }
+        }
+        out.count += 1
+        out.dropped.push(.None)
+    }
+    out
+}
+
+/// A mean that grows with every epoch, so that they don't have to be in memory together. All start at 0.
+pub struct Mean {
+    pub count: u64
+    pub mean: Vec<f64>
+    /// Sums of squared distances from the mean.
+    pub squares: Vec<f64>
+}
+
+pub fn no_mean(size: u64) -> Mean { Mean { count: 0, mean: Vec.filled(size, 0.0), squares: Vec.filled(size, 0.0) } }
+
+/// Take in epochs, each as long as the mean.
+pub fn Mean.add(mut m: Mean, data: [f64]) {
+    let size = m.mean.len()
+    if size == 0 { return }
+    for e in 0..data.len() / size {
+        m.count += 1
+        let n = m.count.to_f64()
+        for i in 0..size {
+            let v = data[e * size + i]
+            let d = v - m.mean[i]
+            m.mean[i] += d / n
+            m.squares[i] += d * (v - m.mean[i])
+        }
+    }
+}
+
+/// The standard error of the mean: the standard deviation (with n - 1) over the root of n. One epoch has none, which
+/// is told as not a number.
+pub fn Mean.error(m: Mean) -> Vec<f64> {
+    let n = m.count.to_f64()
+    [if m.count > 1 { (q / (n - 1.0) / n).sqrt() } else { std.f64.NAN } for q in m.squares]
+}

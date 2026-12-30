@@ -1,0 +1,197 @@
+namespace bleeg_cli
+
+// Components of a recording as a table, or a copy of the recording without some of them.
+
+/// Every `step`th run of so many samples of a montage's lines, line after line.
+priv fn thinned(path: str, r: bleeg.Recording, m: bleeg.Montage, from: f64, to: f64, look: bleeg.Look, step: u64, run: u64) -> Vec<f64> needs { std.sys.Fs } fails { Wrong } {
+    let c = m.traces[0].plus.to_u64()
+    let start = r.sample_at(c, from)
+    let lines: Vec<Vec<f64>> = [[] for _ in m.traces]
+    // Two minutes at a time, or more where samples are so rare that this would be next to nothing.
+    let long = std.f64.max(120.0, 2000.0 / r.rate(c))
+    let a = from
+    while a < to {
+        let b = std.f64.min(a + long, to)
+        let part = values(path, r, m, a, b, look)?
+        let first = r.sample_at(c, a) - start
+        for k in 0..part.len() {
+            for i in 0..part[k].len() {
+                if (first + i) / run % step == 0 { lines[k].push(part[k][i]) }
+            }
+        }
+        a = b
+    }
+    let out: Vec<f64> = Vec.with_capacity(lines.len() * lines[0].len())
+    for l in lines {
+        for v in l { out.push(v) }
+    }
+    out
+}
+
+/// Channels that the components were compared with, and how it turned out.
+struct Compared {
+    labels: Vec<str>
+    how: bleeg.Match
+}
+
+/// The strongest correlation of a component with any of the channels, and that channel.
+priv fn best(c: Compared, k: u64) -> (f64, str) {
+    let n = c.labels.len()
+    let top: u64 = 0
+    for i in 0..n {
+        if c.how.scores[k * n + i].abs() > c.how.scores[k * n + top].abs() { top = i }
+    }
+    (c.how.scores[k * n + top], c.labels[top].clone())
+}
+
+priv fn because(c: Compared, k: u64) needs { std.sys.Stdio } {
+    let (score, label) = best(c, k)
+    tell("component ${k + 1} goes: its correlation with $label is ${(score * 100.0).round() / 100.0}")
+}
+
+priv fn compare(path: str, r: bleeg.Recording, m: bleeg.Montage, f: bleeg.Ica, who: Vec<u32>, brain: bool, from: f64, to: f64, sign: bleeg.Sign, step: u64) -> Compared needs { std.sys.Fs } fails { Wrong } {
+    if who.len() == 0 { return Compared { labels: [], how: bleeg.Match { scores: [], found: [] } } }
+    let rate = r.rate(m.traces[0].plus.to_u64())
+    let run = std.num.max(rate.to_u64(), 1)
+    let x = thinned(path, r, m, from, to, sign.look, step, run)?
+    let long = x.len() / m.traces.len()
+    let others: Vec<f64> = []
+    for c in who {
+        // A channel that is one of the lines is taken with their reference, any other as it was recorded.
+        let at = m.traces.len()
+        for i in 0..m.traces.len() {
+            if m.traces[i].plus == c { at = i }
+        }
+        if at < m.traces.len() {
+            for v in x[at * long..(at + 1) * long] { others.push(v) }
+        } else {
+            for v in thinned(path, r, bleeg.plain([c]), from, to, sign.look, step, run)? { others.push(v) }
+        }
+    }
+    let found = f.compare(x, others, rate, sign, brain) catch { e => fail wrong(e) }
+    Compared { labels: [r.channels[c.to_u64()].label.clone() for c in who], how: move found }
+}
+
+/// Channels that the user named, or those whose names say what they show, and whether they see the brain as well.
+priv fn named(r: bleeg.Recording, m: bleeg.Montage, names: str, heart: bool) -> (Vec<u32>, bool) fails { Wrong } {
+    let rate = r.channels[m.traces[0].plus.to_u64()].count
+    let out: Vec<u32> = []
+    let brain = false
+    if names.len() > 0 {
+        for name in names.split(",") {
+            let .Some(c) = r.find(name) else { fail Wrong { why: "no channel called ${name.trim()}" } }
+            if r.channels[c].kind is .Notes { fail Wrong { why: "${name.trim()} holds annotations and no signal" } }
+            if r.channels[c].count != rate { fail Wrong { why: "${name.trim()} has another sample rate than the channels that are taken apart" } }
+            if r.channels[c].kind is .Scalp | .Bipolar { brain = true }
+            out.push(c.to_u32())
+        }
+        return (out, brain)
+    }
+    let there: Vec<u32> = [t.plus for t in m.traces]
+    for c in 0..r.channels.len() {
+        if r.channels[c].kind is .Volts && r.channels[c].count == rate && !there.contains(c.to_u32()) { there.push(c.to_u32()) }
+    }
+    let labels = [r.channels[c.to_u64()].label.clone() for c in there]
+    let (which, sees): (Vec<u64>, bool) = if heart { (bleeg.hearts(labels), false) } else { bleeg.eyes(labels) }
+    for i in which { out.push(there[i]) }
+    (out, sees)
+}
+
+/// What takes part when nobody chose: the head electrodes, or without any the voltages.
+priv fn heads(r: bleeg.Recording, m: bleeg.Montage) -> bleeg.Montage {
+    let head = m.traces.filter { t => !(r.channels[t.plus.to_u64()].kind is .Volts) }
+    if head.len() == 0 { return m.clone() }
+    bleeg.Montage { traces: head, average: m.average, refs: m.refs.clone() }
+}
+
+fn ica(path: str, to: str, r: bleeg.Recording, d: Vec<u8>, all: bleeg.Montage, o: Options) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+    let m = if o.channels.len() > 0 { all } else { heads(r, all) }
+    let c0 = m.traces[0].plus.to_u64()
+    for t in m.traces {
+        if t.minus != bleeg.NOTHING { fail Wrong { why: "ica takes single channels, not differences; the result can be shown in any montage" } }
+        if r.channels[t.plus.to_u64()].count != r.channels[c0].count { fail Wrong { why: "these channels have different sample rates; choose some of one rate with --channels" } }
+    }
+    let writes = o.remove.len() > 0 || o.heartbeat
+    let table = std.text.ascii_lower_str(to).ends_with(".csv")
+    if writes && table { fail Wrong { why: "--remove writes a recording, so the result can't be a .csv" } }
+    if !writes && !table { fail Wrong { why: "say what to take out with --remove, or name the result .csv for a table of the components" } }
+    if writes && !(r.layout is .Records) { fail Wrong { why: "only EDF and BDF recordings can be written; take the components out in the viewer, or in JavaScript" } }
+    if writes { same_sort(r, to)? }
+    let end = if o.seconds > 0.0 { std.f64.min(o.from + o.seconds, r.seconds()) } else { r.seconds() }
+    let step = bleeg.thinning(r.sample_at(c0, end) - r.sample_at(c0, o.from), m.traces.len())
+    let x = thinned(path, r, m, o.from, end, o.look, step, 1)?
+    let f = bleeg.ica(x, m.traces.len(), o.components, o.seed) catch { e => fail wrong(e) }
+    // The filter took the electrodes' constant voltages away. They belong to no component and have to stay.
+    x = thinned(path, r, m, o.from, end, bleeg.Look {}, step, 1)?
+    f.level(x) catch { e => fail wrong(e) }
+    std.sys.Stdio.eprintln("${f.components} ${if f.components == 1 { "component" } else { "components" }} from ${m.traces.len()} ${if m.traces.len() == 1 { "channel" } else { "channels" }}${if step > 1 { ", one sample in $step" } else { "" }}, ${if f.settled { "settled after" } else { "NOT settled after" }} ${f.rounds} ${if f.rounds == 1 { "round" } else { "rounds" }}")
+    let (front, brain) = named(r, m, o.eog, false)?
+    let eyes = compare(path, r, m, f, front, brain, o.from, end, bleeg.EYES, step)?
+    let (chest, _) = named(r, m, o.ecg, true)?
+    let heart = compare(path, r, m, f, chest, false, o.from, end, bleeg.HEART, step)?
+    if !writes {
+        save(to, components(r, m, f, eyes, heart))?
+        return
+    }
+    let gone: Vec<u64> = []
+    if o.remove == "blinks" {
+        if eyes.labels.len() == 0 { fail Wrong { why: "no channel shows the eyes; name one with --eog, or components by number" } }
+        for k in eyes.how.found {
+            gone.push(k)
+            because(eyes, k)
+        }
+        if gone.len() == 0 { std.sys.Stdio.eprintln("no component looks like blinks") }
+    } else if o.remove.len() > 0 {
+        for name in o.remove.split(",") {
+            let k = std.num.parse_u64(name.trim()) ?? 0
+            if k < 1 || k > f.components { fail Wrong { why: "no component ${name.trim()}; they are numbered 1 to ${f.components}" } }
+            if gone.contains(k - 1) { continue }
+            gone.push(k - 1)
+            std.sys.Stdio.eprintln("component $k goes, as asked")
+        }
+    }
+    if o.heartbeat {
+        if heart.labels.len() == 0 { fail Wrong { why: "no channel shows the heart; name one with --ecg" } }
+        if heart.how.found.len() == 0 { std.sys.Stdio.eprintln("no component looks like heartbeats") }
+        for k in heart.how.found {
+            if gone.contains(k) { continue }
+            gone.push(k)
+            because(heart, k)
+        }
+    }
+    if gone.len() == 0 { fail Wrong { why: "there is nothing to take out, so no copy was written" } }
+    if gone.len() == f.components { fail Wrong { why: "these are all the components, so nothing would be left of the channels; no copy was written" } }
+    let whole = piece(path, 0, length(path)?)?
+    let cut = f.cut(m, gone) catch { e => fail wrong(e) }
+    // Half a minute or so at a time, because the samples take more room as numbers than in the file.
+    let many = std.num.max((4u64 << 20) / r.size, 1)
+    let edge: u64 = 0
+    let a: u64 = 0
+    while a < r.records {
+        let b = std.num.min(a + many, r.records)
+        edge += r.patch(d, mut whole.items.slice_mut(r.header + a * r.size, r.header + b * r.size), cut) catch { e => fail wrong(e) }
+        a = b
+    }
+    if edge > 0 { std.sys.Stdio.eprintln("$edge samples would have left the range of the file and stay at its edge") }
+    save(to, move whole)?
+}
+
+/// One row per component. `power (%)` is its share in the power of all lines, as filtered for the fit.
+priv fn components(r: bleeg.Recording, m: bleeg.Montage, f: bleeg.Ica, eyes: Compared, heart: Compared) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("component,looks like,power (%),blinks,heartbeat")
+    for t in m.traces { out.push_str(",${cell("${r.trace_name(t)} (${r.channels[t.plus.to_u64()].unit})")}") }
+    out.push_str("\n")
+    let lines = m.traces.len()
+    let all = 0.0
+    for v in f.mixing { all += v * v }
+    for k in 0..f.components {
+        let own = 0.0
+        for i in 0..lines { own += f.mixing[i * f.components + k] * f.mixing[i * f.components + k] }
+        let what = if eyes.how.found.contains(k) { "blinks" } else if heart.how.found.contains(k) { "heartbeat" } else { "" }
+        out.push_str("${k + 1},$what,${100.0 * own / all},${if eyes.labels.len() > 0 { "${best(eyes, k).0}" } else { "" }},${if heart.labels.len() > 0 { "${best(heart, k).0}" } else { "" }}")
+        for i in 0..lines { out.push_str(",${f.mixing[i * f.components + k]}") }
+        out.push_str("\n")
+    }
+    std.bytes.Bytes.into_vec(move out)
+}

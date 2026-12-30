@@ -1,11 +1,12 @@
-:host { --paper: #fcfcfa; --side: #f3f3ef; --ink: #1b1e23; --soft: #5d636d; --line: #d9d9d3; --grid: #e6e6e0; --mark: #b3401f; --on: #1b1e23; color-scheme: light; }
-@media (prefers-color-scheme: dark) { :host { --paper: #16181b; --side: #1e2125; --ink: #e4e6e8; --soft: #9aa1aa; --line: #34383e; --grid: #272b30; --mark: #f0906c; --on: #e4e6e8; color-scheme: dark; } }
+:host { --paper: #fcfcfa; --side: #f3f3ef; --ink: #1b1e23; --soft: #5d636d; --line: #d9d9d3; --grid: #e6e6e0; --mark: #b3401f; --other: #1f6fb3; --on: #1b1e23; color-scheme: light; }
+@media (prefers-color-scheme: dark) { :host { --paper: #16181b; --side: #1e2125; --ink: #e4e6e8; --soft: #9aa1aa; --line: #34383e; --grid: #272b30; --mark: #f0906c; --other: #6cb0f0; --on: #e4e6e8; color-scheme: dark; } }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 :host { display: flex; flex-direction: column; min-height: 320px; container-type: inline-size; overflow: hidden; font: 14px/1.4 system-ui, sans-serif; text-align: left; color: var(--ink); background: var(--paper); }
-button, select { font: inherit; color: inherit; background: var(--paper); border: 1px solid var(--line); border-radius: 6px; padding: 5px 9px; min-height: 32px; }
+button, select, input[type=number] { font: inherit; color: inherit; background: var(--paper); border: 1px solid var(--line); border-radius: 6px; padding: 5px 9px; min-height: 32px; }
 button { cursor: pointer; }
-button:hover, select:hover { border-color: var(--soft); }
+button:hover:enabled, select:hover:enabled, input[type=number]:hover { border-color: var(--soft); }
+button:disabled, select:disabled, input:disabled { opacity: .55; cursor: default; }
 button.main { background: var(--on); color: var(--paper); border-color: var(--on); }
 :focus-visible, :host(:focus-visible) { outline: 2px solid var(--mark); outline-offset: 1px; }
 header { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: end; padding: 10px 14px; background: var(--side); border-bottom: 1px solid var(--line); }
@@ -15,6 +16,8 @@ header label select { font-size: 14px; color: var(--ink); }
 #facts { color: var(--soft); font-size: 12px; font-variant-numeric: tabular-nums; }
 #file { flex: 1 1 180px; min-width: 0; }
 #say { padding: 8px 14px; border-bottom: 1px solid var(--line); color: var(--mark); }
+#cleaned { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; padding: 6px 14px; border-bottom: 1px solid var(--line); background: var(--side); font-weight: 600; }
+#cleaned button { font-weight: 400; }
 main { flex: 1; display: flex; min-height: 0; }
 #left { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 #body { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; position: relative; }
@@ -42,21 +45,60 @@ footer { display: flex; gap: 8px; align-items: center; padding: 8px 14px; border
 #start div { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; }
 :host(.drop) { outline: 3px solid var(--mark); outline-offset: -3px; }
 @container (max-width: 760px) { aside { display: none; } }
-dialog { width: min(860px, 94vw); height: min(760px, 92vh); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; background: var(--paper); color: var(--ink); }
+dialog { width: min(860px, 94vw); height: min(760px, 92vh); max-width: none; max-height: none; border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; background: var(--paper); color: var(--ink); overflow-y: auto; }
 dialog[open] { display: flex; flex-direction: column; gap: 10px; }
 dialog::backdrop { background: rgb(0 0 0 / .45); }
-.labhead { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: end; }
-.labhead h1 { flex: 1; font-size: 18px; margin: 0; }
-.labhead label { display: grid; gap: 2px; font-size: 12px; color: var(--soft); }
-.labhead select { font-size: 14px; color: var(--ink); max-width: 300px; }
-.labplot { flex: none; min-width: 0; }
-.labnote { display: grid; gap: 2px; font-size: 12px; color: var(--soft); font-variant-numeric: tabular-nums; }
-#point { color: var(--mark); font-weight: 600; min-height: 1.4em; }
-.labtable { overflow: auto; min-height: 0; }
+.labhead, .ask { flex: none; display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; }
+.labhead h1 { font-size: 18px; margin: 0; }
+.ask { align-items: end; min-height: 32px; }
+.ask label { display: grid; gap: 2px; font-size: 12px; color: var(--soft); min-width: 0; }
+.ask select, .ask input { font-size: 14px; color: var(--ink); max-width: 170px; width: 100%; }
+#over { max-width: 300px; }
+.ask input { width: 88px; }
+.views { display: flex; border: 0; padding: 0; margin: 0 auto 0 0; }
+.views legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.views input { position: absolute; opacity: 0; }
+.views label { position: relative; }
+.views span { display: block; padding: 5px 12px; border: 1px solid var(--line); margin-left: -1px; cursor: pointer; }
+.views label:first-of-type span { border-radius: 6px 0 0 6px; }
+.views label:last-of-type span { border-radius: 0 6px 6px 0; }
+.views input:checked + span { background: var(--on); color: var(--paper); border-color: var(--on); }
+.views input:focus-visible + span { outline: 2px solid var(--mark); outline-offset: 2px; position: relative; z-index: 1; }
+#spent { align-self: center; color: var(--soft); font-variant-numeric: tabular-nums; }
+#spent:empty { display: none; }
+#graph { flex: none; display: flex; gap: 12px; align-items: center; }
+.labplot { flex: 1; min-width: 0; }
+#plot { touch-action: pan-y; cursor: crosshair; }
+#maps { flex: none; width: 150px; display: grid; gap: 6px; }
+#maps:empty { display: none; }
+#maps:has(figure + figure) { width: 124px; }
+figure, #maps div { margin: 0; text-align: center; font-size: 12px; color: var(--soft); font-variant-numeric: tabular-nums; }
+/* The scale under a map is too small to read here; the caption says it. */
+figure img { display: block; width: 100%; aspect-ratio: 1.1; object-fit: cover; object-position: top; border-radius: 6px; }
+@media (prefers-color-scheme: dark) { figure img { filter: brightness(.88); } }
+.labnote { flex: none; display: grid; gap: 2px; font-size: 12px; color: var(--soft); font-variant-numeric: tabular-nums; }
+#legend { display: flex; flex-wrap: wrap; gap: 2px 16px; font-size: 13px; color: var(--ink); overflow-wrap: anywhere; }
+#legend span::before { content: ""; display: inline-block; width: 18px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 6px; background: var(--tone); }
+#point { color: var(--mark); font-weight: 600; }
+#point:empty, #legend:empty { display: none; }
+.labtable { flex: 1; overflow: auto; min-height: 150px; }
+caption { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+@media (max-width: 640px) {
+  dialog { width: 100vw; height: 100dvh; margin: 0; border: 0; border-radius: 0; padding: 12px; }
+  .labhead h1 { flex: 1; }
+  .views { order: 1; width: 100%; }
+  #graph { display: block; }
+  #maps, #maps:has(figure + figure) { width: auto; grid-template-columns: repeat(auto-fit, 130px); justify-content: center; margin-top: 6px; }
+  #maps div { grid-column: 1 / -1; }
+}
 table { border-collapse: separate; border-spacing: 2px; width: 100%; font-variant-numeric: tabular-nums; }
 th { font-size: 12px; font-weight: 400; color: var(--soft); text-align: right; }
 th:first-child { text-align: left; }
-thead th { position: sticky; top: 0; background: var(--paper); padding: 4px 8px; }
-td { text-align: right; padding: 3px 8px; border-radius: 3px; background: color-mix(in srgb, var(--mark) var(--much, 0%), var(--paper)); }
+thead { position: sticky; top: 0; z-index: 1; }
+th[colspan] { text-align: center; }
+thead th { background: var(--paper); padding: 4px 8px; }
+td { text-align: right; white-space: nowrap; padding: 3px 8px; border-radius: 3px; background: color-mix(in srgb, var(--mark) var(--much, 0%), var(--paper)); }
 tbody button { border: 0; background: none; min-height: 26px; padding: 2px 6px; font-size: 14px; color: var(--ink); }
+tbody label { display: flex; gap: 8px; align-items: center; font-size: 14px; color: var(--ink); min-height: 32px; cursor: pointer; }
+td figure { width: 76px; margin-left: auto; }
 tr.on button { color: var(--mark); font-weight: 600; }

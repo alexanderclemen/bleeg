@@ -1,0 +1,131 @@
+namespace bleeg
+
+priv fn nearly(a: f64, b: f64, off: f64) -> bool { (a - b).abs() <= off * b.abs() }
+
+// A failure comes back empty, and the test stops at the first look into it.
+priv fn t_tests_of(a: [f64], b: [f64], size: u64, how: Design) -> Tests { t_test(a, b, size, how) catch { _ => Tests { t: [], p: [], df: [] } } }
+priv fn clusters_of(a: [f64], b: [f64], size: u64, how: Design, search: ClusterSearch) -> ClusterTest {
+    cluster_test(a, b, size, how, search) catch { _ => ClusterTest { t: [], threshold: 0.0, clusters: [], permutations: 0, exact: false } }
+}
+
+test "chance of a t, against closed forms" {
+    // With 1 and 2 degrees of freedom p can be written down.
+    for t in [0.001f64, 0.3, 1.0, 5.0, 1000.0, 1.0e200] {
+        assert nearly(t_chance(t, 1.0), 2.0 / std.f64.PI * (1.0 / t).atan(), 0.0000000000001)
+    }
+    // 1 - t / sqrt(2 + t²), without the subtraction.
+    for t in [0.3f64, 1.0, 5.0, 1000.0] {
+        let r = (2.0 + t * t).sqrt()
+        assert nearly(t_chance(0.0 - t, 2.0), 2.0 / (r * (r + t)), 0.0000000000001)
+    }
+    assert t_chance(0.0, 5.0) == 1.0
+    assert t_chance(std.f64.INFINITY, 5.0) == 0.0
+    assert t_chance(std.f64.NAN, 5.0).is_nan()
+    // Many degrees of freedom come close to the normal distribution.
+    assert nearly(t_chance(1.959963984540054, 10000000.0), 0.05, 0.000001)
+}
+
+test "edges are where tables have them" {
+    assert nearly(t_edge(0.05, 1.0), 12.706204736174698, 0.000000000001)
+    assert nearly(t_edge(0.05, 10.0), 2.2281388519862744, 0.000000000001)
+    assert nearly(t_edge(0.05, 1000.0), 1.9623390808264083, 0.000000000001)
+}
+
+test "t-tests: one table, pairs, groups" {
+    let a: Vec<f64> = [1.0, 2.0, 3.0, 4.0, 5.0]
+    let b: Vec<f64> = [2.0, 2.0, 5.0, 4.0, 9.0]
+    let one = t_tests_of(a, [], 1, .One)
+    assert nearly(one.t[0], 4.242640687119285, 0.000000000000001)
+    assert nearly(one.p[0], 0.013235599563682295, 0.0000000000001)
+    let pairs = t_tests_of(a, b, 1, .Paired)
+    assert nearly(pairs.t[0], 0.0 - 1.8708286933869707, 0.00000000000001)
+    let groups = t_tests_of(a, b[0..3], 1, .Groups)
+    assert groups.t[0] == 0.0 && groups.p[0] == 1.0
+    assert nearly(groups.df[0], 4.0, 0.00000000000001)
+}
+
+test "values that never change have no t and no cluster" {
+    // 0.3 - 0.2 and 0.7 - 0.6 differ in the last digit only.
+    let a: Vec<f64> = [0.3, 5.0, 1.0, 0.7, 5.0, 2.0, 0.3, 5.0, 4.0]
+    let b: Vec<f64> = [0.2, 1.0, 1.5, 0.6, 1.0, 1.0, 0.2, 1.0, 1.0]
+    let t = t_tests_of(a, b, 3, .Paired)
+    assert t.t[0].is_nan() && t.t[1].is_nan() && !t.t[2].is_nan()
+    let c = clusters_of(a, b, 3, .Paired, ClusterSearch { threshold: 0.0001 })
+    assert c.clusters.len() == 1
+    assert c.clusters[0].members == [2]
+    let broken: Vec<f64> = [std.f64.NAN, 1.0, std.f64.INFINITY, 2.0, 1.0, 4.0]
+    let n = t_tests_of(broken, [], 2, .One)
+    assert n.t[0].is_nan() && !n.t[1].is_nan()
+}
+
+test "false discovery rates" {
+    let q = fdr([0.01, std.f64.NAN, 0.04, 0.03, 0.005]) catch { _ => [] }
+    assert nearly(q[0], 0.02, 0.00000000000001) && nearly(q[4], 0.02, 0.00000000000001)
+    assert q[1].is_nan() && q[2] == 0.04 && nearly(q[3], 0.04, 0.00000000000001)
+    assert (try fdr([1.5])).err() is .Some(.BadShape)
+}
+
+test "clusters grow in time and between neighbours, up and down apart" {
+    // Two measurements around the wanted t: mean m and spread 2 give t = m.
+    let r = cluster_runs(3, 4, [(0, 1), (2, 1)], 2.0)
+    r.search([3.0, 3.0, 0.0 - 3.0, 0.0, 0.0, 4.0, 0.0 - 5.0, 0.0, 3.0, 0.0, 0.0, std.f64.NAN])
+    let c = r.clusters()
+    assert c.len() == 3
+    assert c[0].mass == 10.0 && c[0].members == [0, 1, 5] && c[0].lines == [0, 1] && c[0].from == 0 && c[0].to == 2
+    assert c[1].mass == 0.0 - 8.0 && c[1].members == [2, 6]
+    assert c[2].mass == 3.0 && c[2].lines == [2]
+    assert r.heaviest() == 10.0
+}
+
+test "listed orders are all different, and leave out the swapped ones" {
+    assert possible_orders(.One, 5, 5, 16) == 16
+    assert possible_orders(.One, 6, 6, 16) == 0
+    assert possible_orders(.Groups, 7, 3, 1000) == 35
+    assert possible_orders(.Groups, 7, 4, 1000) == 35
+    assert possible_orders(.Groups, 8, 4, 1000) == 35
+    assert possible_orders(.Groups, 200, 100, 1000) == 0
+    for (how, count, group) in [(Design.One, 6u64, 6u64), (.Groups, 6, 3), (.Groups, 6, 2)] {
+        let o = Orders { how, count, group, exact: true, seed: 1, drawn: 0, pick: [0, 1, 2, 3, 4, 5] }
+        let seen: Vec<u64> = [if how is .One { 0 } else if group == 3 { 7 } else { 3 }]
+        let rows: Vec<u64> = Vec.filled(6, 0u64)
+        for _ in 1..possible_orders(how, count, group, 1000) {
+            let bits: u64 = 0
+            for i in 0..o.next(mut rows.items.slice_mut(0, 6)) { bits += 1 << rows[i] }
+            assert !seen.contains(bits) && !seen.contains(63 - bits)
+            seen.push(bits)
+        }
+    }
+}
+
+test "p of a cluster counts every order, and never is 0" {
+    // Ten measurements that all are above 0: only their own order gets that heavy.
+    let a: Vec<f64> = [1.0 + (i % 3).to_f64() for i in 0..10u64]
+    let all = clusters_of(a, [], 1, .One, ClusterSearch {})
+    assert all.exact && all.permutations == 512
+    assert all.clusters[0].p == 1.0 / 512.0
+    let some = clusters_of(a, [], 1, .One, ClusterSearch { permutations: 100 })
+    assert !some.exact && some.permutations == 100 && some.clusters[0].p >= 0.01
+    // Whole numbers make many orders equal; 0 1 1 against 2 2 3 is beaten by no other split of six.
+    let split = clusters_of([0.0, 1.0, 1.0], [2.0, 2.0, 3.0], 1, .Groups, ClusterSearch { threshold: 1.0 })
+    assert split.exact && split.permutations == 10 && split.clusters[0].p == 0.1
+}
+
+test "a t that equals the threshold on paper counts in no order" {
+    // On paper t is -2. Rounding makes it a little more in the measured order, and no more than 2 in some of the others.
+    let a: Vec<f64> = [0.1, 0.2, 0.1]
+    let b: Vec<f64> = [0.2, 0.2, 0.2]
+    let r = clusters_of(a, b, 1, .Groups, ClusterSearch { threshold: 2.0 })
+    assert r.clusters.len() == 0
+}
+
+test "nonsense gets an error" {
+    let a: Vec<f64> = [1.0, 2.0, 3.0, 4.0]
+    assert (try t_test(a, [], 3, .One)).err() is .Some(.BadShape)
+    assert (try t_test(a, [], 0, .One)).err() is .Some(.BadShape)
+    assert (try t_test(a, [], 4, .One)).err() is .Some(.TooFew)
+    assert (try t_test(a, a[0..2], 2, .Paired)).err() is .Some(.BadShape)
+    assert (try t_test(a, a[0..2], 2, .Groups)).err() is .Some(.TooFew)
+    for s in [ClusterSearch { lines: 3 }, ClusterSearch { lines: 0 }, ClusterSearch { neighbours: [(0, 1)] }, ClusterSearch { threshold: std.f64.NAN }, ClusterSearch { threshold: 0.0 - 1.0 }, ClusterSearch { permutations: 0 }] {
+        assert (try cluster_test(a, [], 2, .One, s)).err() is .Some(.BadShape)
+    }
+}

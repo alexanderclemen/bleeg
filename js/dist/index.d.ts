@@ -1,13 +1,14 @@
 // Types for the library. Kept by hand; checked with `tsc` against js/test/types.ts.
 
-export type ErrorCode = 'not-edf' | 'cut-short' | 'bad-header' | 'interrupted' | 'no-data' | 'bad-window' | 'too-small' | 'mixed-rates' | 'too-short' | 'no-such-channel' | 'no-signals' | 'not-found' | 'no-memory' | 'engine';
+export type ErrorCode = 'not-edf' | 'cut-short' | 'bad-header' | 'interrupted' | 'no-data' | 'bad-window' | 'too-small' | 'mixed-rates' | 'bad-epoch' | 'no-places' | 'bad-map' | 'too-few' | 'bad-shape' | 'overlap' | 'flat' | 'not-signals' | 'odd-layout' | 'averages' | 'wrong-length' | 'not-markers' | 'only-edf' | 'missing-file' | 'no-such-component' | 'too-short' | 'no-such-channel' | 'no-signals' | 'not-found' | 'no-memory' | 'engine';
 /** The only error that the library throws for a file it can't handle. `message` is fit to show to a person. */
 export class EegError extends Error { readonly code: ErrorCode; }
 
 /** Start the engine. `open` does this by itself. */
 export function load(): Promise<void>;
-/** Open a recording. Of a File or Blob only the parts that are needed are read. */
-export function open(source: Blob | ArrayBuffer | ArrayBufferView): Promise<Recording>;
+export type Source = Blob | ArrayBuffer | ArrayBufferView;
+/** Open a recording. Of a File or Blob only the parts that are needed are read. A BrainVision recording is a list of its header (.vhdr), data (.eeg) and markers (.vmrk), in any order. */
+export function open(source: Source | readonly Source[]): Promise<Recording>;
 /** A made-up recording to try things with. No person was measured. */
 export function openSample(): Promise<Recording>;
 
@@ -23,27 +24,72 @@ export interface Filters {
   low?: number; high?: number;
   /** Remove mains hum: 50 or 60. 0 is off. */
   notch?: number;
-  /** Measure the head electrodes against the average of those chosen, both ears, or the mean of these electrodes. Differences don't change. */
+  /** Measure the head electrodes against the average of all of them, both ears, or the mean of these electrodes. Differences don't change. */
   reference?: 'average' | 'ears' | string | Channel | readonly (string | number | Channel)[];
+  /** Leave components of an ICA out, before montage and filters: `{ ica, components: ica.blinks.found }`. */
+  without?: { ica: Ica; components: readonly number[] };
 }
 export interface Window extends Filters { /** Default: every signal. */ channels?: readonly Which[]; /** Seconds from the first sample. */ from?: number; to?: number; }
 export interface Samples { label: string; unit: string; rate: number; /** Time of the first value in seconds. */ start: number; values: Float64Array; }
 export interface Line { channel: Channel | Difference; pairs: boolean; /** Seconds from the window's start to the first value. */ start: number; /** Seconds per value, or per pair. */ step: number; values: Float32Array; }
 export interface Note { at: number; lasts: number; text: string; }
+/** A place where an interrupted recording (EDF+D) stood still. */
+export interface Pause { /** Recorded time, like all times here: the seconds of signal before it. */ readonly at: number; /** Seconds that are missing. */ readonly lasts: number; }
 
 export type Band = 'delta' | 'theta' | 'alpha' | 'beta' | 'gamma';
 /** The edges of the bands in Hz. */
 export const BANDS: Readonly<Record<Band, readonly [number, number]>>;
-export interface Spectrum { label: string; unit: string; rate: number; /** How many segments were averaged. */ segments: number; hz: Float64Array; /** Per frequency, in µV²/Hz. */ power: Float64Array; /** In µV². */ bands: Record<Band, number>; }
+export interface Spectrum { label: string; unit: string; rate: number; /** How many segments were averaged. */ segments: number; hz: Float64Array; /** Per frequency, in µV²/Hz. */ power: Float64Array; /** In µV²; NaN for a band above half the sample rate. */ bands: Record<Band, number>; }
+
+export interface EpochWindow extends Filters {
+  /** Default: every voltage. They have to share one sample rate. */
+  channels?: readonly Which[];
+  /** The text of the annotations to cut around; several texts are taken together. */
+  events: string | readonly string[];
+  /** Seconds before and after the event, 0.2 and 0.8. Both ends are included. */
+  before?: number; after?: number;
+  /** Its mean is taken away from every line: seconds from the event, both ends included. Default: [-before, 0]. */
+  baseline?: readonly [number, number] | null;
+  /** Drop an epoch in which a voltage varies by more than this from peak to peak, in µV. 0 is off. */
+  reject?: number;
+  /** Annotations from elsewhere, such as a scoring file. */
+  notes?: readonly Note[];
+}
+export interface EpochEvent { at: number; text: string; }
+/** outside: past the recording's start or end; pause: across a pause of the recording; too-large: above `reject`. */
+export interface DroppedEvent extends EpochEvent { why: 'outside' | 'too-large' | 'pause'; }
+export interface EpochLine { label: string; unit: string; }
+export interface Epochs { lines: EpochLine[]; rate: number; /** Seconds from the event. */ times: Float64Array; count: number; /** epochs × lines × samples */ data: Float64Array; kept: EpochEvent[]; dropped: DroppedEvent[]; }
+export interface Average { lines: EpochLine[]; rate: number; times: Float64Array; count: number; dropped: DroppedEvent[]; /** lines × samples; NaN when no epoch was left. */ mean: Float64Array; /** Standard error (n - 1), lines × samples; NaN with fewer than two epochs. */ error: Float64Array; }
+/** How the components go along with channels that show the eyes or the heart. */
+export interface Likeness { /** Labels of these channels; empty when there are none. */ against: string[]; /** Per component its strongest correlation, -1 to 1. */ scores: Float64Array; /** The components that look like it. */ found: number[]; }
+/** A recording taken apart. Components are numbered from 0, those with the most power first. */
+export interface Ica {
+  /** The channels that took part: indices and labels. */
+  channels: number[]; labels: string[]; reference: Filters['reference'];
+  /** How many there are: fewer than channels when some follow from the others, as with an average reference. */
+  components: number;
+  /** Per channel, without filters. */ mean: Float64Array;
+  /** Components × channels, row after row: a source is its row times (samples - mean), and varies by 1 over the fit. */ unmixing: Float64Array;
+  /** Channels × components, row after row: µV per 1 of the source, so a column is a component's map. */ mixing: Float64Array;
+  rounds: number;
+  /** False when the search ended before the components stood still. */ settled: boolean;
+  /** The fit took one sample out of so many. */ step: number;
+  blinks: Likeness; heartbeats: Likeness;
+}
 
 export class Recording {
   private constructor();
-  readonly format: 'EDF' | 'BDF';
-  /** As written in the file: dd.mm.yy and hh.mm.ss. */
+  readonly format: 'EDF' | 'BDF' | 'BrainVision';
+  /** As written in the file: dd.mm.yy and hh.mm.ss. Empty when a BrainVision recording doesn't tell. */
   readonly date: string; readonly time: string;
   readonly seconds: number;
+  /** What was opened, to open it once more elsewhere, such as in a worker. */
+  readonly source: Blob | ArrayBuffer | ArrayBufferView;
   /** The file holds less than its header promises. */
   readonly cutShort: boolean;
+  /** The name of a BrainVision recording's marker file when it wasn't given: then there are no annotations and no date. */
+  readonly missing?: string;
   readonly channels: readonly Channel[];
   /** The channels that hold signals and not annotations. */
   readonly signals: readonly Channel[];
@@ -51,18 +97,73 @@ export class Recording {
   readonly montages: { readonly longitudinal: readonly Difference[]; readonly transverse: readonly Difference[] };
   /** Both ear or mastoid electrodes, or none. */
   readonly ears: readonly Channel[];
+  /** Empty for a continuous recording. */
+  readonly pauses: readonly Pause[];
+  /** The continuous runs between the pauses as [start, end): in seconds, or with a sample rate in samples. */
+  runs(rate?: number): [number, number][];
+  /** Seconds that had really passed at this recorded time since the start time in the header, pauses included. After a pause of unknown length it is a guess, as if nothing was missing. */
+  elapsed(seconds: number): number;
   /** Samples from one time up to, not including, another; voltages in microvolts. */
   samples(window?: Window): Promise<Samples[]>;
   /** Lines for painting: plain samples, or with `pairs` the lowest and highest value of each column of pixels. */
   lines(window: Window & { from: number; to: number; columns: number }): Promise<{ electrodes: number; lines: Line[] }>;
-  /** All annotations. `found` hears of them piece by piece and may return false to stop. */
+  /** All annotations, at the recorded time where their samples are. `found` hears of them piece by piece and may return false to stop. */
   notes(found?: (all: Note[]) => boolean | void): Promise<Note[]>;
   /** When annotations with this text hold, as [start, end]: for their own length, or until the next annotation. */
   stretches(text: string, notes?: readonly Note[]): Promise<[number, number][]>;
   /** Power per frequency (Welch, Hamming window, half overlap), by default of every voltage and the whole recording. */
   spectrum(how?: Window & { /** Only while this annotation holds. */ during?: string; /** Annotations from elsewhere, such as a scoring file. */ notes?: readonly Note[]; /** Seconds, 4 by default. */ segment?: number }): Promise<Spectrum[]>;
+  /** The time around every annotation with one of these texts. */
+  epochs(how: EpochWindow): Promise<Epochs>;
+  /** The mean of those epochs (ERP). Only a part of them is in memory at a time. */
+  average(how: EpochWindow): Promise<Average>;
+  /**
+   * Take the recording apart into independent components (FastICA), by default all head electrodes above 1 Hz.
+   * `eog` and `ecg` name channels that show the eyes and the heart; without them the names decide.
+   */
+  ica(how?: Window & { /** At most so many. */ components?: number; seed?: number; eog?: Which | readonly Which[]; ecg?: Which | readonly Which[] }): Promise<Ica>;
   /** A page of traces as SVG. `scale` is microvolts per row. */
   toSVG(page?: Window & { width?: number; row?: number; scale?: number; negativeUp?: boolean }): Promise<string>;
-  /** A copy without patient, staff, equipment and date in the header. Annotations stay unless `removeNotes`. */
+  /** A copy without patient, staff, equipment and date in the header. Annotations stay unless `removeNotes`. EDF and BDF only. */
   deidentify(how?: { keepDate?: boolean; removeNotes?: boolean }): Promise<Blob>;
 }
+
+/** Where an electrode of the 10-20 or 10-10 system sits, in metres from the middle of the head: to the right, to the front, up. */
+export function place(name: string): Promise<{ x: number; y: number; z: number } | null>;
+/** Which electrodes are next to each other, as pairs of indices into `names`. Names without a place are in no pair. */
+export function neighbours(names: readonly string[]): Promise<[number, number][]>;
+export interface TopographyOptions {
+  title?: string; unit?: string;
+  /** signed: blue below 0, red above. power: one hue from light to dark. */
+  kind?: 'signed' | 'power';
+  /** The end of the colour scale, to make maps comparable: from -limit to limit, or for power from 0 to limit or from the first to the second. Default: what the electrodes reach. */
+  limit?: number | readonly [number, number];
+  /** Width in pixels, 320 by default. */
+  size?: number;
+}
+/** A map of the head seen from above as SVG, from one value per electrode. NaN leaves an electrode out. */
+export function topography(values: ArrayLike<number>, names: readonly string[], options?: TopographyOptions): Promise<string>;
+/** `count` measurements (epochs or persons) with `size` values each, one measurement after the other. */
+export interface Table { data: ArrayLike<number>; count: number; size: number; }
+/** One entry per value. NaN where the value is the same in every measurement, so that there is no t. */
+export interface Tests { t: Float64Array; /** Two-sided. */ p: Float64Array; /** Degrees of freedom. */ df: Float64Array; }
+/** t-tests: `a` against 0, `a` and `b` as two groups after Welch, or as pairs. */
+export function tTest(a: Table, b?: Table | null, how?: { paired?: boolean }): Promise<Tests>;
+/** p-values adjusted after Benjamini and Hochberg: compare them with the share of false alarms to allow. NaN doesn't count. */
+export function fdr(p: ArrayLike<number>): Promise<Float64Array>;
+export interface Cluster {
+  /** The sum of t over the members. */ mass: number;
+  /** How often shuffled data had a cluster at least this heavy. */ p: number;
+  /** Line numbers from 0. */ lines: number[];
+  /** The first sample, and the one after the last. */ from: number; to: number;
+  /** line * samples + sample, ascending. */ members: Uint32Array;
+}
+export interface ClusterOptions {
+  /** The values of a measurement are lines × samples. 1 by default. */ lines?: number;
+  /** Pairs of line numbers. Without them clusters grow only in time. */ neighbours?: readonly (readonly [number, number])[];
+  /** The t from which values form clusters; by default the one with p = 0.05. */ threshold?: number;
+  /** How many orders to compare, the measured one included: 1000 by default. */ permutations?: number;
+  seed?: number; paired?: boolean;
+}
+/** The cluster permutation test after Maris and Oostenveld (2007), against 0, for two groups or for pairs. */
+export function clusterTest(a: Table, b?: Table | null, how?: ClusterOptions): Promise<{ t: Float64Array; /** Heaviest first. */ clusters: Cluster[]; threshold: number; /** Orders compared. */ permutations: number; /** All possible orders were compared, so p isn't an estimate. */ exact: boolean }>;

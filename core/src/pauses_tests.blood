@@ -1,0 +1,162 @@
+namespace bleeg
+
+/// The example's first records as an interrupted recording that starts its records at these times.
+priv fn broken(starts: [str], notes: [(u64, str)]) -> Vec<u8> {
+    let d = sample()
+    let r = parse(d, d.len()) catch { _ => return [] }
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(d[0..192])
+    put(mut b, "EDF+D", 44)
+    put(mut b, "${starts.len()}", 8)
+    b.push_bytes(d[244..r.header])
+    for k in 0..starts.len() {
+        let at = r.header + k * r.size
+        b.push_bytes(d[at..at + r.channels[20].at])
+        let end = b.len() + 64
+        b.push_str(starts[k])
+        b.push_bytes([20, 20, 0])
+        for (i, s) in notes {
+            if i == k { b.push_str(s) }
+        }
+        while b.len() < end { b.push_byte(0) }
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn settled(d: [u8]) -> Recording fails { Bad } {
+    let r = parse(d, d.len())?
+    r.settle(r.starts(d[r.header..r.header + r.records * r.size]))?
+    r
+}
+
+test "pauses are found and times go both ways" {
+    let d = broken(["+0.25", "+1.25", "+10.25", "+11.25", "+11.75"], [])
+    assert (try settled(d)).err() is .Some(.Overlap)
+    let d = broken(["+0.25", "+1.25", "+10.25", "+11.25", "+72.5"], [])
+    let r = settled(d)?
+    assert r.begin == 0.25
+    assert r.pauses == [Pause { record: 2, lasts: 8.0, start: 10.25 }, Pause { record: 4, lasts: 60.25, start: 72.5 }]
+    for (t, at) in [(0.25f64, 0.0f64), (1.75, 1.5), (2.25, 2.0), (5.0, 2.0), (10.25, 2.0), (10.75, 2.5), (12.24, 3.99), (40.0, 4.0), (73.0, 4.5)] { assert r.recorded(t) == at }
+    assert r.elapsed(1.5) == 1.75
+    assert r.elapsed(2.0) == 10.25
+    assert r.elapsed(4.5) == 73.0
+    assert r.runs(0) == [(0i64, 512i64), (512, 1024), (1024, 1280)]
+    assert r.split(1.5, 4.5) == [(1.5, 2.0), (2.0, 4.0), (4.0, 4.5)]
+    assert r.split(2.0, 4.0) == [(2.0, 4.0)]
+    assert pause_length(0.04) == "40 ms"
+    assert pause_length(192.0) == "0:03:12"
+}
+
+test "marked as interrupted without a pause is a continuous recording" {
+    let d = broken(["+0", "+1", "+2.0004", "+3"], [])
+    let r = settled(d)?
+    assert r.pauses.len() == 0
+    assert r.runs(0) == [(0i64, 1024i64)]
+    let whole = sample()
+    let c = parse(whole, whole.len())?
+    let look = Look { low: 1.0, high: 30.0, hum: 50.0 }
+    assert r.values(d[r.header..d.len()], 0, plain([3, 19]), 0.5, 3.5, look)? == c.values(whole[c.header..c.header + 4 * c.size], 0, plain([3, 19]), 0.5, 3.5, look)?
+}
+
+test "a clock that starts just before the header's second" {
+    // Common in public intracranial recordings: a sign too many.
+    let d = broken(["+-0.001000", "+0.999000", "+1.999000"], [(1, "+1.249\x14x\x14\x00")])
+    let r = settled(d)?
+    assert r.begin == 0.0 - 0.001
+    assert r.pauses.len() == 0
+    assert r.notes(d[r.header..d.len()], false)[0].at == 1.25
+}
+
+test "annotations sit at their samples, also around a pause" {
+    let d = broken(["+0", "+1", "+30", "+31"], [
+        (0, "+0.5\x14before\x14\x00"),
+        (1, "+1.5\x1529\x14across\x14\x00"),
+        (2, "+7\x153\x14inside\x14\x00"),
+        (3, "+30.75\x14after\x14\x00"),
+    ])
+    let r = settled(d)?
+    let n = r.notes(d[r.header..d.len()], false)
+    assert [x.at for x in n] == [0.5, 1.5, 2.0, 2.75]
+    assert [x.lasts for x in n] == [0.0, 1.0, 0.000001, 0.0]
+    // The spans of annotations end where the signal does.
+    assert stretches(n, "across", 4.0) == [(1.5, 2.5)]
+}
+
+test "a file that doesn't tell its times is refused" {
+    let d = broken(["+0", "", "+2"], [])
+    let r = parse(d, d.len())?
+    assert r.unsettled
+    assert (try r.values(d[r.header..d.len()], 0, plain([3]), 0.0, 1.0, Look {})).err() is .Some(.Interrupted)
+    assert (try settled(d)).err() is .Some(.Interrupted)
+    assert (try settled(broken(["+0", "+1e300"], []))).err() is .Some(.Interrupted)
+    assert (try settled(broken(["+5", "+0"], []))).err() is .Some(.Overlap)
+}
+
+test "each side of a pause is filtered by itself" {
+    let d = broken(["+0", "+1", "+2", "+30", "+31", "+32"], [])
+    let r = settled(d)?
+    let body = d.view_of()[r.header..d.len()]
+    let look = Look { low: 1.0, high: 30.0, hum: 50.0 }
+    let both = r.values(body, 0, plain([3, 19]), 0.0, 6.0, look)?
+    let whole = sample()
+    let c = parse(whole, whole.len())?
+    let all = c.clone()
+    let one = all.values(body[0..3 * r.size], 0, plain([3, 19]), 0.0, 3.0, look)?
+    let two = all.values(body[3 * r.size..6 * r.size], 3, plain([3, 19]), 3.0, 6.0, look)?
+    for k in 0..2 {
+        assert both[k][0..768] == one[k][0..768]
+        assert both[k][768..1536] == two[k][0..768]
+    }
+    let part = r.values(body[2 * r.size..6 * r.size], 2, plain([3]), 3.0, 5.0, look)?
+    assert part[0] == both[0][768..1280]
+}
+
+test "a single sample between pauses keeps no constant voltage" {
+    let lines: Vec<Vec<f64>> = [[30000.0, 30000.0, 7.0]]
+    filter(mut lines, [0], 1, 2, 250.0, Look { high: 30.0, hum: 50.0 })
+    assert lines[0] == [30000.0, 30000.0, 7.0]
+    filter(mut lines, [0], 1, 2, 250.0, Look { low: 1.0 })
+    assert lines[0] == [30000.0, 0.0, 7.0]
+}
+
+test "cleaning keeps the pauses" {
+    let d = broken(["+0", "+1", "+30.5"], [(2, "+30.75\x14Jane Doe\x14\x00")])
+    let r = settled(d)?
+    r.clean_notes(mut d.items.slice_mut(r.header, d.len()))
+    let h = r.clean_header(d, Clean {})?
+    for i in 0..h.len() { d[i] = h[i] }
+    let c = settled(d)?
+    assert c.pauses == r.pauses
+    assert c.notes(d[c.header..d.len()], false).len() == 0
+}
+
+test "a pause is marked in a picture" {
+    let d = broken(["+0", "+1", "+194"], [])
+    let r = settled(d)?
+    let s = r.svg(d[r.header..d.len()], 0, plain([3]), Look {}, Page { from: 0.0, to: 3.0 }, [])?
+    assert s.contains("Pause of 0:03:12")
+}
+
+test "damaged interrupted files never trap" (seed: u64, mut random: std.Tape) {
+    let d = broken(["+0", "+1", "+30", "+31"], [(1, "+1.5\x1540\x14across\x14\x00")])
+    let blocks = [0u64, 0, 1, 2, 3]
+    for _ in 0..4 {
+        let k = blocks[random.pick(5)]
+        d[if random.pick(4) == 0 { random.pick(5632) } else { 5632 + k * 10304 + 10240 + random.pick(24) }] = random.pick(256).to_u8()
+    }
+    if (try settled(d)) is .Ok(r) {
+        let body = d.view_of()[r.header..r.header + r.records * r.size]
+        for n in r.notes(body, false) { assert !(n.lasts < 0.0) || r.pauses.len() == 0 }
+        let last = -1.0
+        for p in r.pauses {
+            assert p.lasts > 0.0
+            assert r.pause_at(p) > last
+            last = r.pause_at(p)
+        }
+        if r.seconds() > 0.0 {
+            let to = std.f64.min(r.seconds(), 3.0)
+            let (first, n) = r.plan(0.0, to, Look { low: 1.0 })
+            let _ = r.values(body[first * r.size..(first + n) * r.size], first, plain([3]), 0.0, to, Look { low: 1.0 }) catch { _ => [] }
+        }
+    }
+}

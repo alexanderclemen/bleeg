@@ -1,0 +1,36 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "bleeg"
+version = "0.1.0"
+description = "Read, filter, analyse, draw and de-identify EEG recordings (EDF, EDF+, BDF, BrainVision). Not for diagnosis."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE", "NOTICE"]
+dependencies = ["numpy>=1.23", "wasmtime>=25"]
+classifiers = [
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering",
+    "Typing :: Typed",
+]
+
+[project.optional-dependencies]
+mne = ["mne>=1.4"]
+test = ["pytest>=7", "build"]
+
+[project.urls]
+Source = "https://github.com/alexanderclemen/bleeg"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/bleeg"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[[tool.mypy.overrides]]
+module = "mne.*"
+ignore_missing_imports = true

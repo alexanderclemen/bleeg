@@ -1,0 +1,50 @@
+namespace bleeg_wasm
+
+// Statistics. Tables are measurements × values; `how` is 0 for one table against 0, 1 for pairs, 2 for two groups.
+
+priv fn design(how: u32) -> bleeg.Design { if how == 0 { .One } else if how == 1 { .Paired } else { .Groups } }
+
+/// `size` t-tests: all t, then all p, then all degrees of freedom.
+@export("eeg_t_test") pub fn eeg_t_test(a: [f64], b: [f64], size: u32, how: u32, mut out: [f64]) -> i32 {
+    let n = size.to_u64()
+    if out.len() < 3 * n { return -7 }
+    let r = bleeg.t_test(a, b, n, design(how)) catch { e => return code(e) }
+    for i in 0..n {
+        out[i] = r.t[i]
+        out[n + i] = r.p[i]
+        out[2 * n + i] = r.df[i]
+    }
+    0
+}
+
+/// See `bleeg.fdr`. `out` is as long as `p`.
+@export("eeg_fdr") pub fn eeg_fdr(p: [f64], mut out: [f64]) -> i32 {
+    if out.len() < p.len() { return -7 }
+    let r = bleeg.fdr(p) catch { e => return code(e) }
+    for i in 0..r.len() { out[i] = r[i] }
+    0
+}
+
+/// The cluster permutation test. `neighbours` holds pairs of line numbers, `v` the threshold, permutations and seed.
+/// `out` has 3 + 4 * size places: the threshold used, the permutations made, 1 when those were all, every t, for every
+/// value the number of its cluster from 1 or 0, and mass and p of each cluster. Returns how many clusters there are.
+@export("eeg_cluster_test") pub fn eeg_cluster_test(a: [f64], b: [f64], size: u32, how: u32, lines: u32, neighbours: [u32], v: [f64], mut out: [f64]) -> i32 {
+    let n = size.to_u64()
+    if v.len() < 3 || neighbours.len() % 2 != 0 || out.len() < 3 + 4 * n { return -7 }
+    if !(v[1] >= 0.0 && v[1] < 4294967296.0) || !(v[2] >= 0.0 && v[2] <= 9007199254740991.0) { return code(.BadShape) }
+    let search = bleeg.ClusterSearch { lines: lines.to_u64(), neighbours: [(neighbours[2 * i], neighbours[2 * i + 1]) for i in 0..neighbours.len() / 2], threshold: v[0], permutations: v[1].to_u64(), seed: v[2].to_u64() }
+    let r = bleeg.cluster_test(a, b, n, design(how), search) catch { e => return code(e) }
+    out[0] = r.threshold
+    out[1] = r.permutations.to_f64()
+    out[2] = if r.exact { 1.0 } else { 0.0 }
+    for i in 0..n {
+        out[3 + i] = r.t[i]
+        out[3 + n + i] = 0.0
+    }
+    for c in 0..r.clusters.len() {
+        for m in r.clusters[c].members { out[3 + n + m.to_u64()] = (c + 1).to_f64() }
+        out[3 + 2 * n + 2 * c] = r.clusters[c].mass
+        out[3 + 2 * n + 2 * c + 1] = r.clusters[c].p
+    }
+    r.clusters.len().to_i32()
+}

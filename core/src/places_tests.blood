@@ -1,0 +1,27 @@
+namespace bleeg
+
+test "places are found by either name and through a label" {
+    assert(place("EEG T3-Ref") == place("t7"))
+    assert(place("Fc5.") == place("FC5"))
+    assert((place("C3") ?? (0.0, 0.0, 0.0)).0 < -0.06)
+    assert((place("Oz") ?? (0.0, 0.0, 0.0)).1 < -0.09)
+    assert(place("A1").is_some())
+    for n in ["", "X1", "ECG", "Äx", "Bä", "Fp1-F7", "T11"] { assert(place(n).is_none()) }
+}
+
+test "a cap that numbers its electrodes has no places" {
+    let cap: Vec<str> = ["A1", "A2", "A3", "C3"]
+    for p in places(cap) { assert(p.is_none()) }
+    let ears: Vec<str> = ["A1", "A2", "C3"]
+    for p in places(ears) { assert(p.is_some()) }
+}
+
+test "who is next to whom" {
+    let cross: Vec<str> = ["Cz", "nothing", "Fz", "Pz", "C3", "C4", "Cz"]
+    let want: Vec<(u32, u32)> = [(0u32, 2u32), (0, 3), (0, 4), (0, 5), (2, 4), (2, 5), (3, 4), (3, 5)]
+    assert(neighbours(cross) == want)
+    let two: Vec<str> = ["T3", "T7", "Cz"]
+    let one: Vec<(u32, u32)> = [(0u32, 2u32)]
+    assert(neighbours(two) == one)
+    assert(neighbours([]).len() == 0)
+}

@@ -1,0 +1,80 @@
+namespace bleeg_wasm
+
+// Epochs and averages. `how` is rate, before, after, 1 for a baseline, and its start and end, all in seconds.
+
+priv fn shape_of(how: [f64]) -> bleeg.Shape fails { bleeg.Bad } {
+    if how.len() < 6 { fail .BadEpoch }
+    let base: Option<(f64, f64)> = if how[3] != 0.0 { .Some((how[4], how[5])) } else { .None }
+    bleeg.shape(how[0], how[1], how[2], base)?
+}
+
+priv fn whole(x: [f64]) -> Vec<i64> { [if v.abs() < 1000000000000.0 { v.to_i64() } else { -2000000000000 } for v in x] }
+
+priv fn runs_of(x: [f64]) -> Vec<(i64, i64)> {
+    let n = whole(x)
+    [(n[2 * i], n[2 * i + 1]) for i in 0..n.len() / 2]
+}
+
+priv fn why(w: Option<bleeg.Why>) -> f64 {
+    match w {
+        .None => 0.0,
+        .Some(.Outside) => 1.0,
+        .Some(.Pause) => 2.0,
+        .Some(.TooLarge) => 3.0,
+    }
+}
+
+/// What to load for events at these times. `runs` are pairs of samples between which the recording has no pause; `v` is
+/// low, high, hum, average. Writes the epoch's first sample counted from the event, its samples and the number of loads;
+/// for every event its sample and why it is dropped: 0 not, 1 outside, 2 pause; and for every load its first sample, the
+/// one after its last, and how many of the events left it holds. Returns how many numbers that is.
+@export("eeg_epochs_plan") pub fn eeg_epochs_plan(at: [f64], how: [f64], runs: [f64], lines: u32, v: [f64], mut out: [f64]) -> i32 {
+    if v.len() < 4 { return -7 }
+    let s = shape_of(how) catch { e => return code(e) }
+    let events: Vec<i64> = [bleeg.event_sample(t, how[0]) for t in at]
+    // Every load brings what the filters need on both sides, so up to that far apart one load is less work than two.
+    let gap = (2.0 * bleeg.margin(look(v)) * how[0]).to_i64()
+    let p = bleeg.plan_epochs(s, events, runs_of(runs), lines.to_u64(), gap)
+    let list: Vec<f64> = [s.first.to_f64(), s.size.to_f64(), p.loads.len().to_f64()]
+    for i in 0..events.len() {
+        list.push(events[i].to_f64())
+        list.push(why(p.dropped[i]))
+    }
+    for l in p.loads {
+        list.push(l.from.to_f64())
+        list.push(l.to.to_f64())
+        list.push(l.events.len().to_f64())
+    }
+    if list.len() <= out.len() {
+        for i in 0..list.len() { out[i] = list[i] }
+    }
+    list.len().to_i32()
+}
+
+/// Cut epochs out of samples, line after line, of which `start` is the number of the first. `limits` is the largest
+/// peak to peak for each line, 0 for any. Writes for every event 0 or why it was dropped, 3 for too large, and the
+/// epochs that are left, epoch after epoch. Returns how many those are.
+@export("eeg_epochs") pub fn eeg_epochs(x: [f64], start: f64, events: [f64], how: [f64], runs: [f64], limits: [f64], mut dropped: [f64], mut out: [f64]) -> i32 {
+    let s = shape_of(how) catch { e => return code(e) }
+    if dropped.len() < events.len() || !(start.abs() < 1000000000000.0) { return -7 }
+    let got = bleeg.epochs(x, limits.len(), start.to_i64(), s, whole(events), runs_of(runs), limits) catch { e => return code(e) }
+    if got.data.len() > out.len() { return -7 }
+    for i in 0..events.len() { dropped[i] = why(got.dropped[i]) }
+    for i in 0..got.data.len() { out[i] = got.data[i] }
+    got.count.to_i32()
+}
+
+/// Take epochs into a mean that already holds `count`. `mean` and `squares` start as zeros; see `bleeg.Mean`. With
+/// `last` the standard error takes the place of the squares. Returns how many epochs the mean holds.
+@export("eeg_epochs_mean") pub fn eeg_epochs_mean(data: [f64], count: u32, last: u32, mut mean: [f64], mut squares: [f64]) -> i32 {
+    let size = mean.len()
+    if size == 0 || squares.len() != size || data.len() % size != 0 { return -7 }
+    let m = bleeg.Mean { count: count.to_u64(), mean: mean.to_vec(), squares: squares.to_vec() }
+    m.add(data)
+    let second = if last != 0 { m.error() } else { m.squares.clone() }
+    for i in 0..size {
+        mean[i] = m.mean[i]
+        squares[i] = second[i]
+    }
+    m.count.to_i32()
+}

@@ -1,0 +1,33 @@
+import { EegError } from './engine.js';
+import { bytesOf, MOST_HEADER } from './index.js';
+
+const MOST_MARKERS = 1 << 26;
+const asBlob = s => s instanceof Blob ? s : new Blob([s]);
+const lost = message => new EegError('missing-file', message);
+
+/**
+ * Sort out what the caller gave: one file, or the header, markers and data of a BrainVision recording in any order.
+ * Files are found by the names in the header; bytes without a name by what they are.
+ */
+async function gather(engine, source) {
+  const all = await Promise.all([source].flat().map(async s => { const blob = asBlob(s); return { blob, name: s.name ?? '', part: engine.call('eeg_part', await bytesOf(blob, 0, 200)) }; }));
+  const head = all.find(f => f.part === 1);
+  if (!head) {
+    const one = all.find(f => f.part === 0 && !/\.eeg$/i.test(f.name));
+    if (one) return { blob: one.blob, start: await bytesOf(one.blob, 0, MOST_HEADER) };
+    if (!all.length) throw lost('There is no file to open.');
+    throw lost(all.some(f => f.part === 2) ? 'These are the markers of a BrainVision recording. Open them together with its header (.vhdr) and its data (.eeg).' : 'If this is from a BrainVision recording, open it together with its header (.vhdr).');
+  }
+  const start = await bytesOf(head.blob, 0, MOST_HEADER), stem = new TextEncoder().encode(head.name.replace(/\.[^.]*$/, ''));
+  const names = JSON.parse(engine.text('eeg_files', start, stem)), rest = all.filter(f => f !== head), same = name => f => f.name.toLowerCase() === name.toLowerCase();
+  const bare = part => { const some = rest.filter(f => !f.name && f.part === part); return some.length === 1 ? some[0] : undefined; };
+  const data = names.data && rest.find(same(names.data)) || bare(0), marks = names.markers && rest.find(same(names.markers)) || bare(2);
+  if (!data) throw lost(names.data ? `This header belongs to ${names.data}; open both together.` : 'This header doesn\'t name the file with the samples.');
+  if (marks?.blob.size > MOST_MARKERS) throw new EegError('bad-header', 'The marker file is too long.');
+  const facts = marks ? JSON.parse(engine.text('eeg_markers', start, data.blob.size, await bytesOf(marks.blob, 0, MOST_MARKERS))) : { notes: [], segments: [] };
+  return { blob: data.blob, start, facts: { ...facts, missing: marks || !names.markers ? undefined : names.markers } };
+}
+
+/** Records of data that hold one channel after the other: the same stretch of each, put together. */
+const across = (blob, { records, size, channels }, first, count) => { const w = size / channels.length; return new Blob(channels.map((_, c) => blob.slice((c * records + first) * w, (c * records + first + count) * w))); };
+export { gather, across };

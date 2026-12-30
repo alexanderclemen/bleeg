@@ -1,0 +1,87 @@
+namespace bleeg_cli
+
+// The times of a recording: its first fraction of a second, and the pauses of an interrupted one.
+
+/// Look up when the records start. A continuous recording needs only its first record for that; an interrupted one is
+/// read once, a few megabytes at a time.
+fn settle(path: str, mut r: bleeg.Recording) needs { std.sys.Fs } fails { Wrong } {
+    if !r.unsettled {
+        if r.keeper() is .Some(c) {
+            let t = bleeg.record_start(piece(path, r.header + r.channels[c].at, r.channels[c].count * r.width())?)
+            if t.is_finite() { r.begin = t }
+        }
+        return
+    }
+    let step = std.num.max(8388608 / r.size, 1)
+    let starts: Vec<f64> = Vec.with_capacity(r.records)
+    let k: u64 = 0
+    while k < r.records {
+        let n = std.num.min(step, r.records - k)
+        for t in r.starts(piece(path, r.header + k * r.size, n * r.size)?) { starts.push(t) }
+        k += n
+    }
+    r.settle(starts) catch { e => fail wrong(e) }
+}
+
+/// Seconds after midnight in the header's "22.15.00", or NaN.
+priv fn start_time(r: bleeg.Recording) -> f64 {
+    let p = r.time.replace(":", ".").split(".")
+    if p.len() != 3 { return std.f64.NAN }
+    let t = 0.0
+    for x in p { t = t * 60.0 + (std.num.parse_f64(x) ?? std.f64.NAN) }
+    t
+}
+
+/// A sentence for every pause, with the time of day at which the recording goes on if the file tells it.
+fn pauses(r: bleeg.Recording) -> str {
+    if r.pauses.len() == 0 { return "" }
+    let o = std.bytes.Bytes.new()
+    o.push_str("Interrupted: ${r.pauses.len()} ${if r.pauses.len() == 1 { "pause" } else { "pauses" }}. Times count what was recorded and leave the pauses out.\n")
+    let day = start_time(r)
+    for p in r.pauses {
+        let t = day + p.start
+        let on = if t.is_finite() && p.lasts.is_finite() { ", goes on at ${bleeg.clock(t - 86400.0 * (t / 86400.0).floor())}" } else { "" }
+        o.push_str("Pause at ${bleeg.clock(r.pause_at(p))}, ${bleeg.pause_length(p.lasts)}$on\n")
+    }
+    o.to_str() ?? ""
+}
+
+priv fn unsure(what: str, r: bleeg.Recording) needs { std.sys.Stdio } {
+    for p in r.pauses {
+        if !p.lasts.is_finite() {
+            std.sys.Stdio.eprintln("$what has a pause of unknown length at ${bleeg.clock(r.pause_at(p))}, so annotations after it can sit in the wrong place.")
+            return
+        }
+    }
+}
+
+/// The annotations of another file, such as a scoring, in the recorded time of this recording. Both are taken to have
+/// started at the same moment.
+fn foreign(path: str, r: bleeg.Recording) -> Vec<bleeg.Note> needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+    unsure("the recording", r)
+    if !(opened(path)?.r.layout is .Records) {
+        let other = settled(path)?
+        unsure(path, other.r)
+        let late = r.begin - other.r.begin
+        let half = other.r.span / 2.0
+        let list: Vec<bleeg.Note> = []
+        for n in other.marks.notes {
+            let at = other.r.elapsed(n.at)
+            // Recorded time again, so a length gains the pauses that it spans, but not one that begins where it ends.
+            let lasts = if n.lasts > 0.0 { other.r.elapsed(n.at + n.lasts - half) + half - at } else { 0.0 }
+            list.push(r.placed(bleeg.Note { at: at + late, lasts: lasts, text: n.text.clone() }))
+        }
+        return list
+    }
+    let size = length(path)?
+    let d = piece(path, 0, size)?
+    let o = bleeg.parse(d, size) catch { e => fail wrong(e) }
+    let body = d[o.header..o.header + o.records * o.size]
+    let first = o.starts(body[0..o.size])[0]
+    let late = r.begin - (if first.is_finite() { first } else { 0.0 })
+    let out: Vec<bleeg.Note> = []
+    for n in o.notes(body, true) {
+        if n.text.len() > 0 { out.push(r.placed(bleeg.Note { at: n.at + late, lasts: n.lasts, text: n.text.clone() })) }
+    }
+    out
+}

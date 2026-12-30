@@ -1,5 +1,5 @@
 import { open, openSample, Recording, EegError } from './index.js';
-import { lab } from './lab.js';
+import { lab, several } from './lab.js';
 
 // <eeg-viewer>: the page around the engine. Blood decides what the lines are; this only loads, paints and listens.
 
@@ -14,9 +14,12 @@ const clock = (s, digits = 0) => {
 export const nice = v => { const p = 10 ** Math.floor(Math.log10(v)); return [5, 2, 1].map(k => k * p).find(k => k <= v) ?? p; };
 const amount = (v, unit) => unit === 'µV' && Math.abs(v) >= 1000 ? `${+(v / 1000).toPrecision(3)} mV` : `${+v.toPrecision(3)} ${unit}`;
 
+const pauseText = s => Number.isNaN(s) ? 'Pause of unknown length' : `Pause of ${s < .995 ? `${Math.round(s * 1000)} ms` : clock(s, Number.isInteger(+s.toFixed(2)) ? 0 : 2)}`;
+
 /** Fit a canvas to its place at the screen's own sharpness, and clear it. */
 export function canvas(c, w, h) {
-  const k = devicePixelRatio || 1;
+  // Browsers paint nothing at all on a canvas that is too high.
+  const k = Math.min(devicePixelRatio || 1, 32767 / h);
   if (c.width !== Math.round(w * k) || c.height !== Math.round(h * k)) { c.width = Math.round(w * k); c.height = Math.round(h * k); c.style.width = `${w}px`; c.style.height = `${h}px`; }
   const g = c.getContext('2d');
   g.setTransform(k, 0, 0, k, 0, 0); g.clearRect(0, 0, w, h); g.font = '12px system-ui, sans-serif'; g.textBaseline = 'middle';
@@ -29,7 +32,8 @@ export class EegViewer extends HTMLElement {
   static observedAttributes = ['src'];
   #in = null; #src = null;
   connectedCallback() { this.#start(); if (this.getAttribute('src') !== this.#src) this.attributeChangedCallback(); }
-  attributeChangedCallback() { this.#src = this.getAttribute('src'); if (this.isConnected && this.#src) this.#fetch(this.#src); }
+  // An element that a script makes, or that the page's parser meets after the script, gets its src before it is in the page.
+  attributeChangedCallback() { if (!this.isConnected) return; this.#src = this.getAttribute('src'); if (this.#src) this.#fetch(this.#src); }
   #start() {
     if (this.#in) return this.#in;
     if (!this.hasAttribute('tabindex')) this.tabIndex = 0;
@@ -37,13 +41,15 @@ export class EegViewer extends HTMLElement {
     return this.#in = mount(this, this.shadowRoot);
   }
   async #fetch(src) {
-    const { show, fail } = this.#start();
+    const { show, fail, turns } = this.#start(), was = turns();
+    // Another address was given meanwhile, or somebody opened a file, which stays.
+    const late = () => src !== this.#src || turns() !== was;
     try {
       const got = await fetch(src);
       if (!got.ok) throw new EegError('not-found', `The recording could not be loaded (${got.status}).`);
       const blob = await got.blob();
-      if (src === this.#src) await show(blob, nameOf(src));
-    } catch (e) { if (src === this.#src) fail(e instanceof EegError ? e : new EegError('not-found', 'The recording could not be loaded.', e)); }
+      if (!late()) await show(blob, nameOf(src));
+    } catch (e) { if (!late()) fail(e instanceof EegError ? e : new EegError('not-found', 'The recording could not be loaded.', e)); }
   }
   /** Show a File, a Blob, bytes or an opened recording. */
   open(source, name) { return this.#start().show(source, name); }
@@ -74,20 +80,28 @@ function mount(host, root) {
       // The usual channels first; triggers and the like only when there is nothing else.
       const best = r.signals.filter(c => c.kind !== 'other');
       const shown = new Set((best.length ? best : r.signals).slice(0, MOST));
-      rec = { r, total: r.seconds, at: 0, shown, notes: [] };
+      // `without` holds the components that are taken out of everything shown, or nothing.
+      rec = { r, without: undefined, reading: true, total: r.seconds, at: 0, shown, notes: [] };
+      cleaned(); $('lab').close();
       const [h, m, s] = r.time.split(/[.:]/).map(Number);
       rec.clock = [h, m, s].every(Number.isFinite) ? h * 3600 + m * 60 + s : null;
       for (const id of ['top', 'view', 'foot']) $(id).hidden = false;
       $('start').hidden = true;
-      $('name').textContent = name || source.name || 'Recording';
+      const files = [source].flat(), heads = files.filter(f => /\.vhdr$/i.test(f.name));
+      $('name').textContent = name || (heads[0] ?? files.find(f => !/\.(eeg|vmrk)$/i.test(f.name)) ?? files[0]).name || 'Recording';
       const rates = [...new Set(r.signals.map(c => +c.rate.toFixed(2)))];
-      $('facts').textContent = `${r.format}, ${r.signals.length} channels, ${rates.length > 3 ? `${Math.min(...rates)} to ${Math.max(...rates)}` : rates.join(' / ')} Hz, ${clock(rec.total)}, recorded ${r.date} at ${r.time}`;
+      $('facts').textContent = `${r.format}, ${r.signals.length} channels, ${rates.length > 3 ? `${Math.min(...rates)} to ${Math.max(...rates)}` : rates.join(' / ')} Hz, ${clock(rec.total)}${r.date && `, recorded ${r.date} at ${r.time}`}`;
       if (r.cutShort) say('This file is shorter than its header says. Showing the part that is there.');
+      else if (r.missing) say(`There are no annotations and no date, because they are in ${r.missing}. Open that file together with the others.`);
+      else if (files.length > 1 && heads.length !== 1) say(`Only ${$('name').textContent} is shown. Recordings are opened one at a time.`);
       montages(); channels(); marks(); draw();
       host.focus({ preventScroll: true });
       host.dispatchEvent(new CustomEvent('eeg-open', { detail: r }));
       // Annotations can sit anywhere, so the file is read once in the background.
-      await r.notes(all => { if (mine !== turn) return false; rec.notes = all; marks(); draw(); });
+      // A bad file opened meanwhile leaves this one on screen, so only another recording ends the reading.
+      const own = rec;
+      await r.notes(all => { if (rec !== own) return false; rec.notes = all; marks(); draw(); bench.heard(); });
+      if (rec === own) { rec.reading = false; bench.heard(); }
       return r;
     } catch (e) {
       if (mine !== turn) return;
@@ -96,20 +110,25 @@ function mount(host, root) {
     }
   }
 
+  /** Pauses and annotations in the order of time. */
+  const events = ({ r, notes }) => r.pauses.length ? [...r.pauses.map(p => ({ at: p.at, lasts: 0, text: pauseText(p.lasts), pause: true })), ...notes].sort((a, b) => a.at - b.at) : notes;
+
   function marks() {
-    const box = $('marks'), some = rec.notes.slice(0, 2000);
+    const all = events(rec), box = $('marks'), some = all.slice(0, 2000);
     box.replaceChildren(...some.map(n => {
       const b = document.createElement('button'), t = document.createElement('time'), s = document.createElement('span');
       t.textContent = clock(Math.floor(n.at)); s.textContent = n.text; b.append(t, s);
       b.onclick = () => go(n.at - num('win') / 4);
       return b;
     }));
-    if (!some.length || rec.notes.length > some.length) {
+    if (!some.length || all.length > some.length) {
       const p = document.createElement('div'); p.className = 'none';
-      p.textContent = some.length ? `and ${rec.notes.length - some.length} more, shown in the traces` : 'None in this file.';
+      p.textContent = some.length ? `and ${all.length - some.length} more, shown in the traces` : 'None in this file.';
       box.append(p);
     }
-    $('ticks').replaceChildren(...some.map(n => { const i = document.createElement('i'); i.style.left = `${100 * n.at / rec.total}%`; return i; }));
+    // The list ends somewhere, but the bar must not look as if the annotations did.
+    // The list ends somewhere, but the bar must not look as if the annotations did.
+    $('ticks').replaceChildren(...[...new Set(all.map(n => Math.round(2000 * n.at / rec.total)))].map(k => { const i = document.createElement('i'); i.style.left = `${k / 20}%`; return i; }));
   }
 
   /** Offer the montages that this file has the electrodes for, and keep the last choice when it is still there. */
@@ -133,6 +152,8 @@ function mount(host, root) {
     const { r, shown } = rec, v = $('montage').value, ticked = r.signals.filter(c => shown.has(c));
     const pairs = r.montages[v];
     if (pairs) return { channels: [...pairs.filter(l => shown.has(l.plus) && shown.has(l.minus)), ...ticked.filter(c => c.kind !== 'scalp')] };
+    // An electrode that isn't ticked may be a bad one, so it stays out of the average.
+    if (v === 'average') { const heads = ticked.filter(c => c.kind === 'scalp'), same = heads.filter(c => c.rate === heads[0].rate); return { channels: ticked, reference: same.length > 1 ? same : undefined, average: true }; }
     return { channels: ticked, reference: v.startsWith('at ') ? r.signals.find(c => c.kind === 'scalp' && c.name === v.slice(3)) : v || undefined };
   }
 
@@ -164,9 +185,9 @@ function mount(host, root) {
 
   async function paint() {
     const now = rec, win = num('win'), from = now.at, to = from + win, l = look();
-    const { channels: chosen, reference } = montage();
+    const { channels: chosen, reference, average } = montage();
     const w = $('body').clientWidth, wide = Math.max(50, w - GUTTER), columns = Math.round(wide);
-    const got = await now.r.lines({ channels: chosen, reference, from, to, columns, ...l });
+    const got = await now.r.lines({ without: now.without, channels: chosen, reference, from, to, columns, ...l });
     if (now !== rec) return;
     const css = getComputedStyle(host), color = n => css.getPropertyValue(n).trim();
     const row = Math.max(ROW, $('body').clientHeight / Math.max(1, chosen.length)), h = Math.max(row * chosen.length, 1);
@@ -187,12 +208,14 @@ function mount(host, root) {
     // Annotations: a line through all channels, the text above them.
     top.textAlign = 'left';
     let free = 0;
-    for (const n of now.notes) {
+    for (const n of events(now)) {
       if (n.at + n.lasts < from || n.at > to) continue;
       const at = Math.max(x(n.at), GUTTER);
       if (n.lasts > 0) { g.fillStyle = color('--mark'); g.globalAlpha = .08; g.fillRect(at, 0, x(Math.min(n.at + n.lasts, to)) - at, h); g.globalAlpha = 1; }
-      g.strokeStyle = color('--mark'); g.beginPath(); g.moveTo(at, 0); g.lineTo(at, h); g.stroke();
-      if (at >= free) { top.fillStyle = color('--mark'); top.fillText(n.text, at + 3, 12); free = at + top.measureText(n.text).width + 14; }
+      const ink = color(n.pause ? '--ink' : '--mark');
+      if (n.pause) { g.lineWidth = 2; g.setLineDash([6, 4]); }
+      g.strokeStyle = ink; g.beginPath(); g.moveTo(at, 0); g.lineTo(at, h); g.stroke(); g.lineWidth = 1; g.setLineDash([]);
+      if (at >= free) { top.fillStyle = ink; top.fillText(n.text, at + 3, 12); free = at + top.measureText(n.text).width + 14; }
     }
 
     // Traces. Head electrodes share the chosen sensitivity; everything else gets its own scale, written beside it.
@@ -201,22 +224,26 @@ function mount(host, root) {
     got.lines.forEach((line, k) => {
       const c = line.channel, v = line.values, mid = (k + .5) * row;
       const eeg = c.kind === 'scalp' || c.kind === 'bipolar';
-      let lo = Infinity, hi = -Infinity, sum = 0;
-      for (const y of v) { lo = Math.min(lo, y); hi = Math.max(hi, y); sum += y; }
+      let lo = Infinity, hi = -Infinity, sum = 0, known = 0;
+      // BrainVision files can have gaps, whose values are no numbers.
+      for (const y of v) if (!Number.isNaN(y)) { lo = Math.min(lo, y); hi = Math.max(hi, y); sum += y; known++; }
       // Without a low cut an electrode's constant offset would push it off the screen.
-      const zero = !v.length ? 0 : eeg ? (l.low ? 0 : sum / v.length) : (lo + hi) / 2;
+      const zero = !known ? 0 : eeg ? (l.low ? 0 : sum / known) : (lo + hi) / 2;
       const scale = eeg ? perUv : hi > lo ? .85 * row / (hi - lo) : 0;
       // Only head electrodes follow the negative-up custom.
       const y = q => mid - (eeg ? up : 1) * (q - zero) * scale;
       last.lines.push({ line, c });
       g.fillStyle = color('--ink'); g.textAlign = 'left';
       g.fillText((c.plus ? c.label : c.label.replace(/^EEG\s+/i, '')), 10, eeg || row < 30 ? mid : mid - 7, GUTTER - 20);
-      if (!eeg && row >= 30 && v.length) { g.fillStyle = color('--soft'); g.fillText(`range ${amount(hi - lo, c.unit)}`, 10, mid + 8, GUTTER - 20); }
+      if (!eeg && row >= 30 && known) { g.fillStyle = color('--soft'); g.fillText(`range ${amount(hi - lo, c.unit)}`, 10, mid + 8, GUTTER - 20); }
       if (!v.length) return;
+      if (!known) { g.fillStyle = color('--soft'); g.fillText(`Missing values${l.low || l.high || l.notch ? '; the filters spread them over the page' : ''}`, GUTTER + 8, mid); return; }
       g.save(); g.beginPath(); g.rect(GUTTER, 0, wide, h); g.clip();
       g.strokeStyle = color('--ink'); g.lineWidth = 1; g.lineJoin = 'round'; g.beginPath();
-      if (line.pairs) for (let i = 0; i < v.length; i += 2) { const at = GUTTER + i / 2 * line.step / win * wide; i ? g.lineTo(at, y(v[i])) : g.moveTo(at, y(v[i])); g.lineTo(at, y(v[i + 1])); }
-      else for (let i = 0; i < v.length; i++) { const at = GUTTER + (line.start + i * line.step) / win * wide; i ? g.lineTo(at, y(v[i])) : g.moveTo(at, y(v[i])); }
+      let on = false;
+      const to = (at, q) => { if (Number.isNaN(q)) { on = false; return; } on ? g.lineTo(at, y(q)) : g.moveTo(at, y(q)); on = true; };
+      if (line.pairs) for (let i = 0; i < v.length; i += 2) { const at = GUTTER + i / 2 * line.step / win * wide; to(at, v[i]); to(at, v[i + 1]); }
+      else for (let i = 0; i < v.length; i++) to(GUTTER + (line.start + i * line.step) / win * wide, v[i]);
       g.stroke(); g.restore();
     });
 
@@ -228,20 +255,29 @@ function mount(host, root) {
       top.fillText(`${uv} µV`, 20, 21);
     }
     const lone = 'The average reference needs at least two head electrodes on screen, so the traces are as recorded.';
-    if (reference === 'average' && !got.electrodes) say(lone); else if ($('say').textContent === lone) say('');
-    $('montage').title = reference === 'average' && got.electrodes ? `Average of the ${got.electrodes} electrodes shown` : '';
-    const real = now.clock === null ? '' : ` (${clock((now.clock + from) % 86400)})`;
+    if (average && !got.electrodes) say(lone); else if ($('say').textContent === lone) say('');
+    $('montage').title = average && got.electrodes ? `Average of the ${got.electrodes} electrodes shown` : '';
+    // After a pause of unknown length nobody knows the time of day.
+    const real = now.clock === null || Number.isNaN(now.r.pauses.findLast(p => p.at <= from)?.lasts) ? '' : ` (${clock((now.clock + now.r.elapsed(from)) % 86400)})`;
     $('where').textContent = `${clock(from)}${real}`;
-    $('where').title = 'Time since the start (time of day)';
+    $('where').title = now.r.pauses.length ? 'Recorded time without the pauses (time of day)' : 'Time since the start (time of day)';
     $('thumb').style.left = `${100 * from / now.total}%`; $('thumb').style.width = `${Math.min(100, 100 * win / now.total)}%`;
     for (const [k, v] of [['min', 0], ['max', Math.round(now.total)], ['now', Math.round(from)], ['text', clock(from)]]) $('bar').setAttribute(`aria-value${k}`, v);
   }
 
-  const bench = lab(host, root, () => ({ r: rec.r, notes: rec.notes, montage: montage(), from: rec.at, to: Math.min(rec.at + num('win'), rec.total) }));
+  /** Say above the traces when they aren't as recorded. */
+  function cleaned() {
+    const n = rec.without?.components.length;
+    $('cleaned').hidden = !n;
+    $('cleanedsay').textContent = n ? `${several(n, 'component')} removed` : '';
+  }
+  function remove(without) { rec.without = without; cleaned(); draw(); }
+  const bench = lab(host, root, () => ({ r: rec.r, without: rec.without, ticked: rec.r.signals.filter(c => rec.shown.has(c)), notes: rec.notes, reading: rec.reading, montage: montage(), look: look(), up: num('up'), from: rec.at, to: Math.min(rec.at + num('win'), rec.total) }), remove);
+  $('uncleaned').onclick = () => { remove(undefined); $('analyse').focus(); };
   $('analyse').onclick = () => { if (rec) bench.open(); };
   const again = () => $('pick').click();
   $('open').onclick = $('again').onclick = again;
-  $('pick').onchange = e => { const [file] = e.target.files; e.target.value = ''; if (file) show(file); };
+  $('pick').onchange = e => { const files = [...e.target.files]; e.target.value = ''; if (files.length) show(files); };
   $('try').onclick = async () => show(await openSample(), 'Made-up example');
   for (const id of ['sens', 'low', 'high', 'notch', 'up', 'montage']) $(id).onchange = draw;
   $('win').onchange = () => go(rec.at);
@@ -272,7 +308,7 @@ function mount(host, root) {
     const t = px / last.wide * last.win, { line, c } = o;
     let i = Math.round((t - line.start) / line.step), v;
     if (line.pairs) { i = Math.floor(t / line.step); v = [line.values[2 * i], line.values[2 * i + 1]]; } else v = [line.values[i]];
-    if (v[0] === undefined) { $('tip').hidden = true; return; }
+    if (v[0] === undefined || v.some(Number.isNaN)) { $('tip').hidden = true; return; }
     // Several samples can share one column of pixels: then say from where to where they go.
     const what = v.length > 1 && amount(v[0], c.unit) !== amount(v[1], c.unit) ? `${amount(v[0], c.unit)} to ${amount(v[1], c.unit)}` : amount(v[0], c.unit);
     $('tip').textContent = `${c.label}  ${what}  at ${clock(last.from + t, 2)}`;
@@ -284,10 +320,10 @@ function mount(host, root) {
 
   host.addEventListener('dragover', e => { e.preventDefault(); host.classList.add('drop'); });
   host.addEventListener('dragleave', e => { if (!host.contains(e.relatedTarget)) host.classList.remove('drop'); });
-  host.addEventListener('drop', e => { e.preventDefault(); host.classList.remove('drop'); const [file] = e.dataTransfer.files; if (file) show(file); });
+  host.addEventListener('drop', e => { e.preventDefault(); host.classList.remove('drop'); const files = [...e.dataTransfer.files]; if (files.length) show(files); });
   new ResizeObserver(() => { if (rec) draw(); }).observe($('body'));
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if (rec && host.isConnected) draw(); });
-  return { show, go, fail: e => { say(e.message); host.dispatchEvent(new CustomEvent('eeg-error', { detail: e })); } };
+  return { show, go, turns: () => turn, fail: e => { say(e.message); host.dispatchEvent(new CustomEvent('eeg-error', { detail: e })); } };
 }
 
 if (!customElements.get('eeg-viewer')) customElements.define('eeg-viewer', EegViewer);

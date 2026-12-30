@@ -1,0 +1,680 @@
+namespace bleeg
+
+// Independent component analysis: the lines are taken apart into as many sources as they hold, so that blinks and
+// heartbeats end up in a few of them and can be taken out. The method is FastICA with all components at once and the
+// logcosh contrast (Hyvärinen 1999), after centring and whitening by principal components, as in MNE and scikit-learn.
+
+/// What a fit found. A component is numbered from 0; its sources have a variance of 1 over the samples of the fit.
+pub struct Ica {
+    /// Mean of each line; `Ica.level` makes it that of the lines without filters.
+    pub mean: Vec<f64>
+    /// Components × lines: a source is its row times (samples - mean).
+    pub unmixing: Vec<f64>
+    /// Lines × components: how many µV of each line belong to a source of 1.
+    pub mixing: Vec<f64>
+    /// How many components there are: fewer than lines when some lines follow from the others.
+    pub components: u64
+    pub rounds: u64
+    /// The last round changed next to nothing; if not, the search ended at `MOST_ROUNDS`.
+    pub settled: bool
+}
+
+pub const MOST_LINES: u64 = 512
+const MOST_ROUNDS: u64 = 500
+/// The search ends when no component turns by more than this from one round to the next, as 1 - cosine.
+const STILL: f64 = 0.0001
+/// Directions that hold less than this share of the variance together are left out, as in MNE.
+const LEFT_OUT: f64 = 0.000001
+/// Samples that go through the kernels together, so that a block of them stays in the cache.
+const BLOCK: u64 = 256
+
+/// Take every how manieth sample so that a fit has enough and doesn't take forever. A mixture holds at every single
+/// moment, so leaving samples out does no harm to it, and no filter is needed before. A comparison with other
+/// channels takes every how manieth second instead, because time matters there.
+pub fn thinning(samples: u64, lines: u64) -> u64 {
+    let n = std.num.min(std.num.max(lines, 1), MOST_LINES)
+    // Twenty samples for each number to find, as long as all of them fit into some hundred megabytes.
+    std.num.max(samples / std.num.max(100000, std.num.min(20 * n * n, 40000000 / n)), 1)
+}
+
+/// Sums of products of all pairs of rows in `x`, which is `n` rows × samples.
+priv fn products(x: [f64], n: u64) -> Vec<f64> {
+    let long = x.len() / n
+    let out: Vec<f64> = Vec.filled(n * n, 0.0)
+    let from: u64 = 0
+    while from < long {
+        let to = std.num.min(from + BLOCK, long)
+        for i in 0..n {
+            let a = x[i * long + from..i * long + to]
+            for j in 0..i + 1 { out[i * n + j] += dot(a, x[j * long + from..j * long + to]) }
+        }
+        from = to
+    }
+    for i in 0..n {
+        for j in 0..i { out[j * n + i] = out[i * n + j] }
+    }
+    out
+}
+
+@overflow(wrap)
+priv fn dot(a: [f64], b: [f64]) -> f64 {
+    let n = std.num.min(a.len(), b.len())
+    let s = std.simd.f64x4.splat(0.0)
+    let t = std.simd.f64x4.splat(0.0)
+    let i: u64 = 0
+    while i + 8 <= n {
+        s = s + std.simd.f64x4.load_slice(a, i) * std.simd.f64x4.load_slice(b, i)
+        t = t + std.simd.f64x4.load_slice(a, i + 4) * std.simd.f64x4.load_slice(b, i + 4)
+        i += 8
+    }
+    let sum = std.simd.f64x4.reduce_add(s + t)
+    while i < n {
+        sum += a[i] * b[i]
+        i += 1
+    }
+    sum
+}
+
+/// y += by * x
+@overflow(wrap)
+priv fn add(mut y: [f64], by: f64, x: [f64]) {
+    let n = std.num.min(y.len(), x.len())
+    let b = std.simd.f64x4.splat(by)
+    let i: u64 = 0
+    while i + 4 <= n {
+        std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(y, i) + b * std.simd.f64x4.load_slice(x, i), mut y, i)
+        i += 4
+    }
+    while i < n {
+        y[i] += by * x[i]
+        i += 1
+    }
+}
+
+/// The product of two square matrices, or with `turned` that of a with b's transpose.
+priv fn times(a: Vec<f64>, b: Vec<f64>, n: u64, turned: bool) -> Vec<f64> {
+    let out: Vec<f64> = Vec.filled(n * n, 0.0)
+    for i in 0..n {
+        for j in 0..n {
+            if turned {
+                out[i * n + j] = dot(a[i * n..(i + 1) * n], b[j * n..(j + 1) * n])
+            } else { add(mut out.items.slice_mut(i * n, (i + 1) * n), a[i * n + j], b[j * n..(j + 1) * n]) }
+        }
+    }
+    out
+}
+
+/// Eigenvalues of a symmetric matrix, largest first, and the eigenvectors as the rows of the second result.
+/// Householder's reflections make it tridiagonal, then QL steps with implicit shifts take the off-diagonal away.
+fn eigen(m: Vec<f64>, n: u64) -> (Vec<f64>, Vec<f64>) {
+    let a = m.clone()
+    // The rows of `v` are what will be the eigenvectors.
+    let v: Vec<f64> = Vec.filled(n * n, 0.0)
+    for i in 0..n { v[i * n + i] = 1.0 }
+    let u: Vec<f64> = Vec.filled(n, 0.0)
+    let p: Vec<f64> = Vec.filled(n, 0.0)
+    for k in 0..std.num.max(n, 2) - 2 {
+        // A reflection that leaves of row k only what stands next to the diagonal.
+        let size = dot(a[k * n + k + 1..(k + 1) * n], a[k * n + k + 1..(k + 1) * n]).sqrt()
+        if !(size > 0.0) { continue }
+        for j in 0..n { u[j] = if j > k { a[k * n + j] } else { 0.0 } }
+        u[k + 1] += if u[k + 1] >= 0.0 { size } else { 0.0 - size }
+        let h = dot(u, u) / 2.0
+        for i in k..n { p[i] = dot(a[i * n + k..(i + 1) * n], u[k..n]) / h }
+        let f = dot(p[k..n], u[k..n]) / (2.0 * h)
+        for i in k..n { p[i] -= f * u[i] }
+        for i in k..n {
+            add(mut a.items.slice_mut(i * n + k, (i + 1) * n), 0.0 - u[i], p[k..n])
+            add(mut a.items.slice_mut(i * n + k, (i + 1) * n), 0.0 - p[i], u[k..n])
+        }
+        // The same reflection on the rows of v: each column loses its share of u.
+        for i in 0..n { p[i] = 0.0 }
+        for i in k + 1..n { add(mut p.items.slice_mut(0, n), u[i] / h, v[i * n..(i + 1) * n]) }
+        for i in k + 1..n { add(mut v.items.slice_mut(i * n, (i + 1) * n), 0.0 - u[i], p) }
+    }
+    let d: Vec<f64> = [a[i * n + i] for i in 0..n]
+    let e: Vec<f64> = [if i + 1 < n { a[i * n + i + 1] } else { 0.0 } for i in 0..n]
+    for l in 0..n {
+        // Two or three steps per value are usual; the limit keeps values that aren't numbers from going on forever.
+        for _ in 0..60 {
+            let end = l
+            while end + 1 < n && e[end].abs() > 0.000000000000001 * (d[end].abs() + d[end + 1].abs()) { end += 1 }
+            if end == l { break }
+            let g = (d[l + 1] - d[l]) / (2.0 * e[l])
+            let r = (g * g + 1.0).sqrt()
+            g = d[end] - d[l] + e[l] / (g + if g >= 0.0 { r } else { 0.0 - r })
+            let s = 1.0
+            let c = 1.0
+            let q = 0.0
+            let i = end
+            let early = false
+            while i > l {
+                i -= 1
+                let f = s * e[i]
+                let b = c * e[i]
+                r = (f * f + g * g).sqrt()
+                e[i + 1] = r
+                if r == 0.0 {
+                    d[i + 1] -= q
+                    e[end] = 0.0
+                    early = true
+                    break
+                }
+                s = f / r
+                c = g / r
+                g = d[i + 1] - q
+                r = (d[i] - g) * s + 2.0 * c * b
+                q = s * r
+                d[i + 1] = g + q
+                g = c * r - b
+                turn(mut v.items.slice_mut(i * n, (i + 2) * n), n, c, s)
+            }
+            if early { continue }
+            d[l] -= q
+            e[l] = g
+            e[end] = 0.0
+        }
+    }
+    let values: Vec<f64> = []
+    let rows: Vec<f64> = Vec.with_capacity(n * n)
+    for k in downwards(d) {
+        values.push(d[k])
+        for x in v[k * n..(k + 1) * n] { rows.push(x) }
+    }
+    (move values, move rows)
+}
+
+/// The places of these values, the largest value's first.
+priv fn downwards(values: Vec<f64>) -> Vec<u64> {
+    let out: Vec<u64> = [i for i in 0..values.len()]
+    for i in 1..out.len() {
+        let k = i
+        while k > 0 && values[out[k]] > values[out[k - 1]] {
+            out.swap(k, k - 1)
+            k -= 1
+        }
+    }
+    out
+}
+
+/// Turn two rows of `n` values that follow each other.
+@overflow(wrap)
+priv fn turn(mut rows: [f64], n: u64, c: f64, s: f64) {
+    let cc = std.simd.f64x4.splat(c)
+    let ss = std.simd.f64x4.splat(s)
+    let i: u64 = 0
+    while i + 4 <= n {
+        let a = std.simd.f64x4.load_slice(rows, i)
+        let b = std.simd.f64x4.load_slice(rows, n + i)
+        std.simd.f64x4.store_slice(cc * a - ss * b, mut rows, i)
+        std.simd.f64x4.store_slice(ss * a + cc * b, mut rows, n + i)
+        i += 4
+    }
+    while i < n {
+        let a = rows[i]
+        let b = rows[n + i]
+        rows[i] = c * a - s * b
+        rows[n + i] = s * a + c * b
+        i += 1
+    }
+}
+
+/// The nearest matrix whose rows are at right angles and of length 1: (W W')^-1/2 W.
+priv fn straighten(w: Vec<f64>, n: u64) -> Vec<f64> {
+    let (d, e) = eigen(times(w, w, n, true), n)
+    let root: Vec<f64> = Vec.filled(n * n, 0.0)
+    for k in 0..n {
+        let by = 1.0 / std.f64.max(d[k], 0.000000000000000000000000000001).sqrt()
+        for i in 0..n { add(mut root.items.slice_mut(i * n, (i + 1) * n), by * e[k * n + i], e[k * n..(k + 1) * n]) }
+    }
+    times(root, w, n, false)
+}
+
+/// The hyperbolic tangent as x P(x²) / Q(x²), fitted to keep within 1e-6 of it.
+@overflow(wrap) @inline(always)
+priv fn tanh(v: simd<f32, 8>) -> simd<f32, 8> {
+    let x = std.simd.f32x8.max(std.simd.f32x8.min(v, std.simd.f32x8.splat(9.0)), std.simd.f32x8.splat(-9.0))
+    let s = x * x
+    let p = std.simd.f32x8.splat(0.0000000133544695) * s + std.simd.f32x8.splat(0.0000206089499)
+    p = p * s + std.simd.f32x8.splat(0.00349558037)
+    p = p * s + std.simd.f32x8.splat(0.133810192)
+    p = p * s + std.simd.f32x8.splat(0.999999979)
+    let q = std.simd.f32x8.splat(0.000000777648146) * s + std.simd.f32x8.splat(0.000328562193)
+    q = q * s + std.simd.f32x8.splat(0.025876953)
+    q = q * s + std.simd.f32x8.splat(0.467143348)
+    q = q * s + std.simd.f32x8.splat(1.0)
+    x * p / q
+}
+
+/// y = tanh(w x) for one block; returns nothing but adds each row's sum of squares to `squares`.
+/// `w` is rows × rows, `x` and `y` rows × BLOCK, and rows a multiple of 4.
+@overflow(wrap)
+priv fn squash(w: [f32], x: [f32], mut y: [f32], rows: u64, mut squares: [f64]) {
+    let i: u64 = 0
+    while i < rows {
+        let t: u64 = 0
+        while t < BLOCK {
+            let a0 = std.simd.f32x8.splat(0.0)
+            let a1 = a0
+            let a2 = a0
+            let a3 = a0
+            let b0 = a0
+            let b1 = a0
+            let b2 = a0
+            let b3 = a0
+            for j in 0..rows {
+                let a = std.simd.f32x8.load_slice(x, j * BLOCK + t)
+                let b = std.simd.f32x8.load_slice(x, j * BLOCK + t + 8)
+                let w0 = std.simd.f32x8.splat(w[i * rows + j])
+                let w1 = std.simd.f32x8.splat(w[(i + 1) * rows + j])
+                let w2 = std.simd.f32x8.splat(w[(i + 2) * rows + j])
+                let w3 = std.simd.f32x8.splat(w[(i + 3) * rows + j])
+                a0 = a0 + w0 * a
+                b0 = b0 + w0 * b
+                a1 = a1 + w1 * a
+                b1 = b1 + w1 * b
+                a2 = a2 + w2 * a
+                b2 = b2 + w2 * b
+                a3 = a3 + w3 * a
+                b3 = b3 + w3 * b
+            }
+            std.simd.f32x8.store_slice(tanh(a0), mut y, i * BLOCK + t)
+            std.simd.f32x8.store_slice(tanh(b0), mut y, i * BLOCK + t + 8)
+            std.simd.f32x8.store_slice(tanh(a1), mut y, (i + 1) * BLOCK + t)
+            std.simd.f32x8.store_slice(tanh(b1), mut y, (i + 1) * BLOCK + t + 8)
+            std.simd.f32x8.store_slice(tanh(a2), mut y, (i + 2) * BLOCK + t)
+            std.simd.f32x8.store_slice(tanh(b2), mut y, (i + 2) * BLOCK + t + 8)
+            std.simd.f32x8.store_slice(tanh(a3), mut y, (i + 3) * BLOCK + t)
+            std.simd.f32x8.store_slice(tanh(b3), mut y, (i + 3) * BLOCK + t + 8)
+            t += 16
+        }
+        i += 4
+    }
+    for r in 0..rows {
+        let s = std.simd.f32x8.splat(0.0)
+        let t: u64 = 0
+        while t < BLOCK {
+            let v = std.simd.f32x8.load_slice(y, r * BLOCK + t)
+            s = s + v * v
+            t += 8
+        }
+        squares[r] += std.simd.f32x8.reduce_add(s).to_f64()
+    }
+}
+
+/// sums += y x' for one block, both rows × BLOCK.
+@overflow(wrap)
+priv fn gather(y: [f32], x: [f32], mut sums: [f64], rows: u64) {
+    let i: u64 = 0
+    while i < rows {
+        let j: u64 = 0
+        while j < rows {
+            let a0 = std.simd.f32x8.splat(0.0)
+            let a1 = a0
+            let a2 = a0
+            let a3 = a0
+            let b0 = a0
+            let b1 = a0
+            let b2 = a0
+            let b3 = a0
+            let t: u64 = 0
+            while t < BLOCK {
+                let a = std.simd.f32x8.load_slice(x, j * BLOCK + t)
+                let b = std.simd.f32x8.load_slice(x, (j + 1) * BLOCK + t)
+                let y0 = std.simd.f32x8.load_slice(y, i * BLOCK + t)
+                let y1 = std.simd.f32x8.load_slice(y, (i + 1) * BLOCK + t)
+                let y2 = std.simd.f32x8.load_slice(y, (i + 2) * BLOCK + t)
+                let y3 = std.simd.f32x8.load_slice(y, (i + 3) * BLOCK + t)
+                a0 = a0 + y0 * a
+                b0 = b0 + y0 * b
+                a1 = a1 + y1 * a
+                b1 = b1 + y1 * b
+                a2 = a2 + y2 * a
+                b2 = b2 + y2 * b
+                a3 = a3 + y3 * a
+                b3 = b3 + y3 * b
+                t += 8
+            }
+            sums[i * rows + j] += std.simd.f32x8.reduce_add(a0).to_f64()
+            sums[i * rows + j + 1] += std.simd.f32x8.reduce_add(b0).to_f64()
+            sums[(i + 1) * rows + j] += std.simd.f32x8.reduce_add(a1).to_f64()
+            sums[(i + 1) * rows + j + 1] += std.simd.f32x8.reduce_add(b1).to_f64()
+            sums[(i + 2) * rows + j] += std.simd.f32x8.reduce_add(a2).to_f64()
+            sums[(i + 2) * rows + j + 1] += std.simd.f32x8.reduce_add(b2).to_f64()
+            sums[(i + 3) * rows + j] += std.simd.f32x8.reduce_add(a3).to_f64()
+            sums[(i + 3) * rows + j + 1] += std.simd.f32x8.reduce_add(b3).to_f64()
+            j += 2
+        }
+        i += 4
+    }
+}
+
+/// Splitmix64: the next of a row of numbers that a seed fixes, from 0 up to 1.
+@overflow(wrap)
+priv fn random_unit(mut seed: u64) -> f64 {
+    seed = seed + 0x9e3779b97f4a7c15
+    let z = seed
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
+    z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+    ((z ^ (z >> 31)) >> 11).to_f64() / 9007199254740992.0
+}
+
+/// Take lines × samples apart into at most `components` components (0: as many as there are). Give it data without
+/// slow drifts, cut below about 1 Hz. The same seed gives the same result.
+pub fn ica(x: [f64], lines: u64, components: u64, seed: u64) -> Ica fails { Bad } {
+    if lines == 0 || lines > MOST_LINES || x.len() % std.num.max(lines, 1) != 0 { fail .BadWindow }
+    let long = x.len() / lines
+    if long < 2 * lines { fail .TooFew }
+    for v in x {
+        if !v.is_finite() { fail .Flat }
+    }
+    let mean = means(x, lines)
+    let centred: Vec<f64> = Vec.with_capacity(x.len())
+    for i in 0..lines {
+        for v in x[i * long..(i + 1) * long] { centred.push(v - mean[i]) }
+    }
+    let (power, axes) = eigen([v / long.to_f64() for v in products(centred, lines)], lines)
+    let all = 0.0
+    for v in power { all += std.f64.max(v, 0.0) }
+    if !(all > 0.0) || !all.is_finite() { fail .Flat }
+    let n: u64 = 0
+    let sum = 0.0
+    while n < lines && power[n] > 0.0 && sum <= all * (1.0 - LEFT_OUT) {
+        sum += power[n]
+        n += 1
+    }
+    if components > 0 { n = std.num.min(n, components) }
+
+    // The whitened data in blocks, each `rows` × BLOCK; rows and samples that only fill up are 0 and add nothing.
+    let rows = (n + 3) / 4 * 4
+    let blocks = (long + BLOCK - 1) / BLOCK
+    let size = rows * BLOCK
+    let z: Vec<f32> = Vec.filled(blocks * size, 0.0)
+    let part: Vec<f64> = Vec.filled(BLOCK, 0.0)
+    for b in 0..blocks {
+        let from = b * BLOCK
+        let here = std.num.min(BLOCK, long - from)
+        for k in 0..n {
+            for v in mut part { v = 0.0 }
+            let by = 1.0 / power[k].sqrt()
+            for i in 0..lines { add(mut part.items.slice_mut(0, here), by * axes[k * lines + i], centred[i * long + from..i * long + from + here]) }
+            for t in 0..here { z[b * size + k * BLOCK + t] = part[t].to_f32() }
+        }
+    }
+
+    let random = seed
+    let w: Vec<f64> = Vec.with_capacity(n * n)
+    for _ in 0..n * n {
+        // Box and Muller's way to a normal distribution.
+        let far = (-2.0 * (1.0 - random_unit(mut random)).ln()).sqrt()
+        w.push(far * (std.f64.TAU * random_unit(mut random)).cos())
+    }
+    w = straighten(w, n)
+    let small: Vec<f32> = Vec.filled(rows * rows, 0.0)
+    let y: Vec<f32> = Vec.filled(size, 0.0)
+    let sums: Vec<f64> = Vec.filled(rows * rows, 0.0)
+    let squares: Vec<f64> = Vec.filled(rows, 0.0)
+    let rounds: u64 = 0
+    let settled = false
+    while rounds < MOST_ROUNDS && !settled {
+        rounds += 1
+        for i in 0..n {
+            for j in 0..n { small[i * rows + j] = w[i * n + j].to_f32() }
+        }
+        for v in mut sums { v = 0.0 }
+        for v in mut squares { v = 0.0 }
+        for b in 0..blocks {
+            let here = z[b * size..(b + 1) * size]
+            squash(small, here, mut y.items.slice_mut(0, size), rows, mut squares.items.slice_mut(0, rows))
+            gather(y, here, mut sums.items.slice_mut(0, rows * rows), rows)
+        }
+        // Newton's step for each row: E[g(y) x] - E[g'(y)] w, where g' = 1 - g².
+        let next: Vec<f64> = Vec.with_capacity(n * n)
+        for i in 0..n {
+            let slope = 1.0 - squares[i] / long.to_f64()
+            for j in 0..n { next.push(sums[i * rows + j] / long.to_f64() - slope * w[i * n + j]) }
+        }
+        next = straighten(next, n)
+        let most = 0.0
+        for i in 0..n { most = std.f64.max(most, (dot(next[i * n..(i + 1) * n], w[i * n..(i + 1) * n]).abs() - 1.0).abs()) }
+        w = move next
+        settled = most < STILL
+    }
+
+    // Back to the lines. The component with the most power in them comes first, and the line that sees most of a
+    // component sees it with a plus.
+    let into: Vec<f64> = Vec.filled(n * lines, 0.0)
+    let from: Vec<f64> = Vec.filled(n * lines, 0.0)
+    for k in 0..n {
+        for j in 0..n {
+            add(mut from.items.slice_mut(k * lines, (k + 1) * lines), w[k * n + j] / power[j].sqrt(), axes[j * lines..(j + 1) * lines])
+            add(mut into.items.slice_mut(k * lines, (k + 1) * lines), w[k * n + j] * power[j].sqrt(), axes[j * lines..(j + 1) * lines])
+        }
+    }
+    let strong: Vec<f64> = [dot(into[k * lines..(k + 1) * lines], into[k * lines..(k + 1) * lines]) for k in 0..n]
+    let out = Ica { mean: move mean, unmixing: Vec.with_capacity(n * lines), mixing: Vec.filled(n * lines, 0.0), components: n, rounds: rounds, settled: settled }
+    let order = downwards(strong)
+    for c in 0..n {
+        let k = order[c]
+        let peak = 0.0
+        for v in into[k * lines..(k + 1) * lines] {
+            if v.abs() > peak.abs() { peak = v }
+        }
+        let sign = if peak < 0.0 { -1.0 } else { 1.0 }
+        for i in 0..lines {
+            out.unmixing.push(sign * from[k * lines + i])
+            out.mixing[i * n + c] = sign * into[k * lines + i]
+        }
+    }
+    out
+}
+
+/// Which of these labels tell what the eyes do: every EOG channel, or without one the most frontal electrodes, and
+/// then the second result is true.
+pub fn eyes(labels: Vec<str>) -> (Vec<u64>, bool) {
+    let own = saying(labels, ["EOG"])
+    if own.len() > 0 { return (own, false) }
+    for sites in ["FP1 FP2 FPZ", "AF7 AF8", "AF3 AF4", "F7 F8", "F3 F4"] {
+        let out: Vec<u64> = []
+        for i in 0..labels.len() {
+            let name = std.text.ascii_upper_str(short_name(labels[i])).split("-")
+            if name.len() > 0 && sites.split(" ").contains(name[0]) { out.push(i) }
+        }
+        if out.len() > 0 { return (out, true) }
+    }
+    ([], true)
+}
+
+/// Which of these labels are of ECG channels.
+pub fn hearts(labels: Vec<str>) -> Vec<u64> { saying(labels, ["ECG", "EKG"]) }
+
+priv fn saying(labels: Vec<str>, words: [str]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..labels.len() {
+        let s = std.text.ascii_upper_str(labels[i])
+        for w in words {
+            if s.contains(w) && !out.contains(i) { out.push(i) }
+        }
+    }
+    out
+}
+
+/// Take the means from these samples instead, line after line: from the unfiltered lines, when the fit had them cut
+/// below some frequency. Without this, taking a component out would also move the constant voltage of every electrode,
+/// which in a recording from amplifiers without a low cut is far larger than the brain's.
+pub fn Ica.level(mut f: Ica, x: [f64]) fails { Bad } {
+    let lines = f.mean.len()
+    if x.len() < lines || x.len() % lines != 0 { fail .BadWindow }
+    f.mean = means(x, lines)
+}
+
+priv fn means(x: [f64], lines: u64) -> Vec<f64> {
+    let long = x.len() / lines
+    let out: Vec<f64> = Vec.with_capacity(lines)
+    for i in 0..lines {
+        let sum = 0.0
+        for v in x[i * long..(i + 1) * long] { sum += v }
+        out.push(sum / long.to_f64())
+    }
+    out
+}
+
+/// How components go along with channels that show the eyes or the heart.
+pub struct Match {
+    /// Correlations from -1 to 1, components × channels.
+    pub scores: Vec<f64>
+    /// The components that look like eyes or heart.
+    pub found: Vec<u64>
+}
+
+/// What makes a component look like the eyes or the heart.
+@derive(Copy)
+pub struct Sign {
+    /// The filters for both sides of the comparison, as in MNE.
+    pub look: Look
+    /// The least correlation.
+    pub alike: f64
+    /// The two may be so many seconds apart: the heart's current points elsewhere at each moment of a beat, so that
+    /// its peaks come earlier or later in other places.
+    pub apart: f64
+}
+
+pub const EYES: Sign = Sign { look: Look { low: 1.0, high: 10.0 }, alike: 0.5, apart: 0.0 }
+pub const HEART: Sign = Sign { look: Look { low: 8.0, high: 16.0 }, alike: 0.2, apart: 0.05 }
+
+/// How far a component's values have to be from a normal distribution (excess kurtosis) to be blinks and not brain
+/// waves, which electrodes on the forehead also see. A sine has -1.5, a normal distribution 0, blinks 5 to 50.
+const PEAKED: f64 = 3.0
+
+/// Compare the components with other channels. `x` are the fit's lines and `with` the other channels, at the same
+/// times and both with the filters of the sign. A component is found when it is enough alike one of the channels;
+/// with `brain`, when these channels also see the brain, only if it is peaked too.
+pub fn Ica.compare(f: Ica, x: [f64], with: [f64], rate: f64, sign: Sign, brain: bool) -> Match fails { Bad } {
+    let lines = f.mean.len()
+    if !(rate > 0.0) || x.len() == 0 || x.len() % lines != 0 || with.len() % (x.len() / lines) != 0 { fail .BadWindow }
+    let long = x.len() / lines
+    let others: Vec<Vec<f64>> = [unit(with[p * long..(p + 1) * long]) for p in 0..with.len() / long]
+    let out = Match { scores: Vec.with_capacity(f.components * others.len()), found: [] }
+    let far = std.num.min((sign.apart * rate).to_u64(), long - 1)
+    let hop = std.num.max((0.004 * rate).to_u64(), 1)
+    for k in 0..f.components {
+        let s: Vec<f64> = Vec.filled(long, 0.0)
+        for i in 0..lines { add(mut s.items.slice_mut(0, long), f.unmixing[k * lines + i], x[i * long..(i + 1) * long]) }
+        s = unit(s)
+        let most = 0.0
+        for o in others {
+            let best = 0.0
+            let l: u64 = 0
+            while l <= far {
+                for r in [dot(s[l..long], o[0..long - l]), dot(s[0..long - l], o[l..long])] {
+                    if r.abs() > best.abs() { best = r }
+                }
+                l += hop
+            }
+            most = std.f64.max(most, best.abs())
+            out.scores.push(best)
+        }
+        if most < sign.alike { continue }
+        let fourth = 0.0
+        for v in s { fourth += v * v * v * v }
+        if !brain || fourth * long.to_f64() - 3.0 >= PEAKED { out.found.push(k) }
+    }
+    out
+}
+
+/// A line without its mean and with a length of 1, so that products of two are correlations. A flat line becomes 0.
+priv fn unit(x: [f64]) -> Vec<f64> {
+    let mean = 0.0
+    for v in x { mean += v }
+    mean /= x.len().to_f64()
+    let out: Vec<f64> = [v - mean for v in x]
+    let size = dot(out, out).sqrt()
+    for v in mut out { v = if size > 0.0 && size.is_finite() { v / size } else { 0.0 } }
+    out
+}
+
+/// Components to take out of some channels, wherever these are used. The channels are changed as recorded, before any
+/// montage, so what is left can be shown against every reference.
+pub struct Cut {
+    /// The fit's lines, which are channels, and what they were measured against.
+    pub channels: Vec<u32>
+    pub average: bool = false
+    pub refs: Vec<u32> = []
+    pub mean: Vec<f64>
+    /// The rows and columns of only the components that go.
+    pub unmixing: Vec<f64>
+    pub mixing: Vec<f64>
+}
+
+pub fn Ica.cut(f: Ica, m: Montage, components: Vec<u64>) -> Cut fails { Bad } {
+    let lines = f.mean.len()
+    if m.traces.len() != lines { fail .BadWindow }
+    let c = Cut { channels: [t.plus for t in m.traces], average: m.average, refs: m.refs.clone(), mean: f.mean.clone(), unmixing: [], mixing: [] }
+    for k in components {
+        if k >= f.components { fail .BadWindow }
+        for v in f.unmixing[k * lines..(k + 1) * lines] { c.unmixing.push(v) }
+    }
+    for i in 0..lines {
+        for k in components { c.mixing.push(f.mixing[i * f.components + k]) }
+    }
+    c
+}
+
+/// What a cut takes out of each of its channels, for all loaded samples.
+fn Recording.taken(r: Recording, d: [u8], first: u64, cut: Cut) -> Vec<Vec<f64>> fails { Bad } {
+    let lines = cut.channels.len()
+    if lines == 0 || cut.mean.len() != lines || cut.unmixing.len() % lines != 0 || cut.mixing.len() != cut.unmixing.len() { fail .BadWindow }
+    let count = cut.unmixing.len() / lines
+    let (x, _) = r.compared(d, first, Montage { traces: [Trace { plus: c } for c in cut.channels], average: cut.average, refs: cut.refs.clone() })?
+    let long = x[0].len()
+    for l in x {
+        if l.len() != long { fail .MixedRates }
+    }
+    let out: Vec<Vec<f64>> = [Vec.filled(long, 0.0) for _ in 0..lines]
+    for k in 0..count {
+        let offset = 0.0
+        for i in 0..lines { offset -= cut.unmixing[k * lines + i] * cut.mean[i] }
+        let s: Vec<f64> = Vec.filled(long, offset)
+        for i in 0..lines { add(mut s.items.slice_mut(0, long), cut.unmixing[k * lines + i], x[i]) }
+        for i in 0..lines { add(mut out[i].items.slice_mut(0, long), cut.mixing[i * count + k], s) }
+    }
+    out
+}
+
+/// Take components out of a run of whole records, in place; `d` is the header. What goes is rounded to the file's own
+/// steps, so a sample that changes by less than half a step stays as it is. Returns how many samples would have left
+/// the range that the header gives, and stay at its edge.
+pub fn Recording.patch(r: Recording, d: [u8], mut part: [u8], cut: Cut) -> u64 fails { Bad } {
+    if d.len() < r.header { fail .Truncated }
+    let gone = r.taken(part, 0, cut)?
+    let ns = r.channels.len()
+    let w = r.width()
+    let edge: u64 = 0
+    for i in 0..cut.channels.len() {
+        // A channel that was named twice holds the same twice and loses it once.
+        if cut.channels[0..i].to_vec().contains(cut.channels[i]) { continue }
+        let c = cut.channels[i].to_u64()
+        let n = r.channels[c].count
+        let one = number(d, 256 + 120 * ns + 8 * c, 8)?
+        let two = number(d, 256 + 128 * ns + 8 * c, 8)?
+        let most = if r.format is .Int24 { 8388607.0 } else { 32767.0 }
+        let low = std.f64.max(std.f64.min(one, two), 0.0 - most - 1.0)
+        let high = std.f64.min(std.f64.max(one, two), most)
+        for t in 0..gone[i].len() {
+            let steps = (gone[i][t] / r.channels[c].gain).round()
+            if !steps.is_finite() { fail .Flat }
+            if steps == 0.0 { continue }
+            let at = t / n * r.size + r.channels[c].at + t % n * w
+            let old = if r.format is .Int24 {
+                ((part[at].to_u32() << 8) | (part[at + 1].to_u32() << 16) | (part[at + 2].to_u32() << 24)).to_i32() >> 8
+            } else { ((part[at].to_u32() << 16) | (part[at + 1].to_u32() << 24)).to_i32() >> 16 }
+            let new = old.to_f64() - steps
+            if new < low || new > high { edge += 1 }
+            let raw = std.f64.max(std.f64.min(new, high), low).to_i32().to_u32()
+            part[at] = (raw & 255).to_u8()
+            part[at + 1] = ((raw >> 8) & 255).to_u8()
+            if r.format is .Int24 { part[at + 2] = ((raw >> 16) & 255).to_u8() }
+        }
+    }
+    edge
+}

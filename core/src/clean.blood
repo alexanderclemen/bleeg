@@ -28,6 +28,7 @@ priv fn long_date(s: str) -> str {
 /// The header without patient, hospital, staff, equipment and, unless kept, the day. The time of day stays, because
 /// sleep and seizures depend on it. Channel names and filter texts stay too.
 pub fn Recording.clean_header(r: Recording, d: [u8], how: Clean) -> Vec<u8> fails { Bad } {
+    if !(r.layout is .Records) { fail .OnlyEdf }
     if d.len() < r.header { fail .Truncated }
     let out = d[0..r.header].to_vec()
     overwrite(mut out, 8, 80, "X X X X")
@@ -48,9 +49,12 @@ pub fn Recording.clean_notes(r: Recording, mut d: [u8]) {
             let at = k * r.size + c.at
             let end = at + c.count * w
             let i = at
+            while i < end && d[i] == 0 { i += 1 }
+            if i == end { i = at }
             if first {
-                while i < end && d[i] != 20 && d[i] != 0 && d[i] != 21 { i += 1 }
-                if end - i >= 3 {
+                // The time and nothing else: in a damaged file, a text may stand in its place.
+                while i < end && (d[i] >= '0' && d[i] <= '9' || d[i] == '+' || d[i] == '-' || d[i] == '.') { i += 1 }
+                if end - i >= 3 && (d[i] == 20 || d[i] == 21 || d[i] == 0) {
                     d[i] = 20
                     d[i + 1] = 20
                     i += 2

@@ -1,0 +1,184 @@
+namespace bleeg
+
+// Interrupted recordings (EDF+D, BDF+D). Their samples stand back to back in the file although time passed between some
+// of the records. bleeg counts recorded time: seconds of signal from the first sample, without the pauses, as MNE does.
+// The file tells for every record when it really started, and writes its annotations in that true time; here the two are
+// brought together.
+
+/// A place where a record doesn't start when the one before it ended.
+@derive(Copy, Eq)
+pub struct Pause {
+    /// The first record after it.
+    pub record: u64
+    /// Seconds that are missing; NaN when the file doesn't tell.
+    pub lasts: f64
+    /// True time at which that record starts, in seconds after the start time in the header.
+    pub start: f64
+}
+
+/// The longest time in seconds that a file can tell: some 300 years.
+const LONGEST: f64 = 10000000000.0
+
+/// When a block of annotations says that its record starts, or NaN. The standard puts that first, with an empty text.
+pub fn record_start(b: [u8]) -> f64 {
+    let i: u64 = 0
+    while i < b.len() && b[i] == 0 { i += 1 }
+    let from = i
+    while i < b.len() && b[i] != 0 && b[i] != 20 && b[i] != 21 { i += 1 }
+    if i + 1 >= b.len() || b[i] != 20 || b[i + 1] != 20 { return std.f64.NAN }
+    let t = seconds(b[from..i])
+    if t > 0.0 - LONGEST && t < LONGEST { t } else { std.f64.NAN }
+}
+
+/// The channel that keeps the time of the records.
+pub fn Recording.keeper(r: Recording) -> Option<u64> {
+    for i in 0..r.channels.len() {
+        if r.channels[i].kind is .Notes { return .Some(i) }
+    }
+    .None
+}
+
+/// When each of a run of whole records starts, in true time; NaN for one that doesn't say so.
+pub fn Recording.starts(r: Recording, d: [u8]) -> Vec<f64> {
+    let n = d.len() / r.size
+    let .Some(c) = r.keeper() else { return Vec.filled(n, std.f64.NAN) }
+    let at = r.channels[c].at
+    let long = r.channels[c].count * r.width()
+    [record_start(d[k * r.size + at..k * r.size + at + long]) for k in 0..n]
+}
+
+/// Smaller steps than this are the rounding of a recorder's clock and no pause: a quarter of the shortest time between
+/// samples, but at least a millisecond.
+priv fn Recording.slack(r: Recording) -> f64 {
+    let most: u64 = 1
+    for c in r.channels {
+        if !(c.kind is .Notes) { most = std.num.max(most, c.count) }
+    }
+    std.f64.max(0.25 * r.span / most.to_f64(), 0.001) + 0.000001
+}
+
+/// Find the pauses from the starts of all records. A recording with `unsettled` needs this before anything else.
+pub fn Recording.settle(mut r: Recording, starts: [f64]) fails { Bad } {
+    if !r.unsettled { return }
+    if starts.len() != r.records { fail .Interrupted }
+    let slack = r.slack()
+    let list: Vec<Pause> = []
+    for k in 0..starts.len() {
+        if !starts[k].is_finite() { fail .Interrupted }
+        if k == 0 { continue }
+        let gap = starts[k] - starts[k - 1] - r.span
+        if gap < 0.0 - slack { fail .Overlap }
+        if gap > slack { list.push(Pause { record: k, lasts: nano(gap), start: starts[k] }) }
+    }
+    r.begin = starts[0]
+    r.pauses = move list
+    r.unsettled = false
+}
+
+/// The pauses of a BrainVision recording, whose samples stand back to back too. The length of one is NaN, which people
+/// see as unknown, when a segment beside it has no date or the clock contradicts the samples: exported epochs
+/// overlap, and some programs that hide dates give every segment the same one.
+/// After a pause with a length `start` is the clock's time; after an unknown one it can be a guess: as if nothing was
+/// missing. It never goes backwards.
+pub fn Recording.settle_segments(mut r: Recording, segments: Vec<Segment>) {
+    let list: Vec<Pause> = []
+    let from: u64 = 0
+    // Nothing says that markers stand in the order of time.
+    let all: Vec<Segment> = [s for s in segments]
+    all.sort_by { a, b => if a.from < b.from { .Less } else if a.from > b.from { .Greater } else { .Equal } }
+    if all.len() > 0 && all[0].from == 0 && all[0].at.is_finite() { r.begin = all[0].at }
+    let start = r.begin
+    // When the segment before began by the clock, or NaN.
+    let told = r.begin
+    for s in all {
+        if s.from <= from || s.from >= r.records { continue }
+        let end = (s.from - from).to_f64() * r.span
+        let gap = s.at - told - end
+        let dated = s.at.is_finite() && s.at >= start + end - r.slack()
+        let known = dated && gap.is_finite() && gap >= 0.0 - r.slack()
+        start = if dated { s.at } else { start + end }
+        told = s.at
+        from = s.from
+        // The clock is written in microseconds. A new segment that follows at once is no pause.
+        if known && gap <= r.slack() { continue }
+        list.push(Pause { record: s.from, lasts: if known { nano(gap) } else { std.f64.NAN }, start: start })
+    }
+    r.pauses = move list
+}
+
+/// Whole nanoseconds, so that 30.1 - 10.1 is 20.
+priv fn nano(t: f64) -> f64 { (t * 1000000000.0).round() / 1000000000.0 }
+
+/// Where a pause lies in recorded time.
+pub fn Recording.pause_at(r: Recording, p: Pause) -> f64 { p.record.to_f64() * r.span }
+
+/// True time, in seconds after the start time in the header, as recorded time. All of a pause is one moment.
+pub fn Recording.recorded(r: Recording, t: f64) -> f64 {
+    if r.begin == 0.0 && r.pauses.len() == 0 { return t }
+    let a: u64 = 0
+    let b = r.pauses.len()
+    while a < b {
+        let m = (a + b) / 2
+        if r.pauses[m].start <= t { a = m + 1 } else { b = m }
+    }
+    let at = if a == 0 { t - r.begin } else { r.pause_at(r.pauses[a - 1]) + (t - r.pauses[a - 1].start) }
+    nano(if a < r.pauses.len() { std.f64.min(at, r.pause_at(r.pauses[a])) } else { at })
+}
+
+/// Recorded time as true time, in seconds after the start time in the header. At a pause it is the time after it.
+pub fn Recording.elapsed(r: Recording, t: f64) -> f64 {
+    let at = 0.0
+    let start = r.begin
+    for p in r.pauses {
+        if r.pause_at(p) > t { break }
+        at = r.pause_at(p)
+        start = p.start
+    }
+    start + (t - at)
+}
+
+/// An annotation in true time, moved into recorded time. Its length loses the pauses that it spans.
+pub fn Recording.placed(r: Recording, n: Note) -> Note {
+    let at = r.recorded(n.at)
+    // One that lies wholly inside a pause keeps a microsecond, because 0 would mean that its length isn't known.
+    let lasts = if n.lasts > 0.0 && r.pauses.len() > 0 { std.f64.max(nano(r.recorded(n.at + n.lasts) - at), 0.000001) } else { n.lasts }
+    Note { at: at, lasts: lasts, text: n.text.clone() }
+}
+
+/// Records `from` to `to` cut at the pauses, as pairs of first and end.
+pub fn Recording.unbroken(r: Recording, from: u64, to: u64) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let a = from
+    for p in r.pauses {
+        if p.record <= a { continue }
+        if p.record >= to { break }
+        out.push((a, p.record))
+        a = p.record
+    }
+    if to > a { out.push((a, to)) }
+    out
+}
+
+/// The continuous runs of a channel's samples, as pairs [start, end) in order. Without pauses it is one.
+pub fn Recording.runs(r: Recording, c: u64) -> Vec<(i64, i64)> {
+    let n = r.channels[c].count
+    [((a * n).to_i64(), (b * n).to_i64()) for (a, b) in r.unbroken(0, r.records)]
+}
+
+/// The continuous parts of a stretch of recorded time.
+pub fn Recording.split(r: Recording, from: f64, to: f64) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    let a = from
+    for p in r.pauses {
+        let at = r.pause_at(p)
+        if at <= a { continue }
+        if at >= to { break }
+        out.push((a, at))
+        a = at
+    }
+    if to > a { out.push((a, to)) }
+    out
+}
+
+/// How long a pause is, for people: "0:03:12" or "40 ms".
+pub fn pause_length(t: f64) -> str { if !t.is_finite() { "unknown length" } else if t < 0.995 { "${(t * 1000.0).round().to_u64()} ms" } else { clock(t) } }

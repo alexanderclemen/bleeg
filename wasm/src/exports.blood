@@ -3,9 +3,9 @@ namespace bleeg_wasm
 // The door to JavaScript. Every call gets the header again and remembers nothing, so a damaged file can't leave
 // anything behind. Results below 0 are errors.
 
-const ALL_BAD: [bleeg.Bad; 8] = [.NotEdf, .Truncated, .BadHeader, .Interrupted, .NoData, .BadWindow, .BufferTooSmall, .MixedRates]
+const ALL_BAD: [bleeg.Bad; 21] = [.NotEdf, .Truncated, .BadHeader, .Interrupted, .NoData, .BadWindow, .BufferTooSmall, .MixedRates, .BadEpoch, .NoPlaces, .BadMap, .TooFew, .BadShape, .Overlap, .Flat, .NotWaves, .OddLayout, .Averages, .WrongLength, .NotMarkers, .OnlyEdf]
 
-priv fn code(b: bleeg.Bad) -> i32 {
+fn code(b: bleeg.Bad) -> i32 {
     for i in 0..ALL_BAD.len() {
         if ALL_BAD[i] == b { return 0 - 1 - i.to_i32() }
     }
@@ -13,7 +13,7 @@ priv fn code(b: bleeg.Bad) -> i32 {
 }
 
 /// Copy text out and return its length; the caller asks again with more room if that was longer.
-priv fn give(s: str, mut out: [u8]) -> i32 {
+fn give(s: str, mut out: [u8]) -> i32 {
     let b = std.bytes.of_str(s)
     if b.len() <= out.len() {
         for i in 0..b.len() { out[i] = b[i] }
@@ -44,6 +44,9 @@ struct Facts {
     span: f64
     size: u64
     short: bool
+    interrupted: bool
+    /// One channel after the other over the whole file.
+    across: bool
     date: str
     time: str
     channels: Vec<ChannelFacts>
@@ -66,6 +69,7 @@ priv fn pairs(list: Vec<bleeg.Trace>) -> Vec<Vec<u32>> { [[t.plus, t.minus] for 
 
 /// The header as JSON.
 @export("eeg_open") pub fn eeg_open(d: [u8], size: f64, mut out: [u8]) -> i32 {
+    if forged(d) { return code(.BadHeader) }
     let r = bleeg.parse(d, size.to_u64()) catch { e => return code(e) }
     let list: Vec<ChannelFacts> = []
     for i in 0..r.channels.len() {
@@ -78,23 +82,23 @@ priv fn pairs(list: Vec<bleeg.Trace>) -> Vec<Vec<u32>> { [[t.plus, t.minus] for 
             rate: r.rate(i)
         })
     }
-    let f = Facts { format: if r.wide { "BDF" } else { "EDF" }, header: r.header, records: r.records, span: r.span, size: r.size, short: r.short, date: r.date.clone(), time: r.time.clone(), channels: move list, longitudinal: pairs(r.longitudinal()), transverse: pairs(r.transverse()), ears: r.ears() }
+    let f = Facts { format: r.format_name(), header: r.header, records: r.records, span: r.span, size: r.size, short: r.short, interrupted: r.unsettled, across: r.layout is .Rows, date: r.date.clone(), time: r.time.clone(), channels: move list, longitudinal: pairs(r.longitudinal()), transverse: pairs(r.transverse()), ears: r.ears() }
     give(std.json.encode(f), mut out)
 }
 
 priv fn look(v: [f64]) -> bleeg.Look { bleeg.Look { low: v[0], high: v[1], hum: v[2] } }
 
 /// `lines` holds two channels per line, the second 0xffffffff when there is none; `refs` what to measure against, or
-/// v[3] not 0 for the average.
+/// v[3] not 0 for the average. Components to take out may follow in `v`.
 priv fn montage(lines: [u32], refs: [u32], v: [f64]) -> bleeg.Montage {
     let list: Vec<bleeg.Trace> = []
     for i in 0..lines.len() / 2 { list.push(bleeg.Trace { plus: lines[2 * i], minus: lines[2 * i + 1] }) }
-    bleeg.Montage { traces: move list, average: v[3] != 0.0, refs: refs.to_vec() }
+    bleeg.Montage { traces: move list, average: v[3] != 0.0, refs: refs.to_vec(), cut: if v.len() > 4 { .Some(cut(v[4..v.len()])) } else { .None } }
 }
 
 /// A line by name into out[0] and out[1]; 0 when there is none.
 @export("eeg_find") pub fn eeg_find(d: [u8], size: f64, name: [u8], mut out: [u32]) -> i32 {
-    let r = bleeg.parse(d, size.to_u64()) catch { e => return code(e) }
+    let r = recall(d, size) catch { e => return code(e) }
     let want = std.text.from_utf8_slice(name) ?? ""
     let .Some(t) = r.find_trace(want) else { return 0 }
     out[0] = t.plus
@@ -105,7 +109,7 @@ priv fn montage(lines: [u32], refs: [u32], v: [f64]) -> bleeg.Montage {
 /// Which records a window needs: out[0] the first, out[1] how many. `v` is low, high, hum, average.
 @export("eeg_plan") pub fn eeg_plan(d: [u8], size: f64, from: f64, to: f64, v: [f64], mut out: [f64]) -> i32 {
     if v.len() < 4 || out.len() < 2 { return -7 }
-    let r = bleeg.parse(d, size.to_u64()) catch { e => return code(e) }
+    let r = recall(d, size) catch { e => return code(e) }
     let (a, n) = r.plan(from, to, look(v))
     out[0] = a.to_f64()
     out[1] = n.to_f64()
@@ -115,7 +119,7 @@ priv fn montage(lines: [u32], refs: [u32], v: [f64]) -> bleeg.Montage {
 /// See `Recording.draw`.
 @export("eeg_draw") pub fn eeg_draw(d: [u8], size: f64, part: [u8], first: f64, lines: [u32], refs: [u32], from: f64, to: f64, v: [f64], columns: u32, mut out: [f32]) -> i32 {
     if v.len() < 4 { return -7 }
-    let r = bleeg.parse(d, size.to_u64()) catch { e => return code(e) }
+    let r = recall(d, size) catch { e => return code(e) }
     let used = r.draw(part, first.to_u64(), montage(lines, refs, v), from, to, look(v), columns.to_u64(), mut out) catch { e => return code(e) }
     used.to_i32()
 }
@@ -129,7 +133,7 @@ struct NoteFacts {
 
 /// The annotations of a run of records as JSON, or with `clocks` only the notes that keep time.
 @export("eeg_notes") pub fn eeg_notes(d: [u8], size: f64, part: [u8], clocks: u32, mut out: [u8]) -> i32 {
-    let r = bleeg.parse(d, size.to_u64()) catch { e => return code(e) }
+    let r = recall(d, size) catch { e => return code(e) }
     let list: Vec<NoteFacts> = []
     for n in r.notes(part, clocks != 0) {
         if clocks == 0 || n.text.len() == 0 { list.push(NoteFacts { at: n.at, lasts: n.lasts, text: n.text.clone() }) }
@@ -141,7 +145,7 @@ struct NoteFacts {
 /// Returns how many numbers there are; ask again with more room if that was more than fits.
 @export("eeg_values") pub fn eeg_values(d: [u8], size: f64, part: [u8], first: f64, lines: [u32], refs: [u32], from: f64, to: f64, v: [f64], mut out: [f64]) -> i32 {
     if v.len() < 4 { return -7 }
-    let r = bleeg.parse(d, size.to_u64()) catch { e => return code(e) }
+    let r = recall(d, size) catch { e => return code(e) }
     let got = r.values(part, first.to_u64(), montage(lines, refs, v), from, to, look(v)) catch { e => return code(e) }
     let need = got.len()
     for l in got { need += l.len() }
@@ -163,7 +167,7 @@ struct NoteFacts {
 /// A page as SVG. `notes` is the annotations as JSON; `page` is from, to, width, row, scale, and 1 for negative up.
 @export("eeg_svg") pub fn eeg_svg(d: [u8], size: f64, part: [u8], first: f64, lines: [u32], refs: [u32], v: [f64], page: [f64], notes: [u8], mut out: [u8]) -> i32 {
     if v.len() < 4 || page.len() < 6 { return -7 }
-    let r = bleeg.parse(d, size.to_u64()) catch { e => return code(e) }
+    let r = recall(d, size) catch { e => return code(e) }
     let list = read_notes(notes) catch { e => return code(e) }
     let p = bleeg.Page { from: page[0], to: page[1], width: page[2].to_u64(), row: page[3].to_u64(), scale: page[4], negative_up: page[5] != 0.0 }
     let s = r.svg(part, first.to_u64(), montage(lines, refs, v), look(v), p, list) catch { e => return code(e) }

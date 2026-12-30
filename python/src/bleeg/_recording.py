@@ -1,0 +1,515 @@
+from __future__ import annotations
+
+import builtins
+import itertools
+import json
+import math
+import operator
+import os
+from collections.abc import Iterator, Sequence
+from dataclasses import asdict, dataclass
+from typing import TYPE_CHECKING, Any, BinaryIO
+
+import numpy as np
+from numpy.typing import NDArray
+
+from ._engine import Out, as_json, boot, sample_at
+from ._epochs import Average, Baseline, Cut, Epochs, average_epochs, cut_epochs
+from ._errors import EegError
+from ._files import gather
+from ._ica import Ica, Without, take_apart
+from ._spectrum import Spectrum, Welch
+
+if TYPE_CHECKING:
+    import mne
+
+NOTHING = 0xFFFFFFFF
+# Without filters, long stretches go through the engine in pieces of about this many samples or bytes.
+PIECE_SAMPLES, PIECE_BYTES = 2_000_000, 8 << 20
+# WebAssembly can address 4 GB. Filters need a line as a whole, so many long lines are filtered some at a time.
+ROOM, MOST_ROOM = 1 << 30, 3_500_000_000
+
+
+@dataclass(frozen=True)
+class Channel:
+    """A channel of the file."""
+
+    index: int
+    label: str
+    #: The electrode alone: "O1" for "EEG O1-Ref".
+    name: str
+    unit: str
+    #: What the recorder had filtered.
+    filters: str
+    #: scalp: head electrode; bipolar: difference of two, made by the recorder; volts: ECG, EOG, EMG; other: not a voltage; notes: annotations.
+    kind: str
+    #: Samples per second.
+    rate: float
+
+
+@dataclass(frozen=True)
+class Difference:
+    """The difference of two electrodes."""
+
+    plus: Channel
+    minus: Channel
+
+    @property
+    def label(self) -> str:
+        return f"{self.plus.name}-{self.minus.name}"
+
+    name = label
+
+    @property
+    def unit(self) -> str:
+        return self.plus.unit
+
+    @property
+    def rate(self) -> float:
+        return self.plus.rate
+
+    @property
+    def kind(self) -> str:
+        return "bipolar"
+
+
+#: A channel, a difference, a channel's index from 0, or a name. "O1" also finds "EEG O1-Ref", and "Fp1-F7" is a
+#: difference unless a channel has that name.
+Which = Channel | Difference | int | str
+Reference = Which | Sequence[Which] | None
+
+
+@dataclass(frozen=True)
+class Note:
+    """An annotation, in seconds from the first sample."""
+
+    at: float
+    lasts: float
+    text: str
+
+
+@dataclass(frozen=True)
+class Pause:
+    """Where an interrupted recording stood still."""
+
+    #: In recorded time, like all times here: seconds of signal from the first sample, without the pauses.
+    at: float
+    #: NaN when a BrainVision recording doesn't tell.
+    lasts: float
+
+
+@dataclass(frozen=True)
+class Samples:
+    """Samples of some lines that share a sample rate."""
+
+    #: Lines × samples, voltages in µV.
+    data: NDArray[np.float64]
+    labels: list[str]
+    units: list[str]
+    #: Samples per second.
+    rate: float
+    #: Time of the first sample, in seconds from the start of the recording.
+    start: float
+
+    @property
+    def times(self) -> NDArray[np.float64]:
+        """When each sample was taken, in seconds from the start of the recording."""
+        return (round(self.start * self.rate) + np.arange(self.data.shape[1])) / self.rate
+
+
+def open(source: str | os.PathLike[str] | BinaryIO | bytes | bytearray | memoryview) -> Recording:
+    """Open a recording from a path, a file open in binary mode, or bytes. Only the parts that are needed are read.
+
+    Of a BrainVision recording give the path of its header (.vhdr). The samples (.eeg) and markers (.vmrk) have to lie
+    beside it, under the names that the header gives.
+    """
+    return Recording(source)
+
+
+def open_sample() -> Recording:
+    """A made-up recording to try things with. No person was measured."""
+    return Recording(boot().sized(np.uint8, 0, "eeg_sample").tobytes())
+
+
+def _chosen(lines: Sequence[Channel | Difference]) -> NDArray[np.uint32]:
+    """Lines as the engine wants them: two channels each."""
+    return np.array([(l.plus.index, l.minus.index) if isinstance(l, Difference) else (l.index, NOTHING) for l in lines], np.uint32)
+
+
+class Recording:
+    """An EEG recording. Made by ``bleeg.open``."""
+
+    def __init__(self, source: Any) -> None:
+        self._engine = boot()
+        self._source, head, facts = gather(source)
+        self._header, self._records, self._size, self._span = facts["header"], facts["records"], facts["size"], facts["span"]
+        # The header of a BrainVision recording is a file of its own.
+        self._head = head[: self._header or None].copy()
+        #: Channels that stand one after the other over the whole file, as some BrainVision recordings have them.
+        self._across: int = len(facts["channels"]) if facts["across"] else 0
+        # Where true time and recorded time part: from the first of each pair on, the second is the true time.
+        self._jumps = [(0.0, 0.0)]
+        #: The pauses of an interrupted recording.
+        self.pauses: list[Pause] = []
+        self._interrupted: bool = facts["interrupted"]
+        if self._interrupted:
+            self._settle(self._clock())
+        elif facts.get("pauses") is not None:
+            # This stands between a header of any length and the numbers behind it.
+            self._head = np.concatenate([self._head, np.frombuffer(b"\0bleeg pauses\0", np.uint8)])
+            self._settle(np.array([facts["begin"], *itertools.chain(*facts["pauses"])], np.float64))
+        self._notes: list[Note] | None = None
+        if "notes" in facts:
+            self._notes = sorted((Note(n["at"], n["lasts"], n["text"]) for n in facts["notes"]), key=lambda n: n.at)
+        elif facts["format"] == "BrainVision":
+            self._notes = []
+        #: "EDF", "BDF" or "BrainVision".
+        self.format: str = facts["format"]
+        #: The name of a BrainVision recording's marker file when it isn't there: then there are no annotations and no date.
+        self.missing: str | None = facts.get("missing")
+        #: As written in the file: dd.mm.yy and hh.mm.ss; empty when a BrainVision recording doesn't tell.
+        self.date: str = facts["date"]
+        self.time: str = facts["time"]
+        self.seconds: float = self._records * self._span
+        #: The file holds less than its header promises.
+        self.cut_short: bool = facts["short"]
+        self.channels = [Channel(i, *(c[k] for k in ("label", "name", "unit", "filters", "kind", "rate"))) for i, c in enumerate(facts["channels"])]
+        #: The channels that hold signals and not annotations.
+        self.signals = [c for c in self.channels if c.kind != "notes"]
+        #: Bipolar montages ("longitudinal", "transverse") to give as channels; empty when the file lacks the electrodes.
+        self.montages = {k: [Difference(self.channels[a], self.channels[b]) for a, b in facts[k]] for k in ("longitudinal", "transverse")}
+        #: Both ear or mastoid electrodes, or none.
+        self.ears = [self.channels[i] for i in facts["ears"]]
+
+    def _clock(self) -> NDArray[np.float64]:
+        """When the first record starts, and three numbers for each pause. Every record tells its own start, so this
+        reads the whole file once."""
+        starts, at = np.zeros(self._records), 0
+        for part in self._pieces():
+            n = len(part) // self._size
+            self._engine.call("eeg_starts", *self._file, part, Out(starts[at : at + n]))
+            at += n
+        return self._engine.sized(np.float64, 1 << 10, "eeg_pauses", *self._file, starts)
+
+    def _settle(self, clock: NDArray[np.float64]) -> None:
+        """The engine wants these numbers behind the header."""
+        self._head = np.concatenate([self._head, np.frombuffer(clock.astype("<f8").tobytes(), np.uint8)])
+        self._jumps = [(0.0, float(clock[0]))]
+        for record, lasts, start in clock[1:].reshape(-1, 3).tolist():
+            self._jumps.append((record * self._span, start))
+            self.pauses.append(Pause(record * self._span, lasts))
+
+    def runs(self) -> list[tuple[float, float]]:
+        """The continuous runs between the pauses, as start and end."""
+        edges = [*(at for at, _ in self._jumps), self.seconds]
+        return list(itertools.pairwise(edges))
+
+    def elapsed(self, at: float) -> float:
+        """Seconds that had really passed at a recorded time since the start time in the header; at a pause, after it.
+        A pause of unknown length counts as none."""
+        began, start = max((j for j in self._jumps if j[0] <= at), default=self._jumps[0])
+        return start + (at - began)
+
+    def __repr__(self) -> str:
+        return f"<{self.format} recording: {len(self.signals)} signals, {self.seconds:g} s, {self.date} {self.time}>"
+
+    # Choosing lines
+
+    def _line(self, which: Which) -> Channel | Difference:
+        """A line from what the caller names."""
+        line: Channel | Difference | None = None
+        if isinstance(which, Difference):
+            line = Difference(self._own(which.plus), self._own(which.minus))
+        elif isinstance(which, Channel):
+            line = self._own(which)
+        elif isinstance(which, str):
+            out = np.zeros(2, np.uint32)
+            if self._engine.call("eeg_find", *self._file, which.encode(), Out(out)):
+                line = self.channels[out[0]] if out[1] == NOTHING else Difference(self.channels[out[0]], self.channels[out[1]])
+        else:
+            i = operator.index(which)
+            if 0 <= i < len(self.channels):
+                line = self.channels[i]
+        if line is None or line.kind == "notes":
+            raise EegError("no-such-channel", f"There is no signal called {getattr(which, 'label', which)}.")
+        return line
+
+    def _own(self, c: Channel) -> Channel:
+        """Another recording may hold something else in the same place."""
+        if not (c.index < len(self.channels) and self.channels[c.index].label == c.label):
+            raise EegError("no-such-channel", f"{c.label} is a channel of another recording, and this one has it elsewhere or not at all. Give its name instead.")
+        return self.channels[c.index]
+
+    def _lines(self, channels: Which | Sequence[Which] | None) -> list[Channel | Difference]:
+        if channels is None:
+            return list(self.signals)
+        return [self._line(c) for c in ([channels] if isinstance(channels, (str, int, Channel, Difference)) else channels)]
+
+    def _voltages(self, channels: Which | Sequence[Which] | None) -> list[Channel | Difference]:
+        return self._lines([c for c in self.signals if c.kind != "other"] if channels is None else channels)
+
+    def _one_rate(self, lines: list[Channel | Difference]) -> float:
+        if not lines:
+            raise EegError("no-signals", "There are no signals to read here.")
+        if any(l.rate != lines[0].rate for l in lines):
+            raise EegError("mixed-rates", "These channels have different sample rates. Take those of one rate at a time; by_rate() sorts them.")
+        return lines[0].rate
+
+    def _against(self, reference: Reference) -> tuple[NDArray[np.uint32], bool]:
+        """The electrodes of a reference, and whether it is the average instead."""
+        if reference is None or isinstance(reference, str) and reference == "average":
+            return np.zeros(0, np.uint32), reference is not None
+        against = self._lines(self.ears if isinstance(reference, str) and reference == "ears" else reference)
+        if not against:
+            raise EegError("no-such-channel", "This recording has no pair of ear electrodes." if reference == "ears" else "The reference names no electrodes.")
+        single = [c.index for c in against if isinstance(c, Channel)]
+        if len(single) < len(against):
+            raise EegError("no-such-channel", "A reference has to be single electrodes.")
+        return np.array(single, np.uint32), False
+
+    def _look(self, low: float, high: float, notch: float, average: bool, without: Without | None = None) -> NDArray[np.float64]:
+        """Filters and reference as the engine takes them, followed by the components to take out."""
+        look = [low, high, notch, average]
+        if without is None:
+            return np.array(look, np.float64)
+        ica, gone = without[0], [operator.index(k) for k in dict.fromkeys(without[1])]
+        if not gone:
+            return np.array(look, np.float64)
+        if any(c >= len(self.channels) or self.channels[c].label != l for c, l in zip(ica.channels, ica.labels, strict=True)):
+            raise EegError("no-such-channel", "These components come from a recording with other channels.")
+        for k in gone:
+            if not 0 <= k < ica.components:
+                raise EegError("no-such-component", f"There is no component {k}. They are numbered 0 to {ica.components - 1}.")
+        refs, mean = self._against(ica.reference)
+        return np.concatenate([
+            [*look, len(ica.labels), len(refs), len(gone), mean], ica.channels, refs, ica.mean, ica.unmixing[gone].ravel(), ica.mixing[:, gone].ravel(),
+        ]).astype(np.float64)
+
+    def by_rate(self, channels: Sequence[Which] | None = None) -> dict[float, list[Channel | Difference]]:
+        """These channels, or every signal, sorted by sample rate:
+        ``{rate: rec.samples(lines) for rate, lines in rec.by_rate().items()}``."""
+        out: dict[float, list[Channel | Difference]] = {}
+        for l in self._lines(channels):
+            out.setdefault(l.rate, []).append(l)
+        return out
+
+    # Loading
+
+    @property
+    def _file(self) -> tuple[NDArray[np.uint8], int]:
+        """What every call about the file begins with."""
+        return self._head, self._source.size
+
+    def _read(self, first: int, count: int) -> NDArray[np.uint8]:
+        if self._across:
+            wide = self._size // self._across
+            return np.concatenate([self._source.read((c * self._records + first) * wide, count * wide) for c in range(self._across)])
+        return self._source.read(self._header + first * self._size, count * self._size)
+
+    def _end(self, start: float, stop: float | None) -> float:
+        end = self.seconds if stop is None else min(stop, self.seconds)
+        if not 0 <= start < end:
+            raise EegError("bad-window", "The end has to come after the start, and both have to lie inside the recording.")
+        return float(end)
+
+    def _plan(self, start: float, end: float, look: NDArray[np.float64]) -> tuple[int, int]:
+        out = np.zeros(2)
+        self._engine.call("eeg_plan", *self._file, start, end, look, Out(out))
+        return int(out[0]), int(out[1])
+
+    def _values(self, lines: list[Channel | Difference], refs: NDArray[np.uint32], start: float, end: float, look: NDArray[np.float64]) -> NDArray[np.float64]:
+        """Samples of lines of one rate, as lines × samples."""
+        rate, busy = lines[0].rate, (look[:3] > 0).any()
+        data = np.empty((len(lines), sample_at(end, rate) - sample_at(start, rate)))
+        spans, groups = [(start, end)], [slice(0, len(lines))]
+        if not busy:
+            step = max(self._span, min(PIECE_SAMPLES / rate / len(lines), PIECE_BYTES * self._span / self._size))
+            count = math.ceil((end - start) / step)
+            edges = [*(start + i * step for i in range(count)), end]
+            spans = list(itertools.pairwise(edges))
+        else:
+            _, records = self._plan(start, end, look)
+            long = records * self._span * rate
+            # Every group needs the electrodes of the reference, all of the head for the average, and those of the components.
+            around = len(refs) + (sum(c.kind == "scalp" and c.rate == rate for c in self.channels) if look[3] else 0) + (3 * int(look[4]) if len(look) > 4 else 0)
+            base, each, some = records * self._size + 8 * long * around, 26 * long, len(lines)
+            if base + some * each > ROOM:
+                some = max(4, int((ROOM - base) / each) // 4 * 4)
+            if base + min(some, len(lines)) * each > MOST_ROOM:
+                raise EegError("no-memory", "This is too much to filter at once. Take a shorter part or fewer channels.")
+            groups = [slice(i, i + some) for i in range(0, len(lines), some)]
+        for g in groups:
+            chosen = _chosen(lines[g])
+            at = 0
+            for a, b in spans:
+                first, records = self._plan(a, b, look)
+                room = len(chosen) * (max(0, sample_at(b, rate) - sample_at(a, rate)) + 1)
+                got = self._engine.sized(np.float64, room, "eeg_values", *self._file, self._read(first, records), first, chosen, refs, a, b, look)
+                # For each line how many, then the samples.
+                part = got.reshape(len(chosen), -1)[:, 1:]
+                data[g, at : at + part.shape[1]] = part
+                at += part.shape[1]
+        return data[:, :at]
+
+    def samples(
+        self, channels: Which | Sequence[Which] | None = None, start: float = 0, stop: float | None = None, *,
+        low: float = 0, high: float = 0, notch: float = 0, reference: Reference = None, without: Without | None = None,
+    ) -> Samples:
+        """Samples from one time up to, not including, another, in seconds; by default of every signal and to the end.
+
+        ``low`` and ``high`` remove what is slower or faster, in Hz, and ``notch`` mains hum; 0 is off. ``reference`` is
+        "average", "ears", or the electrodes whose mean is subtracted from the head electrodes. The average is that of
+        all head electrodes of the recording, also of those not chosen here; to leave a bad one out, name the others.
+        ``without`` leaves components of an ICA out, before reference and filters: ``(ica, ica.blinks.found)``. The
+        channels need to have one sample rate; see ``by_rate``.
+        """
+        lines = self._lines(channels)
+        rate, (refs, average), end = self._one_rate(lines), self._against(reference), self._end(start, stop)
+        data = self._values(lines, refs, float(start), end, self._look(low, high, notch, average, without))
+        return Samples(data, [l.label for l in lines], [l.unit for l in lines], rate, sample_at(start, rate) / rate)
+
+    # Annotations
+
+    def _pieces(self) -> Iterator[NDArray[np.uint8]]:
+        """All records, a few megabytes at a time."""
+        step = max(1, PIECE_BYTES // self._size)
+        for a in range(0, self._records, step):
+            yield self._read(a, min(step, self._records - a))
+
+    def _notes_in(self, part: NDArray[np.uint8], clocks: bool) -> list[Note]:
+        return [Note(n["at"], n["lasts"], n["text"]) for n in json.loads(self._engine.text("eeg_notes", *self._file, part, int(clocks)))]
+
+    def notes(self) -> list[Note]:
+        """All annotations, in recorded time. The first time, this reads the whole file."""
+        if self._notes is None:
+            found: list[Note] = []
+            if len(self.signals) < len(self.channels):
+                # The first record may start a fraction of a second after the time in the header.
+                # Of interrupted recordings the engine knows that already.
+                clocks = [] if self._interrupted else self._notes_in(self._read(0, 1), True)
+                base = clocks[0].at if clocks else 0.0
+                found = [Note(round(n.at - base, 9) if base else n.at, n.lasts, n.text) for part in self._pieces() for n in self._notes_in(part, False)]
+                found.sort(key=lambda n: n.at)
+            self._notes = found
+        return list(self._notes)
+
+    def stretches(self, text: str, notes: Sequence[Note] | None = None) -> list[tuple[float, float]]:
+        """When the annotations with this text hold, as start and end: for their own length, or until the next one.
+
+        ``notes`` are annotations from elsewhere, such as a scoring file.
+        """
+        given = as_json([asdict(n) for n in (self.notes() if notes is None else notes)])
+        got = self._engine.sized(np.float64, 1 << 10, "eeg_stretches", given, text.encode(), self.seconds)
+        return [(float(a), float(b)) for a, b in got.reshape(-1, 2)]
+
+    # Results
+
+    def spectrum(
+        self, channels: Which | Sequence[Which] | None = None, start: float = 0, stop: float | None = None, *,
+        during: str | None = None, notes: Sequence[Note] | None = None, segment: float = 4,
+        low: float = 0, high: float = 0, notch: float = 0, reference: Reference = None, without: Without | None = None,
+    ) -> Spectrum:
+        """Power per frequency (Welch, Hamming window, half overlap); by default of every voltage and the whole recording.
+
+        ``during`` keeps to the time while an annotation holds, of this file or of ``notes``. ``segment`` is in seconds.
+        The other options are those of ``samples``.
+        """
+        lines = self._voltages(channels)
+        rate, (refs, average), end = self._one_rate(lines), self._against(reference), self._end(start, stop)
+        look = self._look(low, high, notch, average, without)
+        if not 0 < segment < math.inf:
+            raise ValueError("segment has to be above 0")
+        w = Welch([l.label for l in lines], rate, float(segment))
+        spans = [(float(start), end)] if during is None else [(max(a, start), min(b, end)) for a, b in self.stretches(during, notes)]
+        # No segment may run across a pause.
+        for a, b in ((max(a, c), min(b, d)) for a, b in spans for c, d in self.runs()):
+            if b <= a:
+                continue
+            for c, d in self._engine.sized(np.float64, 1 << 10, "eeg_pieces", a, b, rate, w.n).reshape(-1, 2):
+                w.add(self._values(lines, refs, float(c), float(d), look))
+        return w.result()
+
+    def epochs(
+        self, events: str | Sequence[str], channels: Which | Sequence[Which] | None = None, *,
+        before: float = 0.2, after: float = 0.8, baseline: Baseline = "before", reject: float = 0, notes: Sequence[Note] | None = None,
+        low: float = 0, high: float = 0, notch: float = 0, reference: Reference = None, without: Without | None = None,
+    ) -> Epochs:
+        """The time around every annotation with one of these texts, by default of every voltage.
+
+        ``before`` and ``after`` are in seconds, both ends included. The mean over ``baseline``, from one time to another
+        around the event, is taken away from every line; by default over the time before the event, and None leaves the
+        lines as they are. ``reject`` drops an epoch in which a voltage varies by more than this from peak to peak, in
+        µV; 0 is off. ``notes`` are annotations from elsewhere. The other options are those of ``samples``.
+        """
+        refs, average = self._against(reference)
+        cut = Cut(events, before, after, baseline, reject, notes, refs, self._look(low, high, notch, average, without))
+        return cut_epochs(self, self._voltages(channels), cut)
+
+    def average(
+        self, events: str | Sequence[str], channels: Which | Sequence[Which] | None = None, *,
+        before: float = 0.2, after: float = 0.8, baseline: Baseline = "before", reject: float = 0, notes: Sequence[Note] | None = None,
+        low: float = 0, high: float = 0, notch: float = 0, reference: Reference = None, without: Without | None = None,
+    ) -> Average:
+        """The mean of those epochs (ERP) and its standard error. Takes the options of ``epochs``, but only a part of the
+        epochs is in memory at a time."""
+        refs, average = self._against(reference)
+        cut = Cut(events, before, after, baseline, reject, notes, refs, self._look(low, high, notch, average, without))
+        return average_epochs(self, self._voltages(channels), cut)
+
+    def ica(
+        self, channels: Which | Sequence[Which] | None = None, start: float = 0, stop: float | None = None, *,
+        components: int = 0, seed: int = 1, eog: Which | Sequence[Which] | None = None, ecg: Which | Sequence[Which] | None = None,
+        low: float = 1, high: float = 0, notch: float = 0, reference: Reference = None,
+    ) -> Ica:
+        """Take the recording apart into independent components (FastICA), by default all head electrodes above 1 Hz.
+
+        ``components`` is the most to look for; 0 is as many as there are. ``eog`` and ``ecg`` name channels that show
+        the eyes and the heart; without them the names decide. To see the recording without blinks, give the other
+        methods ``without=(ica, ica.blinks.found)``. The other options are those of ``samples``.
+        """
+        lines = self._lines([c for c in self.signals if c.kind in ("scalp", "bipolar")] or [c for c in self.signals if c.kind == "volts"]) if channels is None else self._lines(channels)
+        named = [None if c is None else self._lines(c) for c in (eog, ecg)]
+        return take_apart(self, lines, reference, float(start), self._end(start, stop), components, (low, high, notch), seed, *named)
+
+    def svg(
+        self, channels: Which | Sequence[Which] | None = None, start: float = 0, stop: float | None = None, *,
+        width: int = 1200, row: int = 32, scale: float = 100, negative_up: bool = True,
+        low: float = 0, high: float = 0, notch: float = 0, reference: Reference = None, without: Without | None = None,
+    ) -> str:
+        """A page of traces as SVG text, by default of 10 seconds. ``scale`` is in microvolts per row, ``width`` and
+        ``row`` in pixels. The other options are those of ``samples``, but the sample rates may differ."""
+        lines, (refs, average) = self._lines(channels), self._against(reference)
+        end = self._end(start, start + 10 if stop is None else stop)
+        look = self._look(low, high, notch, average, without)
+        first, count = self._plan(start, end, look)
+        page = np.array([start, end, width, row, scale, negative_up], np.float64)
+        notes = as_json([asdict(n) for n in self.notes() if start <= n.at <= end])
+        return self._engine.text("eeg_svg", *self._file, self._read(first, count), first, _chosen(lines), refs, look, page, notes)
+
+    def deidentify(self, path: str | os.PathLike[str], *, keep_date: bool = False, remove_notes: bool = False) -> None:
+        """Write a copy without patient, staff, equipment and date in its header. Annotations stay unless ``remove_notes``.
+        EDF and BDF only."""
+        if self._source.is_at(path):
+            raise ValueError("the copy can't take the place of the recording itself")
+        head = np.zeros(self._header, np.uint8)
+        self._engine.call("eeg_clean_header", *self._file, int(keep_date), Out(head))
+        with builtins.open(path, "wb") as f:
+            f.write(head.tobytes())
+            for part in self._pieces():
+                if remove_notes:
+                    part = part.copy()
+                    self._engine.call("eeg_clean_notes", *self._file, Out(part))
+                f.write(part.tobytes())
+
+    def to_mne(
+        self, channels: Which | Sequence[Which] | None = None, start: float = 0, stop: float | None = None, *,
+        low: float = 0, high: float = 0, notch: float = 0, reference: Reference = None, without: Without | None = None,
+    ) -> mne.io.RawArray:
+        """The samples as an ``mne.io.RawArray`` in volts, with channel types, annotations and measurement date.
+
+        Takes the options of ``samples``. Needs MNE: ``pip install "bleeg[mne]"``.
+        """
+        from ._mne import to_mne
+
+        lines = self._lines(channels)
+        return to_mne(self, lines, self.samples(lines, start, stop, low=low, high=high, notch=notch, reference=reference, without=without))

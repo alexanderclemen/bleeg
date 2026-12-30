@@ -1,4 +1,4 @@
-<input id="pick" type="file" accept=".edf,.bdf,.rec,.EDF,.BDF,.REC" hidden>
+<input id="pick" type="file" accept=".edf,.bdf,.rec,.vhdr,.vmrk,.eeg,.EDF,.BDF,.REC,.VHDR,.VMRK,.EEG" multiple hidden>
 <header id="top" hidden>
   <div id="file"><div id="name"></div><div id="facts"></div></div>
   <label>Seconds shown<select id="win"><option>2<option>5<option selected>10<option>15<option>20<option>30<option>60</select></label>
@@ -8,13 +8,14 @@
   <label>Mains filter<select id="notch"><option value="0">Off<option value="50" selected>50 Hz<option value="60">60 Hz</select></label>
   <label>Montage<select id="montage"></select></label>
   <label>Up means<select id="up"><option value="-1" selected>Negative<option value="1">Positive</select></label>
-  <button id="analyse">Spectrum</button>
+  <button id="analyse">Analyse</button>
   <button id="again">Open file</button>
 </header>
 <div id="say" role="status" hidden></div>
+<div id="cleaned" role="status" hidden><span id="cleanedsay"></span><button id="uncleaned">Put back</button></div>
 <div id="start">
   <h1>EEG viewer</h1>
-  <p>Open an EDF, EDF+ or BDF recording, or drop one here. It is read on this computer and sent nowhere.</p>
+  <p>Open an EDF, EDF+ or BDF recording, or drop one here. A BrainVision recording is three files (.vhdr, .vmrk, .eeg): choose or drop them together. Everything is read on this computer and sent nowhere.</p>
   <div><button class="main" id="open">Open a recording</button><button id="try">Try a made-up example</button></div>
   <p>For looking at data, not for diagnosis.</p>
 </div>
@@ -32,8 +33,22 @@
 </footer>
 <div id="tip" hidden></div>
 <dialog id="lab" aria-labelledby="labname">
-  <div class="labhead"><h1 id="labname">Power spectrum</h1><label>Over<select id="over"></select></label><button id="shut">Close</button></div>
-  <div class="labplot"><canvas id="plot" role="img" aria-label="Power per frequency, one line per channel; the table below has the numbers"></canvas></div>
-  <div class="labnote"><span id="point"></span><span id="labsay" role="status"></span></div>
-  <div class="labtable"><table id="bands"></table></div>
+  <div class="labhead">
+    <h1 id="labname">Analyse</h1>
+    <fieldset class="views"><legend>What to analyse</legend><label><input type="radio" name="view" value="spectrum" checked><span>Spectrum</span></label><label><input type="radio" name="view" value="average"><span>Average</span></label><label><input type="radio" name="view" value="ica"><span>ICA</span></label></fieldset>
+    <button id="shut">Close</button>
+  </div>
+  <div class="ask" data-view="spectrum"><label>Over<select id="over"></select></label></div>
+  <div class="ask" data-view="average" hidden>
+    <label>Around<select id="event"></select></label>
+    <label>Compared with<select id="versus"></select></label>
+    <label>Seconds before<input id="before" type="number" min="0" max="60" step="0.1" value="0.2"></label>
+    <label>Seconds after<input id="after" type="number" min="0" max="60" step="0.1" value="0.8"></label>
+    <label title="Peak to peak, in any channel">Drop above, µV<input id="reject" type="number" min="0" step="10" placeholder="Off"></label>
+    <button id="test" hidden>Test the difference</button>
+  </div>
+  <div class="ask" data-view="ica" hidden><button id="find">Find components</button><span id="spent" aria-hidden="true"></span><button id="cut" hidden>Remove from the traces</button><button id="uncut" hidden>Put back</button></div>
+  <div id="graph" data-view="spectrum average"><div class="labplot"><canvas id="plot" tabindex="0" role="slider"></canvas></div><div id="maps"></div></div>
+  <div class="labnote"><span id="legend"></span><span id="point"></span><span id="labsay" role="status"></span></div>
+  <div class="labtable"><table id="table"></table></div>
 </dialog>

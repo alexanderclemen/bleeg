@@ -1,0 +1,47 @@
+namespace bleeg
+
+const TEN_TWENTY: [str; 19] = ["Fp1", "Fp2", "F7", "F3", "Fz", "F4", "F8", "T7", "C3", "Cz", "C4", "T8", "P7", "P3", "Pz", "P4", "P8", "O1", "O2"]
+
+test "the field passes through every electrode and follows a smooth one" {
+    let at: Vec<(f64, f64, f64)> = []
+    let values: Vec<f64> = []
+    for n in TEN_TWENTY {
+        let (x, y, z) = place(n) ?? (0.0, 0.0, 1.0)
+        let d = on_sphere(x, y, z)
+        at.push(d)
+        values.push(3.0 + 10.0 * d.0 - 5.0 * d.1 * d.2)
+    }
+    let f = spline(at, values)
+    for i in 0..at.len() { assert((f.value(at[i].0, at[i].1, at[i].2) - values[i]).abs() < 1e-8) }
+    for n in ["FCz", "C1", "CP4", "POz", "F6"] {
+        let (x, y, z) = place(n) ?? (0.0, 0.0, 1.0)
+        let d = on_sphere(x, y, z)
+        assert((f.value(d.0, d.1, d.2) - (3.0 + 10.0 * d.0 - 5.0 * d.1 * d.2)).abs() < 0.3)
+    }
+}
+
+test "a map is drawn from any values, or says why not" {
+    let names: Vec<str> = TEN_TWENTY.to_vec()
+    let flat: Vec<f64> = Vec.filled(19, 0.1)
+    for power in [false, true] {
+        for v in [0.0f64, 0.1, -4.0, 1e90, 1e-90] {
+            let values: Vec<f64> = Vec.filled(19, v)
+            let s = topography(values, names, Map { power: power }) catch { _ => "" }
+            assert(s.ends_with("</svg>\n") && !s.contains("NaN") && !s.contains("nan") && !s.contains("inf"))
+            values[3] = std.f64.NAN
+            values[4] = 2.0
+            let t = topography(values, names, Map { power: power, title: "<a>" }) catch { _ => "" }
+            assert(t.contains("&lt;a&gt;") && !t.contains("NaN") && !t.contains("nan") && !t.contains(">F3 "))
+        }
+    }
+    let two: Vec<str> = ["C3", "T7", "T3"]
+    let why = ""
+    let _ = topography([1.0, 2.0, 3.0], two, Map {}) catch { e => { why = e.message(); "" } }
+    assert(why == Bad.NoPlaces.message())
+    let _ = topography(flat, names, Map { low: 2.0, high: 1.0 }) catch { e => { why = e.message(); "" } }
+    assert(why == Bad.BadMap.message())
+}
+
+test "numbers on the scale" {
+    assert(brief(0.0) == "0" && brief(0.3) == "0.3" && brief(-12.345) == "-12.3" && brief(1234.5) == "1235")
+}

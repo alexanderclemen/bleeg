@@ -1,7 +1,7 @@
 // Calls into the Blood engine. Everything is copied in and freed again after each call.
 let booting = null, engine = null;
 
-const NAMES = ['not-edf', 'cut-short', 'bad-header', 'interrupted', 'no-data', 'bad-window', 'too-small', 'mixed-rates'];
+const NAMES = ['not-edf', 'cut-short', 'bad-header', 'interrupted', 'no-data', 'bad-window', 'too-small', 'mixed-rates', 'bad-epoch', 'no-places', 'bad-map', 'too-few', 'bad-shape', 'overlap', 'flat', 'not-signals', 'odd-layout', 'averages', 'wrong-length', 'not-markers', 'only-edf'];
 /** The only error that the library throws for a file it can't handle. `message` is fit to show to a person. */
 export class EegError extends Error {
   constructor(code, message, cause) { super(message, cause && { cause }); this.name = 'EegError'; this.code = code; }

@@ -1,12 +1,24 @@
 // The packed library in Node: node --test js/test/library.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { open, openSample, EegError, BANDS } from '../dist/index.js';
+import { open, openSample, EegError, BANDS, place, neighbours, topography, tTest, fdr, clusterTest } from '../dist/index.js';
 
 const bytes = async blob => new Uint8Array(await blob.arrayBuffer());
 /** The example as bytes: cleaning with everything kept is the shortest way to a copy, so only its header differs. */
 const example = async () => bytes(await (await openSample()).deidentify({ keepDate: true }));
 const text = (d, a, n) => new TextDecoder().decode(d.subarray(a, a + n)).trim();
+const HEAD = 5632, SIZE = 10304;
+/** The example's first records as an interrupted recording, with the start and the annotations of each: '+30', or '+30|+30.5=text'. */
+function interrupted(d, starts) {
+  const out = d.slice(0, HEAD + SIZE * starts.length), put = (s, at) => out.set(new TextEncoder().encode(s), at);
+  put('EDF+D', 192); put(String(starts.length).padEnd(8), 236);
+  starts.forEach((s, k) => {
+    const at = HEAD + k * SIZE + SIZE - 64, [start, ...notes] = s.split('|');
+    out.fill(0, at, at + 64);
+    put(`${start}\x14\x14\0${notes.map(n => `${n.replace('=', '\x14')}\x14\0`).join('')}`, at);
+  });
+  return out;
+}
 
 test('the example opens with its channels, length and annotations', async () => {
   const r = await openSample();
@@ -75,6 +87,60 @@ test('spectra and bands, for the whole recording and while an annotation holds',
   await assert.rejects(r.spectrum({ to: 2 }), { code: 'too-short' });
 });
 
+test('epochs around annotations', async () => {
+  const r = await openSample(), channels = ['O1', 'Cz'];
+  const e = await r.epochs({ events: ['Eyes closed', 'Eyes open'], channels, before: 0.25, after: 0.5 });
+  assert.equal(e.count, 3);
+  assert.equal(e.times.length, 193);
+  assert.equal(e.times[0], -0.25);
+  assert.equal(e.times[192], 0.5);
+  assert.deepEqual(e.lines.map(l => l.unit), ['µV', 'µV']);
+  assert.deepEqual(e.kept, [{ at: 0.5, text: 'Eyes open' }, { at: 30, text: 'Eyes closed' }, { at: 75, text: 'Eyes open' }]);
+  // The second epoch's second line, against the samples themselves less the mean up to and with the event.
+  const [, { values }] = await r.samples({ channels, from: 29.75, to: 30.501 }), base = values.subarray(0, 65).reduce((s, v) => s + v, 0) / 65;
+  assert.equal(values.length, 193);
+  values.forEach((v, i) => assert.ok(Math.abs(v - base - e.data[(1 * 2 + 1) * 193 + i]) < 1e-9));
+  const plain = await r.epochs({ events: 'Eyes closed', channels, before: 0.25, after: 0.5, baseline: null });
+  assert.deepEqual(plain.data.subarray(193), values);
+});
+
+test('epochs that don\'t fit or vary too much are dropped with a reason', async () => {
+  const r = await openSample(), events = ['Eyes closed', 'Eyes open'], channels = ['O1'];
+  assert.deepEqual((await r.epochs({ events, channels, before: 1 })).dropped, [{ at: 0.5, text: 'Eyes open', why: 'outside' }]);
+  const all = await r.epochs({ events, channels }), size = all.times.length;
+  const spread = k => { const v = all.data.subarray(k * size, (k + 1) * size); return Math.max(...v) - Math.min(...v); };
+  const limit = (spread(1) + Math.max(spread(0), spread(2))) / 2, some = await r.epochs({ events, channels, reject: limit });
+  assert.deepEqual(some.dropped, [0, 1, 2].filter(k => spread(k) > limit).map(k => ({ ...all.kept[k], why: 'too-large' })));
+  assert.equal(some.count + some.dropped.length, 3);
+  assert.ok(some.count > 0 && some.dropped.length > 0);
+  await assert.rejects(r.epochs({ events: 'Nothing' }), { code: 'not-found' });
+  await assert.rejects(r.epochs(), { code: 'not-found' });
+  await assert.rejects(r.epochs({ events, before: 0.2, after: -0.5 }), { code: 'bad-epoch' });
+  await assert.rejects(r.epochs({ events, baseline: [-3, 0] }), { code: 'bad-epoch' });
+  await assert.rejects(r.epochs({ events, reject: NaN }), { code: 'bad-epoch' });
+});
+
+test('an average is the mean of its epochs, however they are loaded', async () => {
+  // So far apart that with these filters each is loaded by itself; the last one reaches past the end.
+  const r = await openSample(), notes = Array.from({ length: 40 }, (_, i) => ({ at: 3 * i + 2.3, lasts: 0, text: 'x' }));
+  const how = { events: 'x', notes, low: 5, high: 40, reference: 'average' }, e = await r.epochs(how), a = await r.average(how), n = e.count, each = e.lines.length * e.times.length;
+  assert.equal(n, 39);
+  assert.deepEqual(a.dropped, [{ at: 119.3, text: 'x', why: 'outside' }]);
+  assert.equal(a.count, n);
+  for (let i = 0; i < each; i += 97) {
+    let sum = 0, squares = 0;
+    for (let k = 0; k < n; k++) sum += e.data[k * each + i];
+    for (let k = 0; k < n; k++) squares += (e.data[k * each + i] - sum / n) ** 2;
+    assert.ok(Math.abs(a.mean[i] - sum / n) < 1e-9);
+    assert.ok(Math.abs(a.error[i] - Math.sqrt(squares / (n - 1) / n)) < 1e-9);
+  }
+  const one = await r.average({ events: 'Eyes closed' }), none = await r.average({ events: 'Eyes closed', reject: 1e-3 });
+  assert.equal(one.count, 1);
+  assert.ok(one.error.every(Number.isNaN) && one.mean.every(Number.isFinite));
+  assert.equal(none.count, 0);
+  assert.ok(none.mean.length === one.mean.length && none.mean.every(Number.isNaN));
+});
+
 test('a cleaned copy has the same samples and no person', async () => {
   const r = await openSample(), d = await bytes(await r.deidentify({ removeNotes: true })), c = await open(d);
   assert.equal(text(d, 8, 80), 'X X X X');
@@ -86,18 +152,138 @@ test('a cleaned copy has the same samples and no person', async () => {
   assert.equal((await (await open(await r.deidentify())).notes()).length, 3);
 });
 
+test('the average reference takes every head electrode, however few are asked for', async () => {
+  const r = await openSample(), at = { from: 10, to: 12, reference: 'average' }, heads = r.signals.filter(c => c.kind === 'scalp');
+  const [one] = await r.samples({ channels: ['Cz'], ...at }), all = await r.samples({ channels: heads, ...at }), raw = await r.samples({ channels: heads, from: 10, to: 12 });
+  assert.deepEqual(one.values, all[heads.findIndex(c => c.name === 'Cz')].values);
+  const few = heads.slice(0, 3), [fp1] = await r.samples({ channels: ['Fp1'], from: 10, to: 12, reference: few });
+  assert.ok(fp1.values.every((v, i) => Math.abs(v - raw[0].values[i] + (raw[0].values[i] + raw[1].values[i] + raw[2].values[i]) / 3) < 1e-9));
+});
+
 test('a page becomes SVG', async () => {
   const s = await (await openSample()).toSVG({ from: 28, to: 38, low: 0.5, high: 70, notch: 50 });
   assert.match(s, /^<svg [^]*Eyes closed[^]*<\/svg>\n$/);
   assert.equal(s.match(/stroke-linejoin/g).length, 20);
 });
 
+test('t-tests and false discovery rates', async () => {
+  const a = { data: [1, 5, 0, 2, 5, 1, 3, 5, 1, 4, 5, 2, 5, 5, 1], count: 5, size: 3 };
+  const one = await tTest(a);
+  assert.ok(Math.abs(one.t[0] - Math.sqrt(18)) < 1e-14 && Math.abs(one.p[0] - 0.0132355995636823) < 1e-15 && one.df[0] === 4);
+  assert.deepEqual([one.t[1], one.p[1], one.df[1]], [NaN, NaN, NaN]);
+  const pairs = await tTest(a, { ...a, data: a.data.map((x, i) => i % 3 ? x : 2 * x) }, { paired: true });
+  assert.ok(Math.abs(pairs.t[0] + Math.sqrt(18)) < 1e-14 && Number.isNaN(pairs.t[2]));
+  assert.equal((await tTest(a, { data: [3, 1, 0, 3, 2, 2], count: 2, size: 3 })).t[0], 0);
+  assert.deepEqual([...await fdr([0.5, NaN, 0.01, 0.25])], [0.5, NaN, 0.03, 0.375]);
+  await assert.rejects(tTest({ data: [1, 2], count: 1, size: 2 }), { code: 'too-few' });
+  await assert.rejects(tTest({ data: [1, 2, 3], count: 2, size: 2 }), { code: 'bad-shape' });
+  await assert.rejects(fdr([2]), { code: 'bad-shape' });
+});
+
+test('clusters across time and neighbouring lines', async () => {
+  // Three lines of twenty samples in ten measurements: noise, and in lines 0 and 1 a rise from sample 5 to 9.
+  const count = 10, size = 60, data = Float64Array.from({ length: count * size }, (_, i) => {
+    const sample = i % 20, line = Math.floor(i % size / 20);
+    return Math.sin(i * i * 0.7 + i) + (line < 2 && sample >= 5 && sample < 10 ? 3 : 0);
+  });
+  const a = { data, count, size }, r = await clusterTest(a, null, { lines: 3, neighbours: [[0, 1], [1, 2]], threshold: 4 });
+  assert.deepEqual([r.exact, r.permutations, r.threshold], [true, 512, 4]);
+  const [c] = r.clusters;
+  assert.deepEqual([c.lines, c.from, c.to, c.members.length], [[0, 1], 5, 10, 10]);
+  assert.equal(c.p, 1 / 512);
+  assert.ok(Math.abs(c.mass - c.members.reduce((s, i) => s + r.t[i], 0)) < 1e-10);
+  assert.equal((await clusterTest(a, null, { lines: 3, threshold: 4 })).clusters.length, 2);
+  const how = { permutations: 200, seed: 5 }, b = { data: data.map(x => -x), count, size };
+  const two = await clusterTest(a, b, how);
+  assert.equal(two.exact, false);
+  assert.ok(two.clusters[0].mass > 0 && two.clusters[0].p >= 1 / 200);
+  assert.deepEqual(two, await clusterTest(a, b, how));
+  await assert.rejects(clusterTest(a, null, { lines: 7 }), { code: 'bad-shape' });
+  await assert.rejects(clusterTest(a, null, { lines: 3, neighbours: [[0, 3]] }), { code: 'bad-shape' });
+  await assert.rejects(clusterTest(a, null, { permutations: -1 }), { code: 'bad-shape' });
+  // 2.5 lines would be taken for 2, and line numbers and times be wrong.
+  await assert.rejects(clusterTest(a, null, { lines: 2.5 }), { code: 'bad-shape' });
+  const typed = await clusterTest(a, null, { lines: 3, neighbours: [Uint32Array.of(0, 1), Uint32Array.of(1, 2)], threshold: 4 });
+  assert.deepEqual(typed.clusters, r.clusters);
+});
+
+test('an interrupted recording counts recorded time and keeps its runs apart', async () => {
+  const d = await example(), seconds = (a, b) => Array.from({ length: b - a }, (_, k) => `+${a + k}`);
+  const late = seconds(200, 210); late[3] += '|+203.5=Eyes closed|+100=in between';
+  const r = await open(interrupted(d, [...seconds(0, 10), ...late])), whole = await openSample();
+  assert.equal(r.seconds, 20);
+  assert.deepEqual(r.pauses, [{ at: 10, lasts: 190 }]);
+  assert.deepEqual(r.runs(), [[0, 10], [10, 20]]);
+  assert.deepEqual(r.runs(256), [[0, 2560], [2560, 5120]]);
+  assert.deepEqual([0, 9.5, 10, 12].map(t => r.elapsed(t)), [0, 9.5, 200, 202]);
+  assert.deepEqual((await r.notes()).map(n => [n.at, n.text]), [[10, 'in between'], [13.5, 'Eyes closed']]);
+  // The samples are those of the example's first 20 seconds, and up to the pause filters see nothing behind it.
+  const all = { channels: ['O1', 'ECG'] }, how = { ...all, low: 1, high: 30, notch: 50 };
+  assert.deepEqual(await r.samples(all), await whole.samples({ ...all, to: 20 }));
+  const first = await open(interrupted(d, seconds(0, 10))), [a, b] = await r.samples({ ...how, to: 10 }), [x, y] = await first.samples(how);
+  assert.deepEqual([a.values, b.values], [x.values, y.values]);
+  assert.notDeepEqual(a.values, (await whole.samples({ ...how, to: 10 }))[0].values);
+  // Four segments of 4 s in each run, where 20 s in one piece would hold nine.
+  const [s] = await r.spectrum({ channels: ['O1'] });
+  assert.equal(s.segments, 8);
+  assert.match(await r.toSVG({ from: 5, to: 15 }), /Pause of 0:03:10/);
+  const clean = await open(await r.deidentify({ removeNotes: true }));
+  assert.deepEqual(clean.pauses, r.pauses);
+  assert.deepEqual(await clean.notes(), []);
+});
+
+test('EDF+D without a pause is a continuous recording', async () => {
+  const d = await example(), marked = d.slice(); marked.set(new TextEncoder().encode('EDF+D'), 192);
+  const r = await open(marked), c = await open(d), how = { from: 20, to: 40, low: 1 };
+  assert.deepEqual(r.pauses, []);
+  assert.deepEqual(r.runs(), [[0, 120]]);
+  assert.deepEqual(await r.notes(), await c.notes());
+  assert.deepEqual(await r.samples(how), await c.samples(how));
+});
+
 test('files that can\'t be read say why, and the next one still opens', async () => {
   const d = await example();
-  const paused = d.slice(); paused.set(new TextEncoder().encode('EDF+D'), 192);
-  for (const [bad, code] of [[new Uint8Array(10), 'not-edf'], [d.slice(0, 1000), 'cut-short'], [d.slice(0, 5632), 'no-data'], [paused, 'interrupted']]) {
+  const timeless = interrupted(d, ['+0', '+1', '', '+30']), mixed = interrupted(d, ['+0', '+30', '+1']);
+  for (const [bad, code] of [[new Uint8Array(10), 'not-edf'], [d.slice(0, 1000), 'cut-short'], [d.slice(0, 5632), 'no-data'], [timeless, 'interrupted'], [mixed, 'overlap']]) {
     await assert.rejects(open(bad), e => e instanceof EegError && e.code === code && e.message.length > 20);
   }
   assert.equal((await open(d.slice(0, 5632 + 10304 * 3 + 50))).cutShort, true);
   assert.equal((await openSample()).signals.length, 20);
+});
+
+test('electrodes have places and neighbours', async () => {
+  const cz = await place('EEG Cz-Ref');
+  assert.ok(Math.abs(cz.x) < 0.002 && cz.z > 0.09);
+  assert.deepEqual(await place('T3'), await place('t7'));
+  assert.equal(await place('ECG'), null);
+  assert.deepEqual(await neighbours(['Cz', 'ECG', 'Fz', 'C4', 'Pz', 'C3']), [[0, 2], [0, 3], [0, 4], [0, 5], [2, 3], [2, 5], [3, 4], [4, 5]]);
+  assert.deepEqual(await neighbours([]), []);
+  assert.deepEqual(await neighbours(['A1', 'A2', 'A3', 'C3', 'C4']), []);
+});
+
+test('maps of the head', async () => {
+  const names = ['Fz', 'C3', 'Cz', 'C4', 'Pz', 'ECG'], values = [1, -2, 0.5, 2, 1.5, 900];
+  const svg = await topography(values, names, { title: 'a < b', unit: 'µV' });
+  assert.match(svg, /^<svg [^]*<\/svg>\n$/);
+  assert.match(svg, /a &lt; b/);
+  assert.match(svg, />-2<[^]*>2<[^]*>0<[^]*>µV</);
+  assert.equal(svg.match(/<title>/g).length, 5);
+  assert.match(await topography(values, names, { limit: 7 }), />-7<[^]*>7</);
+  assert.match(await topography([1, 2, 3, 4, NaN, 5], names, { kind: 'power' }), />1<[^]*>4</);
+  assert.match(await topography(values, names, { kind: 'power', limit: [3, 9] }), />3<[^]*>9</);
+  await assert.rejects(topography([1, 2], ['Cz', 'ECG']), { code: 'no-places' });
+  await assert.rejects(topography(values, names, { size: 5 }), { code: 'bad-map' });
+  await assert.rejects(topography(values, names, { limit: 0 }), { code: 'bad-map' });
+  await assert.rejects(topography([1], names), { code: 'too-small' });
+});
+
+test('an annotation keeps its sample when the first record starts late', async () => {
+  const d = await example(), put = (k, text) => {
+    const b = d.subarray(HEAD + (k + 1) * SIZE - 64, HEAD + (k + 1) * SIZE);
+    b.fill(0); b.set(new TextEncoder().encode(text));
+  };
+  put(0, '+0.25\x14\x14\0');
+  // 8.204 - 0.25 is 7.954000000000001 in floating point.
+  put(8, '+8.25\x14\x14\0+8.204\x14x\x14\0');
+  assert.equal((await (await open(d)).notes())[0].at, 7.954);
 });

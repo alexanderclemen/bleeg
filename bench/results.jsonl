@@ -1,38 +1,57 @@
-{"file": "chb01_03.edf", "job": "window", "tool": "bleeg", "ms": 0.67, "least": 0.57, "most": 1.96, "peak_mb": 15}
-{"file": "chb01_03.edf", "job": "window", "tool": "mne", "ms": 2.69, "least": 2.36, "most": 2.94, "peak_mb": 63}
-{"file": "chb01_03.edf", "job": "window", "tool": "pyedflib", "ms": 2.66, "least": 2.49, "most": 3.74, "peak_mb": 31}
-{"file": "chb01_03.edf", "job": "window", "tool": "edfio", "ms": 0.72, "least": 0.59, "most": 1.22, "peak_mb": 35}
-{"file": "chb01_03.edf", "job": "read", "tool": "bleeg", "ms": 122.8, "least": 119.33, "most": 140.43, "peak_mb": 208}
-{"file": "chb01_03.edf", "job": "read", "tool": "mne", "ms": 122.26, "least": 119.72, "most": 125.11, "peak_mb": 254}
-{"file": "chb01_03.edf", "job": "read", "tool": "pyedflib", "ms": 847.88, "least": 827.89, "most": 867.85, "peak_mb": 192}
-{"file": "chb01_03.edf", "job": "read", "tool": "edfio", "ms": 124.18, "least": 89.8, "most": 130.78, "peak_mb": 288}
-{"file": "chb01_03.edf", "job": "filter", "tool": "bleeg", "ms": 299.12, "least": 296.43, "most": 305.51, "peak_mb": 236}
-{"file": "chb01_03.edf", "job": "filter", "tool": "mne", "ms": 908.75, "least": 879.37, "most": 930.57, "peak_mb": 356}
-{"file": "chb01_03.edf", "job": "default", "tool": "mne", "ms": 616.52, "least": 588.56, "most": 641.65, "peak_mb": 448}
-{"file": "chb01_03.edf", "job": "start", "tool": "bleeg", "ms": 16.8}
-{"file": "chb01_03.edf", "job": "start", "tool": "mne", "ms": 1067.7}
-{"file": "S001R04.edf", "job": "window", "tool": "bleeg", "ms": 1.04, "least": 0.94, "most": 2.06, "peak_mb": 15}
-{"file": "S001R04.edf", "job": "window", "tool": "mne", "ms": 6.24, "least": 5.88, "most": 6.72, "peak_mb": 65}
-{"file": "S001R04.edf", "job": "window", "tool": "pyedflib", "ms": 5.26, "least": 5.02, "most": 5.39, "peak_mb": 32}
-{"file": "S001R04.edf", "job": "window", "tool": "edfio", "ms": 1.31, "least": 1.27, "most": 1.88, "peak_mb": 34}
-{"file": "S001R04.edf", "job": "read", "tool": "bleeg", "ms": 2.81, "least": 2.61, "most": 3.13, "peak_mb": 15}
-{"file": "S001R04.edf", "job": "read", "tool": "mne", "ms": 10.99, "least": 9.72, "most": 13.03, "peak_mb": 78}
-{"file": "S001R04.edf", "job": "read", "tool": "pyedflib", "ms": 54.94, "least": 52.28, "most": 56.36, "peak_mb": 41}
-{"file": "S001R04.edf", "job": "read", "tool": "edfio", "ms": 7.62, "least": 6.87, "most": 9.73, "peak_mb": 49}
-{"file": "S001R04.edf", "job": "filter", "tool": "bleeg", "ms": 13.34, "least": 11.16, "most": 13.66, "peak_mb": 15}
-{"file": "S001R04.edf", "job": "filter", "tool": "mne", "ms": 79.97, "least": 78.42, "most": 81.18, "peak_mb": 150}
-{"file": "S001R04.edf", "job": "default", "tool": "mne", "ms": 58.36, "least": 53.31, "most": 72.07, "peak_mb": 130}
-{"file": "S001R04.edf", "job": "start", "tool": "bleeg", "ms": 16.8}
-{"file": "S001R04.edf", "job": "start", "tool": "mne", "ms": 1201.9}
-{"file": "SC4001E0-PSG.edf", "job": "window", "tool": "bleeg", "ms": 0.58, "least": 0.49, "most": 1.49, "peak_mb": 15}
-{"file": "SC4001E0-PSG.edf", "job": "window", "tool": "mne", "ms": 2.65, "least": 2.5, "most": 3.38, "peak_mb": 109}
-{"file": "SC4001E0-PSG.edf", "job": "window", "tool": "pyedflib", "ms": 0.14, "least": 0.14, "most": 0.18, "peak_mb": 31}
-{"file": "SC4001E0-PSG.edf", "job": "window", "tool": "edfio", "ms": 0.25, "least": 0.2, "most": 0.33, "peak_mb": 33}
-{"file": "SC4001E0-PSG.edf", "job": "read", "tool": "bleeg", "ms": 111.94, "least": 110.86, "most": 123.84, "peak_mb": 266}
-{"file": "SC4001E0-PSG.edf", "job": "read", "tool": "mne", "ms": 1335.41, "least": 1262.15, "most": 1418.5, "peak_mb": 987}
-{"file": "SC4001E0-PSG.edf", "job": "read", "tool": "pyedflib", "ms": 899.22, "least": 866.85, "most": 931.36, "peak_mb": 215}
-{"file": "SC4001E0-PSG.edf", "job": "read", "tool": "edfio", "ms": 125.46, "least": 120.88, "most": 152.9, "peak_mb": 367}
-{"file": "SC4001E0-PSG.edf", "job": "filter", "tool": "bleeg", "ms": 504.82, "least": 498.83, "most": 515.11, "peak_mb": 509}
-{"file": "SC4001E0-PSG.edf", "job": "filter", "tool": "mne", "ms": 3445.04, "least": 3321.84, "most": 3705.36, "peak_mb": 989}
-{"file": "SC4001E0-PSG.edf", "job": "default", "tool": "mne", "ms": 2853.83, "least": 2648.65, "most": 3128.35, "peak_mb": 1109}
-{"file": "SC4001E0-PSG.edf", "job": "start", "tool": "mne", "ms": 1165.2}
+{"file": "chb01_03.edf", "job": "window", "tool": "bleeg", "ms": 0.89, "least": 0.72, "most": 2.07, "peak_mb": 16}
+{"file": "chb01_03.edf", "job": "window", "tool": "mne", "ms": 4.15, "least": 3.84, "most": 5.41, "peak_mb": 77}
+{"file": "chb01_03.edf", "job": "window", "tool": "pyedflib", "ms": 3.25, "least": 3.04, "most": 4.24, "peak_mb": 39}
+{"file": "chb01_03.edf", "job": "window", "tool": "edfio", "ms": 1.07, "least": 0.92, "most": 1.73, "peak_mb": 43}
+{"file": "chb01_03.edf", "job": "read", "tool": "bleeg", "ms": 130.59, "least": 114.76, "most": 247.86, "peak_mb": 208}
+{"file": "chb01_03.edf", "job": "read", "tool": "mne", "ms": 212.2, "least": 150.94, "most": 241.81, "peak_mb": 267}
+{"file": "chb01_03.edf", "job": "read", "tool": "pyedflib", "ms": 1140.73, "least": 1023.62, "most": 1596.51, "peak_mb": 200}
+{"file": "chb01_03.edf", "job": "read", "tool": "edfio", "ms": 125.83, "least": 122.42, "most": 205.7, "peak_mb": 298}
+{"file": "chb01_03.edf", "job": "filter", "tool": "bleeg", "ms": 459.8, "least": 438.9, "most": 624.59, "peak_mb": 236}
+{"file": "chb01_03.edf", "job": "filter", "tool": "mne", "ms": 1095.44, "least": 982.6, "most": 1256.0, "peak_mb": 379}
+{"file": "chb01_03.edf", "job": "default", "tool": "mne", "ms": 972.17, "least": 886.67, "most": 1175.74, "peak_mb": 468}
+{"file": "chb01_03.edf", "job": "spectrum", "tool": "bleeg", "ms": 619.3, "least": 541.84, "most": 935.04, "peak_mb": 208}
+{"file": "chb01_03.edf", "job": "spectrum", "tool": "mne", "ms": 1497.04, "least": 1321.19, "most": 1701.03, "peak_mb": 552}
+{"file": "chb01_03.edf", "job": "start", "tool": "bleeg", "ms": 18.2}
+{"file": "chb01_03.edf", "job": "start", "tool": "mne", "ms": 2320.2}
+{"file": "chb01_03.edf", "job": "start spectrum", "tool": "bleeg", "ms": 514.2}
+{"file": "chb01_03.edf", "job": "start spectrum", "tool": "mne", "ms": 3304.9}
+{"file": "S001R04.edf", "job": "window", "tool": "bleeg", "ms": 1.1, "least": 0.82, "most": 2.47, "peak_mb": 16}
+{"file": "S001R04.edf", "job": "window", "tool": "mne", "ms": 10.4, "least": 9.49, "most": 11.75, "peak_mb": 79}
+{"file": "S001R04.edf", "job": "window", "tool": "pyedflib", "ms": 6.92, "least": 6.68, "most": 7.15, "peak_mb": 39}
+{"file": "S001R04.edf", "job": "window", "tool": "edfio", "ms": 2.18, "least": 1.97, "most": 2.62, "peak_mb": 44}
+{"file": "S001R04.edf", "job": "read", "tool": "bleeg", "ms": 4.47, "least": 4.12, "most": 5.15, "peak_mb": 16}
+{"file": "S001R04.edf", "job": "read", "tool": "mne", "ms": 17.85, "least": 15.72, "most": 21.1, "peak_mb": 91}
+{"file": "S001R04.edf", "job": "read", "tool": "pyedflib", "ms": 69.9, "least": 68.29, "most": 85.09, "peak_mb": 49}
+{"file": "S001R04.edf", "job": "read", "tool": "edfio", "ms": 9.91, "least": 8.95, "most": 12.09, "peak_mb": 58}
+{"file": "S001R04.edf", "job": "filter", "tool": "bleeg", "ms": 15.68, "least": 15.06, "most": 20.94, "peak_mb": 16}
+{"file": "S001R04.edf", "job": "filter", "tool": "mne", "ms": 86.42, "least": 77.43, "most": 104.24, "peak_mb": 172}
+{"file": "S001R04.edf", "job": "default", "tool": "mne", "ms": 126.75, "least": 80.83, "most": 132.25, "peak_mb": 151}
+{"file": "S001R04.edf", "job": "spectrum", "tool": "bleeg", "ms": 33.69, "least": 31.85, "most": 52.74, "peak_mb": 16}
+{"file": "S001R04.edf", "job": "spectrum", "tool": "mne", "ms": 89.66, "least": 80.42, "most": 115.74, "peak_mb": 149}
+{"file": "S001R04.edf", "job": "average", "tool": "bleeg", "ms": 18.44, "least": 17.12, "most": 21.88, "peak_mb": 24}
+{"file": "S001R04.edf", "job": "average", "tool": "mne", "ms": 112.4, "least": 100.16, "most": 131.14, "peak_mb": 174}
+{"file": "S001R04.edf", "job": "clusters", "tool": "bleeg", "ms": 96.59, "least": 89.14, "most": 148.47, "peak_mb": 24}
+{"file": "S001R04.edf", "job": "clusters", "tool": "mne", "ms": 1739.63, "least": 1411.42, "most": 2309.93, "peak_mb": 172}
+{"file": "S001R04.edf", "job": "ica", "tool": "bleeg", "ms": 2332.38, "least": 2118.12, "most": 3819.89, "peak_mb": 41, "rounds": 156}
+{"file": "S001R04.edf", "job": "ica", "tool": "mne", "ms": 2769.69, "least": 2606.06, "most": 2882.97, "peak_mb": 216, "rounds": 136}
+{"file": "S001R04.edf", "job": "ica", "tool": "mne, one thread", "ms": 4435.6, "least": 4397.32, "most": 4500.79, "peak_mb": 215, "rounds": 136}
+{"file": "S001R04.edf", "job": "ica", "tool": "mne, picard", "ms": 10670.86, "least": 10137.0, "most": 12617.15, "peak_mb": 245, "rounds": 187}
+{"file": "S001R04.edf", "job": "start", "tool": "bleeg", "ms": 20.5}
+{"file": "S001R04.edf", "job": "start", "tool": "mne", "ms": 1532.8}
+{"file": "S001R04.edf", "job": "start spectrum", "tool": "bleeg", "ms": 37.4}
+{"file": "S001R04.edf", "job": "start spectrum", "tool": "mne", "ms": 1448.3}
+{"file": "S001R04.edf", "job": "start average", "tool": "bleeg", "ms": 26.6}
+{"file": "S001R04.edf", "job": "start average", "tool": "mne", "ms": 1582.3}
+{"file": "S001R04.edf", "job": "start ica", "tool": "bleeg", "ms": 2742.4}
+{"file": "S001R04.edf", "job": "start ica", "tool": "mne", "ms": 4768.7}
+{"file": "SC4001E0-PSG.edf", "job": "window", "tool": "bleeg", "ms": 0.69, "least": 0.49, "most": 1.88, "peak_mb": 16}
+{"file": "SC4001E0-PSG.edf", "job": "window", "tool": "mne", "ms": 4.54, "least": 3.84, "most": 7.12, "peak_mb": 129}
+{"file": "SC4001E0-PSG.edf", "job": "window", "tool": "pyedflib", "ms": 0.2, "least": 0.19, "most": 0.3, "peak_mb": 39}
+{"file": "SC4001E0-PSG.edf", "job": "window", "tool": "edfio", "ms": 0.42, "least": 0.34, "most": 0.7, "peak_mb": 43}
+{"file": "SC4001E0-PSG.edf", "job": "read", "tool": "bleeg", "ms": 135.23, "least": 108.37, "most": 162.25, "peak_mb": 266}
+{"file": "SC4001E0-PSG.edf", "job": "read", "tool": "mne", "ms": 1956.54, "least": 1858.66, "most": 2577.38, "peak_mb": 1007}
+{"file": "SC4001E0-PSG.edf", "job": "read", "tool": "pyedflib", "ms": 1244.81, "least": 1103.36, "most": 1549.25, "peak_mb": 223}
+{"file": "SC4001E0-PSG.edf", "job": "read", "tool": "edfio", "ms": 186.17, "least": 151.82, "most": 265.16, "peak_mb": 377}
+{"file": "SC4001E0-PSG.edf", "job": "filter", "tool": "bleeg", "ms": 756.82, "least": 578.39, "most": 890.11, "peak_mb": 509}
+{"file": "SC4001E0-PSG.edf", "job": "filter", "tool": "mne", "ms": 4861.82, "least": 4388.45, "most": 5860.76, "peak_mb": 1011}
+{"file": "SC4001E0-PSG.edf", "job": "default", "tool": "mne", "ms": 4305.41, "least": 4064.22, "most": 7379.51, "peak_mb": 1129}

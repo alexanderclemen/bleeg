@@ -1,0 +1,85 @@
+# Examples
+
+- [`alpha.mjs`](alpha.mjs): alpha rhythm second by second, in Node.
+- [`viewer.html`](viewer.html): the viewer in a page of your own.
+- [`../demos`](../demos): the same questions asked of MNE and bleeg, for several people at a time.
+
+The commands below use public recordings and were run as they stand. [Build](../docs/BLOOD.md#building) the command line first. Then:
+
+```
+export PATH="$PWD/build:$PATH"
+P=https://physionet-open.s3.amazonaws.com
+```
+
+## Close your eyes
+
+```
+curl -O $P/eegmmidb/1.0.0/S001/S001R01.edf -O $P/eegmmidb/1.0.0/S001/S001R02.edf
+bleeg bands S001R01.edf open.csv --channels O1,Oz,O2
+bleeg bands S001R02.edf closed.csv --channels O1,Oz,O2
+```
+
+Alpha at Oz is 233 µV² (14 % of the power from 1 to 45 Hz) with open eyes and 2885 µV² (64 %) with closed eyes. It rises in all of the first 20 people of
+this database, 4.5-fold on average (geometric mean).
+
+For a map of the head, leave out `--channels` and draw the table:
+
+```
+bleeg bands S001R02.edf all.csv
+bleeg map all.csv closed.svg
+```
+
+## A night by sleep stage
+
+```
+curl -O $P/sleep-edfx/1.0.0/sleep-cassette/SC4001E0-PSG.edf -O $P/sleep-edfx/1.0.0/sleep-cassette/SC4001EC-Hypnogram.edf
+bleeg bands SC4001E0-PSG.edf stages.csv --each-note --notes SC4001EC-Hypnogram.edf --channels "EEG Fpz-Cz" --from 30000 --seconds 24000
+```
+
+| Stage | 1 | 2 | 3 | 4 | REM |
+|---|---:|---:|---:|---:|---:|
+| Delta, µV² | 58 | 159 | 396 | 820 | 38 |
+
+The recording lasts 22 hours, so `--from` and `--seconds` choose the night. Awake shows 174 µV² there.
+
+## A tone that doesn't fit
+
+A BrainVision recording. Most tones have 80 dB, some have 70 dB.
+
+```
+U=https://s3.amazonaws.com/openneuro.org/ds006018/sub-013/eeg/sub-013_task-auditoryoddball_eeg
+curl -O $U.eeg -O $U.vhdr -O $U.vmrk
+bleeg average sub-013_task-auditoryoddball_eeg.vhdr tones.csv --events "Stimulus/S 80,Stimulus/S 70" --channels Fz --reference LM+RM --low 0.1 --high 30 --after 0.5 --reject 100
+```
+
+262 epochs of the frequent tone and 69 of the rare one are kept. From 145 to 245 ms after the marker the mean at Fz is 0.7 µV for the frequent tone and
+-4.4 µV for the rare one. (The sound comes about 20 ms after its marker.) This person was chosen because the difference is clear. Over 12 people it is
+-2.1 µV, and below 0 in 11 of them.
+
+## Do two conditions differ?
+
+```
+curl -O $P/eegmmidb/1.0.0/S001/S001R04.edf
+bleeg compare S001R04.edf fists.csv --events T1,T2 --permutations 10000
+```
+
+Eight epochs of imagining the left fist against seven of the right. All 6435 ways to divide them are compared, and one of 63 clusters has a p up to 0.05
+(p = 0.015). This shows the command and proves nothing about movement: it is one person with 15 trials, and the eyes weren't corrected for.
+
+## Blinks out
+
+```
+curl -o s06rc01.edf $P/erpbci/1.0.0/s06/rc01.edf
+bleeg ica s06rc01.edf clean.edf --remove blinks --components 20 --reference EARL+EARR
+```
+
+One of 20 components goes: its correlation with the eye channel VEOGR is -0.91. Everything else is written as it was.
+
+## Where the recordings come from
+
+- EEG Motor Movement/Imagery Dataset ([eegmmidb](https://physionet.org/content/eegmmidb/1.0.0/)), Schalk et al. 2004, IEEE TBME 51:1034.
+- Sleep-EDF Expanded ([sleep-edfx](https://physionet.org/content/sleep-edfx/1.0.0/)), Kemp et al. 2000, IEEE TBME 47:1185.
+- ERP-based Brain-Computer Interface recordings ([erpbci](https://physionet.org/content/erpbci/1.0.0/)), Citi et al. 2010, J Neural Eng 7:056006.
+- [OpenNeuro ds006018](https://openneuro.org/datasets/ds006018), Isbell et al. 2025, Scientific Data 12, doi 10.1038/s41597-025-05209-z, CC0.
+
+The first three are on PhysioNet (Goldberger et al. 2000, Circulation 101:e215) under the Open Data Commons Attribution License 1.0.

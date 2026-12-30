@@ -1,0 +1,45 @@
+namespace bleeg_wasm
+
+// `names` is a list of texts as JSON.
+
+priv fn read_names(b: [u8]) -> Vec<str> fails { bleeg.Bad } {
+    let text = std.text.from_utf8_slice(b) catch { _ => fail .BufferTooSmall }
+    std.json.decode(text) catch { _ => fail .BufferTooSmall }
+}
+
+/// The place of an electrode into out[0] to out[2]; 0 when it has none.
+@export("eeg_place") pub fn eeg_place(name: [u8], mut out: [f64]) -> i32 {
+    if out.len() < 3 { return -7 }
+    let .Some((x, y, z)) = bleeg.place(std.text.from_utf8_slice(name) ?? "") else { return 0 }
+    out[0] = x
+    out[1] = y
+    out[2] = z
+    1
+}
+
+/// Which electrodes are next to each other, two numbers per pair. Returns how many numbers.
+@export("eeg_neighbours") pub fn eeg_neighbours(names: [u8], mut out: [u32]) -> i32 {
+    let list = bleeg.neighbours(read_names(names) catch { e => return code(e) })
+    if 2 * list.len() <= out.len() {
+        for i in 0..list.len() {
+            out[2 * i] = list[i].0
+            out[2 * i + 1] = list[i].1
+        }
+    }
+    (2 * list.len()).to_i32()
+}
+
+/// A map of the head as SVG. `how` is 1 for power, the low and the high end of the colours, and the width.
+@export("eeg_topography") pub fn eeg_topography(values: [f64], names: [u8], how: [f64], title: [u8], unit: [u8], mut out: [u8]) -> i32 {
+    if how.len() < 4 { return -7 }
+    let list = read_names(names) catch { e => return code(e) }
+    let m = bleeg.Map {
+        title: (std.text.from_utf8_slice(title) ?? "").clone()
+        unit: (std.text.from_utf8_slice(unit) ?? "").clone()
+        power: how[0] != 0.0
+        low: how[1]
+        high: how[2]
+        size: if how[3] >= 1.0 && how[3] <= 1000000.0 { how[3].to_u64() } else { 0 }
+    }
+    give(bleeg.topography(values, list, m) catch { e => return code(e) }, mut out)
+}

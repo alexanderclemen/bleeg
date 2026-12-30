@@ -1,0 +1,104 @@
+namespace bleeg
+
+test "the ends of an epoch go to the nearest sample and the baseline to those inside it" {
+    let s = shape(160.0, 0.2, 0.8, .Some((-0.2, 0.0)))?
+    assert s.first == -32
+    assert s.size == 161
+    assert s.base_from == 0
+    assert s.base_to == 33
+    // 25.6 samples before become 26, of which the first lies before the baseline; 0.5 and 2.5 go to the even neighbour.
+    let odd = shape(128.0, 0.2, 0.8, .Some((-0.2, 0.0)))?
+    assert odd.first == -26
+    assert odd.base_from == 1
+    assert odd.base_to == 27
+    assert shape(1.0, 0.5, 2.5, .None)?.size == 3
+    assert event_sample(0.5, 1.0) == 0
+    assert event_sample(1.5, 1.0) == 2
+}
+
+test "epochs and baselines that make no sense are refused" {
+    let nan = std.f64.NAN
+    for (rate, before, after) in [(0.0f64, 0.2f64, 0.8f64), (100.0, 0.2, -0.3), (nan, 0.2, 0.8), (100.0, nan, 0.8), (100.0, 0.2, nan), (100.0, 0.2, std.f64.INFINITY), (100.0, 1e300, 1e300), (1e9, 1.0, 1.0)] {
+        assert (try shape(rate, before, after, .None)).err() is .Some(.BadEpoch)
+    }
+    for (from, to) in [(0.1f64, 0.0f64), (-0.5, 0.0), (0.0, 2.0), (nan, 0.0), (0.0, nan), (0.001, 0.002)] {
+        assert (try shape(100.0, 0.2, 0.8, .Some((from, to)))).err() is .Some(.BadEpoch)
+    }
+}
+
+test "epochs are cut, corrected and dropped with a reason" {
+    // Two lines of 100 samples: a ramp, and zeros with a jump at sample 50.
+    let x: Vec<f64> = []
+    for i in 0..100u64 { x.push(i.to_f64()) }
+    for i in 0..100u64 { x.push(if i == 50 { 80.0 } else { 0.0 }) }
+    let s = shape(10.0, 0.2, 0.3, .Some((-0.2, 0.0)))?
+    let events: Vec<i64> = [1, 2, 20, 47, 48, 60, 70, 96, 97, -5, event_sample(std.f64.NAN, 10.0), event_sample(1e30, 10.0)]
+    let runs: Vec<(i64, i64)> = [(0, 60), (60, 100)]
+    let got = epochs(x, 2, 0, s, events, runs, [0.0, 79.0])?
+    assert got.count == 4
+    assert got.data.len() == 4 * 2 * 6
+    let out: Option<Why> = .Some(.Outside)
+    let large: Option<Why> = .Some(.TooLarge)
+    let want: Vec<Option<Why>> = [out, .None, .None, large, large, .Some(.Pause), .None, .None, out, out, out, out]
+    assert got.dropped == want
+    // Sample 20 of the ramp: 18 to 23 less the mean of 18, 19, 20.
+    assert got.data[12..18].to_vec() == [-1.0, 0.0, 1.0, 2.0, 3.0, 4.0]
+    // The limit itself is still allowed, and lines without one don't count.
+    assert epochs(x, 2, 0, s, events, runs, [0.0, 80.0])?.count == 6
+    assert epochs(x, 2, 0, s, events, runs, [1.0, 0.0])?.count == 0
+    // Without runs everything is one; `start` moves the count.
+    assert epochs(x, 2, 0, s, [60], [], [0.0, 0.0])?.count == 1
+    assert epochs(x, 2, 1000, s, [1020], [], [0.0, 0.0])?.data == epochs(x, 2, 0, s, [20], [], [0.0, 0.0])?.data
+    assert epochs(x, 2, 1000, s, [20], runs, [0.0, 0.0])?.count == 0
+    assert (try epochs(x, 3, 0, s, events, runs, [0.0, 0.0, 0.0])).err() is .Some(.BadEpoch)
+    assert (try epochs(x, 2, 0, s, events, runs, [0.0])).err() is .Some(.BadEpoch)
+}
+
+test "a value that isn't a number drops the epoch once there is a limit" {
+    let x: Vec<f64> = [0.0, std.f64.NAN, 0.0]
+    let s = shape(1.0, 1.0, 1.0, .None)?
+    assert epochs(x, 1, 0, s, [1], [], [5.0])?.dropped[0] == .Some(.TooLarge)
+    assert epochs(x, 1, 0, s, [1], [], [0.0])?.count == 1
+}
+
+test "neighbours are loaded together, but never across a pause or without end" {
+    let s = shape(100.0, 0.2, 0.8, .None)?
+    let runs: Vec<(i64, i64)> = [(0, 10000), (10000, 90000000)]
+    let p = plan_epochs(s, [10, 100, 150, 5000, 9900, 10050, 50000], runs, 1, 500)
+    assert p.dropped[0] == .Some(.Outside)
+    assert p.loads.len() == 5
+    assert p.loads[0].from == 80
+    assert p.loads[0].to == 231
+    assert p.loads[0].events.len() == 2
+    assert p.loads[2].to == 9981
+    assert p.loads[3].from == 10030
+    // A second apart for a day, with 64 lines.
+    let many: Vec<i64> = [(k * 100 + 20000).to_i64() for k in 0..86400u64]
+    let long = plan_epochs(s, many, runs, 64, 500)
+    let held: u64 = 0
+    for l in long.loads {
+        held += l.events.len()
+        assert (l.to - l.from) * 64 <= 4194304
+    }
+    assert held == many.len()
+    // Any number of events can lie at one moment, and each makes an epoch.
+    let same: Vec<i64> = Vec.filled(100000, 20000)
+    for l in plan_epochs(s, same, runs, 64, 500).loads { assert l.events.len() * s.size * 64 <= 4 * 4194304 + 64 * s.size }
+}
+
+test "the mean and its standard error, all at once or bit by bit" {
+    let all = no_mean(2)
+    all.add([1.0, 10.0, 2.0, 10.0, 6.0, 10.0])
+    assert all.count == 3
+    assert (all.mean[0] - 3.0).abs() < 1e-15
+    // Deviation 2.6458 over the root of 3.
+    assert (all.error()[0] - (7.0f64 / 3.0).sqrt()).abs() < 1e-15
+    assert all.error()[1] == 0.0
+    let bits = no_mean(2)
+    for e in [[1.0f64, 10.0], [2.0, 10.0], [6.0, 10.0]] { bits.add(e) }
+    assert bits.mean == all.mean
+    assert bits.squares == all.squares
+    let one = no_mean(1)
+    one.add([4.0])
+    assert one.error()[0].is_nan()
+}

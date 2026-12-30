@@ -91,12 +91,35 @@ priv fn sections(look: Look, rate: f64) -> Vec<Section> {
     out
 }
 
-/// Filter some of the lines, all of one rate and length, in place.
-priv fn filter(mut lines: Vec<Vec<f64>>, who: Vec<u64>, rate: f64, look: Look) {
+priv fn into_lane(from: [f64], mut x: [f64], lane: u64) {
+    let at = lane
+    for v in from {
+        x[at] = v
+        at += LANES
+    }
+}
+
+priv fn from_lane(x: [f64], lane: u64, mut to: [f64]) {
+    let at = lane
+    for v in mut to {
+        v = x[at]
+        at += LANES
+    }
+}
+
+/// Filter samples `from` to `to` of some of the lines, all of one rate and length, in place.
+fn filter(mut lines: Vec<Vec<f64>>, who: Vec<u64>, from: u64, to: u64, rate: f64, look: Look) {
     if who.len() == 0 { return }
     let chain = sections(look, rate)
-    let n = lines[who[0]].len()
-    if chain.len() == 0 || n < 2 { return }
+    let n = to - from
+    if chain.len() == 0 || n == 0 { return }
+    if n == 1 {
+        // A single sample between two pauses is a constant voltage, which only the lower edge takes away.
+        if look.low > 0.0 && look.low < rate / 2.0 {
+            for k in who { lines[k][from] = 0.0 }
+        }
+        return
+    }
     let pad = std.num.min(n - 1, rate.ceil().to_u64())
     let size = (n + 2 * pad) * LANES
     let x: Vec<f64> = Vec.filled(size, 0.0)
@@ -104,26 +127,26 @@ priv fn filter(mut lines: Vec<Vec<f64>>, who: Vec<u64>, rate: f64, look: Look) {
     while g < who.len() {
         let here = std.num.min(LANES, who.len() - g)
         for l in 0..here {
-            let at = pad * LANES + l
-            for v in lines[who[g + l]] {
-                x[at] = v
-                at += LANES
-            }
+            into_lane(lines[who[g + l]][from..to], mut x.items.slice_mut(pad * LANES, size), l)
         }
         for s in chain { both(mut x.items.slice_mut(0, size), pad, n, s) }
         for l in 0..here {
-            let at = pad * LANES + l
-            for v in mut lines[who[g + l]] {
-                v = x[at]
-                at += LANES
-            }
+            from_lane(x[pad * LANES..size], l, mut lines[who[g + l]].items.slice_mut(from, to))
         }
         g += LANES
     }
 }
 
-/// Extra seconds that the filters need on both sides of a window to settle.
-priv fn margin(look: Look) -> f64 { if look.low > 0.0 { std.f64.min(3.0 / look.low, 30.0) } else { 1.0 } }
+/// Extra seconds that a window needs on both sides for the filters to settle, to about a hundred thousandth. The notch is
+/// narrow and so the slowest for its frequency.
+pub fn margin(look: Look) -> f64 {
+    let m = 1.0
+    for (cycles, hz) in [(3.0f64, look.low), (3.0, look.high), (120.0, look.hum)] {
+        if hz > 0.0 { m = std.f64.max(m, cycles / hz) }
+    }
+    // Far longer than any recording.
+    std.f64.min(m, 100000000.0)
+}
 
 /// The records to load for a window: the first one, and how many.
 pub fn Recording.plan(r: Recording, from: f64, to: f64, look: Look) -> (u64, u64) {
@@ -141,7 +164,7 @@ pub fn stride(columns: u64) -> u64 { 4 + 2 * columns }
 /// and highest value follow, how many numbers, seconds from `from` to the first one, and seconds per step.
 /// Returns how many electrodes went into the reference.
 pub fn Recording.draw(r: Recording, d: [u8], first: u64, m: Montage, from: f64, to: f64, look: Look, columns: u64, mut out: [f32]) -> u64 fails { Bad } {
-    if columns == 0 || !(to > from) || !(from >= 0.0) { fail .BadWindow }
+    if columns == 0 || !(to > from) || !(from >= 0.0) || !to.is_finite() { fail .BadWindow }
     if out.len() < m.traces.len() * stride(columns) { fail .BufferTooSmall }
     let (lines, used) = r.prepared(d, first, m, look)?
     for k in 0..m.traces.len() {
@@ -156,9 +179,12 @@ pub fn Recording.draw(r: Recording, d: [u8], first: u64, m: Montage, from: f64, 
 /// All loaded samples of a montage's lines with reference and filters applied, and how many electrodes went into the
 /// reference. Annotation channels come back empty.
 priv fn Recording.prepared(r: Recording, d: [u8], first: u64, m: Montage, look: Look) -> (Vec<Vec<f64>>, u64) fails { Bad } {
+    if r.unsettled { fail .Interrupted }
     if d.len() < r.size { fail .BadWindow }
     let (lines, used) = r.compared(d, first, m)?
-    // Voltages of one rate go through the filters together.
+    // Voltages of one rate go through the filters together. What a pause separates doesn't belong together, so every
+    // continuous run is filtered as a signal of its own.
+    let runs = r.unbroken(first, std.num.min(first + d.len() / r.size, r.records))
     let left: Vec<u64> = []
     for k in 0..m.traces.len() {
         if r.channels[m.traces[k].plus.to_u64()].kind is .Scalp | .Bipolar | .Volts { left.push(k) }
@@ -167,7 +193,7 @@ priv fn Recording.prepared(r: Recording, d: [u8], first: u64, m: Montage, look: 
         let c = m.traces[left[0]].plus.to_u64()
         let now = left.filter { k => r.channels[m.traces[k].plus.to_u64()].count == r.channels[c].count }
         left = left.filter { k => r.channels[m.traces[k].plus.to_u64()].count != r.channels[c].count }
-        filter(mut lines, now, r.rate(c), look)
+        for (a, b) in runs { filter(mut lines, now, (a - first) * r.channels[c].count, (b - first) * r.channels[c].count, r.rate(c), look) }
     }
     (move lines, used)
 }
@@ -207,7 +233,7 @@ priv fn line(x: Vec<f64>, rate: f64, skip: f64, length: f64, columns: u64, mut o
     if n == 0 { return }
     // One sample more on each side, so that the line runs to the edges.
     let a = (skip * rate).floor().to_u64()
-    let b = std.num.min(((skip + length) * rate).ceil().to_u64() + 1, n)
+    let b = std.num.min(std.num.min(((skip + length) * rate).ceil().to_u64(), n) + 1, n)
     if a >= b { return }
     if b - a <= 2 * columns {
         out[0] = 1.0

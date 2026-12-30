@@ -1,0 +1,74 @@
+namespace bleeg_wasm
+
+/// Every how manieth sample a fit takes, and every how manieth second a comparison.
+@export("eeg_ica_step") pub fn eeg_ica_step(samples: f64, lines: u32) -> i32 {
+    if !(samples >= 0.0) || samples > 1000000000000.0 { return -7 }
+    bleeg.thinning(samples.to_u64(), lines.to_u64()).to_i32()
+}
+
+/// See `bleeg.ica`. `out` becomes the number of components, the rounds, 1 when settled, the mean of each line, then
+/// the unmixing and the mixing matrix. Returns how many numbers that are.
+@export("eeg_ica") pub fn eeg_ica(x: [f64], lines: u32, components: u32, seed: f64, mut out: [f64]) -> i32 {
+    if !(seed >= 0.0) || seed > 9007199254740991.0 { return -7 }
+    let f = bleeg.ica(x, lines.to_u64(), components.to_u64(), seed.to_u64()) catch { e => return code(e) }
+    let need = 3 + f.mean.len() + f.unmixing.len() + f.mixing.len()
+    if need > out.len() { return -7 }
+    out[0] = f.components.to_f64()
+    out[1] = f.rounds.to_f64()
+    out[2] = if f.settled { 1.0 } else { 0.0 }
+    let at: u64 = 3
+    for part in [f.mean, f.unmixing, f.mixing] {
+        for v in part {
+            out[at] = v
+            at += 1
+        }
+    }
+    need.to_i32()
+}
+
+/// Which of these labels, a JSON list, show the eyes or with `heart` the heart. out[0] is 1 when they see the brain as
+/// well; the places follow. Returns how many numbers there are.
+@export("eeg_ica_find") pub fn eeg_ica_find(labels: [u8], heart: u32, mut out: [u32]) -> i32 {
+    let list: Vec<str> = std.json.decode(std.text.from_utf8_slice(labels) ?? "") catch { _ => return -7 }
+    let (who, brain): (Vec<u64>, bool) = if heart != 0 { (bleeg.hearts(list), false) } else { bleeg.eyes(list) }
+    if out.len() < 1 + who.len() { return (1 + who.len()).to_i32() }
+    out[0] = if brain { 1 } else { 0 }
+    for i in 0..who.len() { out[1 + i] = who[i].to_u32() }
+    (1 + who.len()).to_i32()
+}
+
+/// See `Ica.compare`. `out` becomes the scores, components × channels, then per component 1 when it was found.
+@export("eeg_ica_compare") pub fn eeg_ica_compare(x: [f64], with: [f64], rate: f64, unmixing: [f64], lines: u32, heart: u32, brain: u32, mut out: [f64]) -> i32 {
+    let n = lines.to_u64()
+    if n == 0 || unmixing.len() % n != 0 { return -7 }
+    let f = bleeg.Ica { mean: Vec.filled(n, 0.0), unmixing: unmixing.to_vec(), mixing: [], components: unmixing.len() / n, rounds: 0, settled: false }
+    let m = f.compare(x, with, rate, if heart != 0 { bleeg.HEART } else { bleeg.EYES }, brain != 0) catch { e => return code(e) }
+    let need = m.scores.len() + f.components
+    if out.len() < need { return -7 }
+    for i in 0..need { out[i] = if i < m.scores.len() { m.scores[i] } else { 0.0 } }
+    for k in m.found { out[m.scores.len() + k] = 1.0 }
+    0
+}
+
+priv fn list(v: [f64], from: u64, n: u64) -> Vec<f64> { if from + n <= v.len() { v[from..from + n].to_vec() } else { [] } }
+
+/// Components to take out, from what follows the four numbers of a look: how many channels, how many references, how
+/// many components, 1 for the average as reference; then the channels, the references, the mean of each channel, and
+/// the components' rows of the unmixing and columns of the mixing matrix.
+fn cut(v: [f64]) -> bleeg.Cut {
+    let head = list(v, 0, 4)
+    // A cut without channels is refused when it is used, so nothing is shown that is only half cleaned.
+    let c = bleeg.Cut { channels: [], mean: [], unmixing: [], mixing: [] }
+    if head.len() < 4 { return c }
+    let n = head[0].to_u64()
+    let refs = head[1].to_u64()
+    let count = head[2].to_u64()
+    if n > bleeg.MOST_LINES || refs > 8192 || count > n { return c }
+    c.average = head[3] != 0.0
+    c.channels = [x.to_u32() for x in list(v, 4, n)]
+    c.refs = [x.to_u32() for x in list(v, 4 + n, refs)]
+    c.mean = list(v, 4 + n + refs, n)
+    c.unmixing = list(v, 4 + 2 * n + refs, count * n)
+    c.mixing = list(v, 4 + 2 * n + refs + count * n, count * n)
+    c
+}

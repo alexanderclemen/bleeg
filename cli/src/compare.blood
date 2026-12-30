@@ -1,0 +1,61 @@
+namespace bleeg_cli
+
+// Where two conditions differ, as a table of clusters.
+
+/// What makes this test weaker than it looks: channels that can't join others, and too few orders for a small p.
+fn caveats(lines: u64, neighbours: Vec<(u32, u32)>, orders: u64, exact: bool) -> str {
+    let out = ""
+    let joined: Vec<bool> = Vec.filled(lines, false)
+    for (p, q) in neighbours {
+        joined[p.to_u64()] = true
+        joined[q.to_u64()] = true
+    }
+    let alone = joined.filter { j => !j }.len()
+    if lines > 1 && alone > 0 {
+        out = "$alone of $lines channels have no known neighbours (a difference of two electrodes, a second one at the same place, or a name that isn't in the 10-10 system), so their clusters grow only in time"
+    }
+    if orders < 20 { out = "$out${if out.len() > 0 { "\n" } else { "" }}with $orders orders no p can be below ${1.0 / orders.to_f64()}, so this can't show a difference; it needs more ${if exact { "epochs" } else { "--permutations" }}" }
+    out
+}
+
+test "what makes a comparison weak is said" {
+    assert caveats(2, [(0, 1)], 1000, false) == ""
+    assert caveats(1, [], 20, true) == ""
+    assert caveats(3, [(0, 1)], 1000, false).starts_with("1 of 3 channels")
+    assert caveats(1, [], 10, true) == "with 10 orders no p can be below 0.1, so this can't show a difference; it needs more epochs"
+}
+
+/// Epochs × lines × samples of two conditions; `names` are the lines and `times` the samples in seconds. A mass above
+/// 0 is where the first condition is higher.
+priv fn clusters_table(a: [f64], b: [f64], names: Vec<str>, times: Vec<f64>, neighbours: Vec<(u32, u32)>, o: Options) -> Vec<u8> needs { std.sys.Stdio } fails { Wrong } {
+    if o.permutations < 1.0 || o.permutations > 100000000.0 || o.permutations != o.permutations.floor() { fail Wrong { why: "--permutations has to be a whole number between 1 and 100000000" } }
+    let search = bleeg.ClusterSearch { lines: names.len(), neighbours: neighbours.clone(), threshold: o.threshold, permutations: o.permutations.to_u64(), seed: o.seed }
+    let r = bleeg.cluster_test(a, b, names.len() * times.len(), .Groups, search) catch { e => fail wrong(e) }
+    let sure = r.clusters.filter { c => c.p <= 0.05 }.len()
+    std.sys.Stdio.eprintln("${r.clusters.len()} ${if r.clusters.len() == 1 { "cluster" } else { "clusters" }} of t beyond ${r.threshold}, $sure with p up to 0.05, from ${if r.exact { "all " } else { "" }}${r.permutations} orders of the epochs")
+    let note = caveats(names.len(), neighbours, r.permutations, r.exact)
+    if note.len() > 0 { std.sys.Stdio.eprintln(note) }
+    let out = std.bytes.Bytes.new()
+    out.push_str("cluster,mass,p,from,to,channels\n")
+    for k in 0..r.clusters.len() {
+        let c = r.clusters[k].clone()
+        let who = ""
+        for l in c.lines { who.push("${if who.len() > 0 { "," } else { "" }}${names[l.to_u64()]}") }
+        out.push_str("${k + 1},${c.mass},${c.p},${times[c.from]},${times[c.to - 1]},${cell(who)}\n")
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// The clusters between the epochs of two events, heaviest first, each with the times of its first and last sample.
+fn compare_table(path: str, file: Opened, m: bleeg.Montage, o: Options) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+    let r = file.r.clone()
+    let (notes, texts): (Vec<bleeg.Note>, Vec<str>) = events_in(path, file, o)?
+    if texts.len() != 2 { fail Wrong { why: "compare needs two annotations: --events A,B" } }
+    let a = cut(path, r, m, o, notes.filter { n => n.text == texts[0] }, .Data)?
+    tally(texts[0], a, o.reject)
+    let b = cut(path, r, m, o, notes.filter { n => n.text == texts[1] }, .Data)?
+    tally(texts[1], b, o.reject)
+    let names: Vec<str> = [r.trace_name(t) for t in m.traces]
+    let times: Vec<f64> = [seconds_of(a.shape, i, a.rate) for i in 0..a.shape.size]
+    clusters_table(a.data, b.data, names, times, bleeg.neighbours([bleeg.short_name(n) for n in names]), o)?
+}

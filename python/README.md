@@ -1,0 +1,83 @@
+# bleeg for Python
+
+Read, filter, analyse, draw and de-identify EEG recordings: EDF, EDF+, BDF and BrainVision, NumPy arrays in and out. The work is done by the same
+WebAssembly engine that [the JavaScript library](../README.md) uses, so both give the same numbers to the last bit.
+
+**Not for diagnosis.** This is not a medical device, and it is young software.
+
+## Install
+
+Python 3.10 or newer. The package isn't on PyPI, so pip gets it from GitHub (this needs git):
+
+```
+pip install "bleeg @ git+https://github.com/alexanderclemen/bleeg#subdirectory=python"
+```
+
+NumPy and wasmtime come with it; nothing has to be compiled. To hand recordings to MNE, install `bleeg[mne] @ ...` instead.
+
+## Start
+
+`open_sample()` gives a made-up recording, so this runs as it is:
+
+```python
+import bleeg
+
+rec = bleeg.open_sample()                # or bleeg.open("night.edf"), or bleeg.open("night.vhdr")
+print(rec)                               # <EDF recording: 20 signals, 120 s, 01.01.26 10.00.00>
+print([c.name for c in rec.signals])     # names, also .label .unit .rate .kind
+print(rec.notes())                       # annotations: [Note(at=0.5, lasts=0.0, text='Eyes open'), ...]
+
+s = rec.samples(["O1", "O2"], start=30, stop=40, low=0.5, high=40, notch=50)
+print(s.data.shape)                      # (2, 2560), lines × samples in µV; also s.times, s.rate
+
+closed = rec.spectrum("O1", during="Eyes closed").bands["alpha"]
+opened = rec.spectrum("O1", during="Eyes open").bands["alpha"]
+print(closed / opened)                   # [11.99533789]
+
+with open("page.svg", "w", encoding="utf-8") as f:
+    f.write(rec.svg(rec.montages["longitudinal"], start=25))
+```
+
+Every method takes `low`, `high`, `notch` (Hz) and `reference`: `"average"`, `"ears"`, or the names of electrodes. The average is that of all head
+electrodes of the recording, also when you ask for a few channels. To leave a bad one out, name the good ones as `reference`.
+
+## Without blinks
+
+```python
+ica = rec.ica()                          # independent components of the head electrodes
+print(ica.blinks.found)                  # [1], counted from 0
+clean = dict(without=(ica, ica.blinks.found))
+rec.samples("Fp1", **clean)              # also spectrum, epochs, average, svg and to_mne
+```
+
+Look at the components before you trust the choice: `ica.mixing[:, k]` is the map of component k, and `bleeg.topography(ica.mixing[:, 1], names)` with
+`names = [rec.channels[i].name for i in ica.channels]` draws it. `ica.settled` is False when the search ended before the components stood still. That
+happens with this made-up recording, because its noise has no components to find; its blink is found all the same.
+
+## Epochs, averages and tests
+
+```python
+a = rec.epochs("Eyes open", before=0.2, after=0.3)       # .data is epochs × lines × samples, .dropped says why some are missing
+erp = rec.average("Eyes open", before=0.2, after=0.3)    # .mean and .error, lines × samples
+```
+
+With epochs of two conditions, `bleeg.t_test(a.data, b.data)` tests every value and `bleeg.fdr(p)` adjusts for their number.
+`bleeg.cluster_test(a.data, b.data, neighbours=bleeg.neighbours(names))` is the cluster permutation test. These and `bleeg.spectrum(array, rate)` take
+arrays from anywhere. MNE's are in volts, so for a spectrum in µV²: `bleeg.spectrum(raw.get_data() * 1e6, raw.info["sfreq"])`.
+
+## Good to know
+
+- **BrainVision** is three files. Open the header (`.vhdr`) by its path; the samples and markers have to lie beside it under the names that the header
+  gives. Without the marker file there is a warning, and no annotations and no date.
+- **One call, one sample rate.** `{rate: rec.samples(lines) for rate, lines in rec.by_rate().items()}` reads a recording that has several.
+- **Interrupted recordings** count recorded time, without the pauses. `rec.pauses` lists them and `rec.elapsed(t)` gives the time that had really
+  passed. Filters, spectra and epochs never reach across a pause. A BrainVision file may not tell how long one was; then `lasts` is NaN.
+- **MNE:** `rec.to_mne()` gives a `RawArray` in volts with channel types, annotations and date. MNE isn't told about filters or a new reference,
+  and the start time is given as UTC, because EDF doesn't name a time zone.
+- **De-identified copies:** `rec.deidentify("shared.edf", remove_notes=True)`, for EDF and BDF only. Channel names stay, so look at them.
+- **Errors** about a recording are `bleeg.EegError` with a `code`; wrong arguments are the usual `ValueError` and `TypeError`.
+- **Memory:** WebAssembly has at most 4 GB. When a filter or an ICA would need more, the error says so; take a shorter part or fewer channels.
+- The compiled engine is kept in your user cache (`~/.cache/bleeg` on Linux), which makes the next start faster.
+
+Tested on Linux with Python 3.10 and 3.13, against MNE and against the JavaScript library. In a clone of the repository:
+`pip install -e "python[mne,test]"`, then `pytest python/tests`.

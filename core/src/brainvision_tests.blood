@@ -1,0 +1,207 @@
+namespace bleeg
+
+priv fn header(how: str, orientation: str, format: str, more: str) -> str {
+    "$how\n; made for a test\n\n[Common Infos]\nCodepage=UTF-8\nDataFile=night.eeg\nMarkerFile=night.vmrk\nDataFormat=BINARY\nDataOrientation=$orientation\nNumberOfChannels=3\nSamplingInterval=4000\n$more\n[Binary Infos]\nBinaryFormat=$format\n\n[Channel Infos]\nCh1=Fp1,,0.5,µV\nCh2=,,2,nV\nCh3=skin\\1 left,FCz,,µS\n\n[Comment]\nNumberOfChannels=99\n"
+}
+
+const TITLE: str = "Brain Vision Data Exchange Header File Version 1.0"
+
+priv fn small(orientation: str, format: str) -> str { header(TITLE, orientation, format, "") }
+
+/// Sample `i` of channel `c`, as stored.
+priv fn stored(c: u64, i: u64) -> i32 { (100 * (c + 1) + i).to_i32() * (if i % 2 == 0 { 1 } else { -1 }) }
+
+/// Frames `a` to `b` of the three channels.
+priv fn data(orientation: str, format: str, a: u64, b: u64) -> Vec<u8> {
+    let o = std.bytes.Bytes.new()
+    let n = b - a
+    for k in 0..3 * n {
+        let (c, i): (u64, u64) = if orientation == "VECTORIZED" { (k / n, a + k % n) } else { (k % 3, a + k / 3) }
+        let v = stored(c, i)
+        match format {
+            "INT_16" => o.push_u16_le(v.to_u32().to_u16()),
+            "INT_32" => o.push_u32_le(v.to_u32()),
+            _ => o.push_u32_le(std.f32.to_bits(v.to_f32())),
+        }
+    }
+    std.bytes.Bytes.into_vec(move o)
+}
+
+test "every layout and format reads the same" {
+    for o in ["MULTIPLEXED", "VECTORIZED"] {
+        for f in ["INT_16", "INT_32", "IEEE_FLOAT_32"] {
+            // More frames than fit in one block of `unmix`.
+            let d = data(o, f, 0, 9000)
+            let r = parse(std.bytes.of_str(small(o, f)), d.len())?
+            assert r.format_name() == "BrainVision"
+            assert r.records == 9000
+            assert r.seconds() == 36.0
+            assert r.rate(2) == 250.0
+            assert !r.short
+            assert r.channels[0].kind is .Scalp
+            assert r.channels[1].label == "Ch2"
+            assert r.channels[2].label == "skin, left"
+            assert r.channels[2].unit == "µS"
+            assert r.channels[2].kind is .Other
+            let part = data(o, f, 500, 9000)
+            let v = r.values(part, 500, plain([2, 0, 1]), 3.0, 35.9, Look {})?
+            assert v[0].len() == 8225
+            for i in 0..8225 {
+                assert v[0][i] == stored(2, 750 + i).to_f64()
+                assert v[1][i] == stored(0, 750 + i).to_f64() * 0.5
+                assert v[2][i] == stored(1, 750 + i).to_f64() * (2.0 * 0.001)
+            }
+            assert r.samples(part, 500, 0, 600, 602)? == [stored(0, 600).to_f64() * 0.5, stored(0, 601).to_f64() * 0.5]
+            // Only channels with a voltage can stand against each other, and the viewer's lines come out as well.
+            let out: Vec<f32> = Vec.filled(3 * stride(100), 0.0)
+            r.draw(part, 500, plain([0, 1, 2]), 5.0, 15.0, Look { low: 1.0 }, 100, mut out.items.slice_mut(0, 3 * stride(100)))?
+            assert out[0] == 2.0
+        }
+    }
+}
+
+priv fn refused(h: str, size: u64) -> Option<Bad> { (try parse(std.bytes.of_str(h), size)).err() }
+
+test "what can't be read says so" {
+    let ok = small("MULTIPLEXED", "INT_16")
+    assert refused(ok, 6) is .None
+    assert refused(ok, 5) is .Some(.NoData)
+    assert refused(ok.replace("BINARY", "ASCII"), 6) is .Some(.OddLayout)
+    assert refused(ok.replace("INT_16", "UINT_16"), 6) is .Some(.OddLayout)
+    assert refused(ok.replace("INT_16", "INT_16\nUseBigEndianOrder=YES"), 6) is .Some(.OddLayout)
+    assert refused(ok.replace("INT_16", "INT_16\nUseBigEndianOrder=NO\nDataOffset=0"), 6) is .None
+    assert refused(header(TITLE, "MULTIPLEXED", "INT_16", "DataType=FREQUENCYDOMAIN"), 6) is .Some(.NotWaves)
+    let mean = "DataType=TIMEDOMAIN\nAveraged=YES\nAveragedSegments=40\nSegmentDataPoints=100\nDataPoints="
+    assert refused(header(TITLE, "MULTIPLEXED", "INT_16", "${mean}200"), 1200) is .Some(.Averages)
+    assert refused(header(TITLE, "MULTIPLEXED", "INT_16", "${mean}100"), 600) is .None
+    assert refused(header(TITLE, "VECTORIZED", "INT_16", "DataPoints=100"), 600) is .None
+    assert refused(header(TITLE, "VECTORIZED", "INT_16", "DataPoints=100"), 594) is .Some(.WrongLength)
+    assert refused(small("VECTORIZED", "INT_16"), 601) is .Some(.WrongLength)
+    let cut = parse(std.bytes.of_str(header(TITLE, "MULTIPLEXED", "INT_16", "DataPoints=100")), 595)?
+    assert cut.short
+    assert cut.records == 99
+    for (a, b) in [("Channels=3", "Channels=0"), ("Channels=3", "Channels=99999999999999999999"), ("Channels=3", "Channels=8000"), ("Channels=3", "Channels=2"),
+        ("Interval=4000", "Interval=0"), ("Interval=4000", "Interval=-1"), ("Interval=4000", "Interval=nan"), ("Interval=4000", "Interval=1e300"), ("Interval=4000", "Interval="),
+        (",0.5,", ",0,"), (",0.5,", ",inf,"), (",0.5,", ",1e200,"), (",0.5,", ",-1,"), ("Ch2=", "Ch3="), ("Ch2=", "Ch0="), ("Ch2=", "Chx="), ("MULTIPLEXED", "")] {
+        assert ok.contains(a)
+        assert refused(ok.replace(a, b), 600) is .Some(.BadHeader)
+    }
+    let r = parse(std.bytes.of_str(ok), 600)?
+    assert (try r.clean_header(std.bytes.of_str(ok), Clean {})).err() is .Some(.OnlyEdf)
+}
+
+test "older headers and other hands" {
+    // Latin-1, Windows line ends, no codepage, a unit left out, and keys in other letters.
+    let text = small("MULTIPLEXED", "INT_16").replace("Codepage=UTF-8\n", "").replace("[Common Infos]", "[Common infos]").replace("0.5,µV", "0.5").replace("\n", "\r\n")
+    let b = std.bytes.Bytes.new()
+    for x in std.bytes.of_str(text) {
+        if x != 194 { b.push_byte(x) }
+    }
+    let r = parse(std.bytes.Bytes.into_vec(move b), 60)?
+    assert r.channels[0].unit == "µV"
+    assert r.channels[0].gain == 0.5
+    assert r.channels[2].unit == "µS"
+    let core = std.bytes.of_str(header("BrainVision Data Exchange Header File Version 1.0", "MULTIPLEXED", "INT_16", ""))
+    assert parse(core, 60)?.records == 10
+    let marked: Vec<u8> = [239, 187, 191]
+    for x in core { marked.push(x) }
+    assert parse(marked, 60)?.records == 10
+}
+
+test "the other files stay beside the header" {
+    let (a, b) = brainvision_files(std.bytes.of_str(small("MULTIPLEXED", "INT_16")), "x")
+    assert a == "night.eeg"
+    assert b == "night.vmrk"
+    for (given, want) in [("$$b_1.eeg", "x_1.eeg"), ("../../etc/passwd", "passwd"), ("C:\\eeg\\a b.eeg", "a b.eeg"), ("..", ""), ("a/", ""), ("a\tb", "")] {
+        let (got, _) = brainvision_files(std.bytes.of_str(small("MULTIPLEXED", "INT_16").replace("DataFile=night.eeg", "DataFile=$given")), "x")
+        assert got == want
+    }
+}
+
+const MARKS: str = "Brain Vision Data Exchange Marker File, Version 1.0\n[Common Infos]\nDataFile=night.eeg\n[Marker Infos]\n; nothing\nMk1=New Segment,,1,1,0,20240229235959500000\nMk2=Stimulus,S  1,251,1,0\nMk3=Comment,eyes\\1 [closed]; now,501,250,0\nMk4=Stimulus,,x,1,0\nMk5=New Segment,,1001,1,0,20240301000010500000\nMk6=Response,R 12,0,1,0\nMk7=,plain,1501,0,0\n[Marker User Infos]\nMk8=Stimulus,S  9,1,1,0\n"
+
+test "markers keep their text, and breaks are told" {
+    let r = parse(std.bytes.of_str(small("MULTIPLEXED", "INT_16")), 60000)?
+    let m = r.markers(std.bytes.of_str(MARKS))?
+    assert m.date == "29.02.24"
+    assert m.time == "23.59.59"
+    assert [n.text.clone() for n in m.notes] == ["Stimulus/S  1", "Comment/eyes, [closed]; now", "New Segment/", "/plain"]
+    assert [n.at for n in m.notes] == [1.0, 2.0, 4.0, 6.0]
+    assert [n.lasts for n in m.notes] == [0.0, 1.0, 0.0, 0.0]
+    assert m.segments.len() == 2
+    assert m.segments[1].from == 1000
+    assert [s.at for s in m.segments] == [0.5, 11.5]
+    let odd = r.markers(std.bytes.of_str(MARKS.replace("10500000", "10100001")))?
+    assert odd.segments[1].at == 11.100001
+    let undated = r.markers(std.bytes.of_str(MARKS.replace("20240229235959500000", "00000000000000000000")))?
+    assert undated.date == ""
+    assert undated.segments[1].at.is_nan()
+    // Some programs sort the markers in another way, so the date isn't always in the first line.
+    let later = r.markers(std.bytes.of_str(MARKS.replace("; nothing", "Mk0=Comment,first,1,1,0")))?
+    assert later.time == "23.59.59"
+    assert later.segments[1].at == 11.5
+    assert (try r.markers(std.bytes.of_str("Mk1=New Segment,,1,1,0"))).err() is .Some(.NotMarkers)
+}
+
+test "damaged BrainVision files never trap" (seed: u64, mut random: std.Tape) {
+    let o = if random.pick(2) == 0 { "MULTIPLEXED" } else { "VECTORIZED" }
+    let f = ["INT_16", "INT_32", "IEEE_FLOAT_32"][random.pick(3)]
+    let h = std.bytes.of_str(header(TITLE, o, f, "DataPoints=2000"))
+    let marks = std.bytes.of_str(MARKS)
+    // Mostly digits and separators, which get further than noise does.
+    let signs = std.bytes.of_str("0123456789-.,=[]\n;eE\\\r")
+    for _ in 0..random.pick(5) {
+        let at = 50 + random.pick(h.len() - 50)
+        h[at] = if random.pick(4) == 0 { random.pick(256).to_u8() } else { signs[random.pick(signs.len())] }
+        marks[60 + random.pick(marks.len() - 60)] = signs[random.pick(signs.len())]
+    }
+    let d = data(o, f, 0, 2000)
+    // Any bits at all, which as floats are also infinite or no number.
+    for _ in 0..200 { d[random.pick(d.len())] = random.pick(256).to_u8() }
+    let size = if random.pick(3) == 0 { random.pick(d.len()) } else { d.len() }
+    let out: Vec<f32> = Vec.filled(3 * stride(50), 0.0)
+    if (try parse(h, size)) is .Ok(r) {
+        let look = Look { low: 1.0, high: 30.0 }
+        let (first, n) = r.plan(0.0, 1.0, look)
+        assert first + n <= r.records
+        let part = if n * r.size <= d.len() { d[0..n * r.size].to_vec() } else { d.clone() }
+        let who: Vec<u32> = [i.to_u32() for i in 0..std.num.min(r.channels.len(), 3)]
+        let _ = r.draw(part, first, plain(who), 0.0, 1.0, look, 50, mut out.items.slice_mut(0, 3 * stride(50))) catch { e => if e.message().len() > 0 { 0u64 } else { 1 } }
+        let page = r.svg(part, first, plain(who), Look {}, Page { from: 0.0, to: 1.0 }, []) catch { e => e.message() }
+        assert page.len() > 0
+        if (try r.markers(marks)) is .Ok(m) { assert m.notes.len() <= 8 }
+    }
+}
+
+/// Segments of 1000 samples, which are 4 seconds, that began at these times.
+priv fn cut(at: Vec<f64>) -> Recording fails { Bad } {
+    let r = parse(std.bytes.of_str(small("MULTIPLEXED", "INT_16")), 6000 * at.len())?
+    r.settle_segments([Segment { from: 1000 * i, at: at[i] } for i in 0..at.len()])
+    r
+}
+
+test "breaks between segments, with and without dates" {
+    let r = cut([0.25, 10.25, 14.25, 30.0])?
+    assert r.begin == 0.25
+    // The third follows at once.
+    assert r.pauses == [Pause { record: 1000, lasts: 6.0, start: 10.25 }, Pause { record: 3000, lasts: 11.75, start: 30.0 }]
+    assert r.elapsed(1.0) == 1.25
+    assert r.elapsed(9.0) == 15.25
+    assert r.recorded(15.25) == 9.0
+
+    let mixed = cut([0.25, 10.25, 14.25, 30.0])?
+    mixed.settle_segments([Segment { from: 0, at: 0.25 }, Segment { from: 3000, at: 30.0 }, Segment { from: 2000, at: 14.25 }, Segment { from: 1000, at: 10.25 }])
+    assert mixed.pauses == r.pauses
+
+    // One without a date: how long the pauses beside it were is unknown, but not when the next one began.
+    let some = cut([0.0, std.f64.NAN, 100.0, 110.0])?
+    assert [p.lasts.is_nan() for p in some.pauses] == [true, true, false]
+    assert [p.start for p in some.pauses] == [4.0, 100.0, 110.0]
+
+    // Exported epochs overlap, and a clock can be set back. True time still never goes backwards.
+    let over = cut([0.0, 2.0, 30.0, 5.0, 40.0])?
+    assert [p.lasts.is_nan() for p in over.pauses] == [true, false, true, false]
+    assert [p.start for p in over.pauses] == [4.0, 30.0, 34.0, 40.0]
+    // Up to the first of them nothing is in doubt.
+    assert cut([0.0, 0.0, 0.0])?.recorded(3.0) == 3.0
+}

@@ -1,34 +1,72 @@
 namespace bleeg_cli
 
 const HELP: str = """
-Read, convert, draw and clean EEG recordings (EDF, EDF+, BDF). Not for diagnosis.
+Read, convert, draw and clean EEG recordings (EDF, EDF+, BDF, BrainVision). Not for diagnosis.
+Of a BrainVision recording, name the header (.vhdr); the other two files have to lie beside it.
+Tables are written as CSV and pictures as SVG. Every table has a line of names on top.
 
   info FILE                    what is in the file
   notes FILE                   its annotations: start, length, text, separated by tabs
+                               (in recorded time, which leaves out the pauses of an interrupted recording)
   csv FILE OUT [options]       samples as a table, in microvolts
   svg FILE OUT [options]       a page of traces as a picture
   clean FILE OUT [--keep-date] [--remove-notes]
-                               remove patient, staff, equipment and date from the header
+                               remove patient, staff, equipment and date from the header (EDF and BDF)
   spectrum FILE OUT [options]  power per frequency, in microvolts squared per Hz
   bands FILE OUT [options]     power in delta, theta, alpha, beta and gamma, and the share of each
+  average FILE OUT [options]   mean of the epochs around annotations (ERP), and its standard error
+  epochs FILE OUT [options]    every epoch by itself
+  map TABLE OUT [options]      maps of the head from a table that bands, average or ica wrote
+  compare FILE OUT [options]   whether the epochs of two events differ, and roughly where (cluster permutation test)
+  ica FILE OUT.csv [options]   take the recording apart into components: their maps, and which are blinks or heartbeats
+  ica FILE OUT.edf --remove blinks|1,4 [--heartbeat]
+                               a copy without these components, everything else untouched
   sample OUT                   write a made-up example recording
 
 Options for everything that writes a table or a picture:
   --from S, --seconds S        part of the recording; svg shows 10 seconds, csv takes everything
   --channels A,B               by name, by number from 1, or as a difference: Fp1-F7
   --montage NAME               longitudinal or transverse, instead of --channels
-  --reference WHAT             average, ears, or electrodes joined by a plus: Cz, A1+A2
+  --reference WHAT             average (of all head electrodes), ears (A1+A2, M1+M2, LM+RM or EARL+EARR),
+                               or electrodes joined by a plus: Cz, TP9+TP10
   --low HZ, --high HZ, --notch HZ
 Options for spectrum and bands:
   --segment S                  length of the pieces that are averaged (4)
   --during TEXT                only while this annotation holds: for its own length, or until the next one
   --each-note                  bands: every annotation text by itself
   --every S                    bands: one row per so many seconds
-  --notes FILE                 annotations from another file, such as a sleep scoring
+  --notes FILE                 annotations for --during and --each-note from another file, such as a sleep scoring
+Options for average, epochs and compare:
+  --events A,B                 cut around annotations with these texts; average gives one mean for each, compare needs two
+  --together                   average: one mean of all these events
+  --before S, --after S        length of an epoch around the event (0.2 and 0.8), both ends included
+  --baseline A:B               take away the mean between these seconds from the event (from --before to 0), or none
+  --reject UV                  drop epochs in which a channel varies by more than this from peak to peak
+  --notes FILE                 annotations from another file
+Options for compare:
+  --permutations N             how often to shuffle the epochs (1000)
+  --threshold T                the t from which moments form clusters (the one with p = 0.05)
+  --seed N                     another number shuffles differently (1)
+Options for ica, which finds the components in what --from, --seconds, --low (1) and --reference leave:
+  --components N               at most so many
+  --eog A,B, --ecg A           channels that show the eyes and the heart, if their names don't say so
+  --seed N                     another start of the search (1)
 Options for svg:
   --scale UV                   microvolts per row (100)
   --width PX, --row PX, --positive-up
+Options for map:
+  --column A,B                 which columns; by default the power in every band, or every component
+  --at S,S                     which moments of a table of averages
+  --limit X                    where the colours end; by default maps of one kind share the largest value
+  --size PX                    width of one map (320)
 """
+
+priv fn known(cmd: str) -> bool {
+    match cmd {
+        "info" | "notes" | "csv" | "svg" | "clean" | "spectrum" | "bands" | "average" | "epochs" | "map" | "compare" | "ica" | "sample" => true,
+        _ => false,
+    }
+}
 
 /// Why a command stopped: a sentence for the person who typed it.
 struct Wrong { why: str }
@@ -36,13 +74,18 @@ struct Wrong { why: str }
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let a = std.os.args()
+        if a.len() == 0 || a[0] == "help" || a.contains("--help") || a.contains("-h") {
+            say(HELP)
+            return 0
+        }
         if a.len() < 2 {
             say(HELP)
-            return if a.len() == 0 || a[0] == "help" || a[0] == "--help" { 0 } else { 2 }
+            std.sys.Stdio.eprintln(if known(a[0]) { "${a[0]} needs the name of a file" } else { "no command called ${a[0]}" })
+            return 2
         }
         run(a) catch {
             e => {
-                std.sys.Stdio.eprintln("${a[1]}: ${e.why}")
+                tell("${a[1]}: ${e.why}")
                 return 1
             },
         }
@@ -50,12 +93,45 @@ pub fn main() -> u8 {
     }
 }
 
-priv fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(s) catch { _ => {} } }
+/// Texts of a file without what a terminal would obey: colours, titles, a cursor that wipes what stands there.
+priv fn plain(s: str) -> str {
+    let b = std.bytes.of_str(s)
+    for i in 0..b.len() {
+        // The second row of control characters, 128 to 159, takes two bytes: 194 and the character itself.
+        if b[i] < 32 && b[i] != '\n' && b[i] != '\t' || b[i] == 127 {
+            b[i] = ' '
+        } else if b[i] >= 128 && b[i] < 160 && i > 0 && b[i - 1] == 194 {
+            b[i - 1] = ' '
+            b[i] = ' '
+        }
+    }
+    (std.text.from_utf8_slice(b) ?? "").clone()
+}
+
+priv fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(plain(s)) catch { _ => {} } }
+
+/// A word to the person beside the result.
+fn tell(s: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(plain(s)) }
 
 fn wrong(b: bleeg.Bad) -> Wrong { Wrong { why: b.message() } }
 
 fn save(path: str, move body: Vec<u8>) needs { std.sys.Fs } fails { Wrong } {
     std.sys.Fs.write(path, body) catch { _ => fail Wrong { why: "could not write $path" } }
+}
+
+/// Many programs tell EDF from BDF by the name of the file alone and would read nonsense under the wrong one.
+fn same_sort(r: bleeg.Recording, to: str) fails { Wrong } {
+    let name = std.text.ascii_lower_str(to)
+    if r.format is .Int24 && name.ends_with(".edf") { fail Wrong { why: "this is a BDF recording, so the name of its copy has to end in .bdf" } }
+    if r.format is .Int16 && name.ends_with(".bdf") { fail Wrong { why: "this is an EDF recording, so the name of its copy has to end in .edf" } }
+}
+
+/// A table under the name of a workbook, or a picture under that of a photo, would only puzzle the program that opens it.
+fn fitting(path: str, picture: bool) fails { Wrong } {
+    let p = std.text.ascii_lower_str(path)
+    let table = p.ends_with(".xlsx") || p.ends_with(".xls") || p.ends_with(".ods")
+    if picture && (p.ends_with(".png") || p.ends_with(".jpg") || p.ends_with(".jpeg") || p.ends_with(".pdf")) { fail Wrong { why: "the picture is an SVG; give it a name that ends in .svg" } }
+    if !picture && table { fail Wrong { why: "the table is a CSV; give it a name that ends in .csv" } }
 }
 
 /// Part of a file, so that long recordings don't have to be read whole.
@@ -87,13 +163,46 @@ struct Options {
     each_note: bool = false
     every: f64 = 0.0
     notes: str = ""
+    events: str = ""
+    before: f64 = 0.2
+    after: f64 = 0.8
+    baseline: str = ""
+    reject: f64 = 0.0
+    together: bool = false
+    permutations: f64 = 1000.0
+    threshold: f64 = 0.0
+    components: u64 = 0
+    seed: u64 = 1
+    eog: str = ""
+    ecg: str = ""
+    remove: str = ""
+    heartbeat: bool = false
 }
 
-priv fn number(a: Vec<str>, i: u64) -> f64 fails { Wrong } {
+fn number(a: Vec<str>, i: u64) -> f64 fails { Wrong } {
     if i >= a.len() { fail Wrong { why: "${a[i - 1]} needs a value" } }
     let x = std.num.parse_f64(a[i]) catch { _ => fail Wrong { why: "not a number: ${a[i]}" } }
     if !x.is_finite() || x < 0.0 { fail Wrong { why: "${a[i - 1]} can't be ${a[i]}" } }
     x
+}
+
+/// A number for which 0 makes no sense.
+priv fn above(a: Vec<str>, i: u64) -> f64 fails { Wrong } {
+    let x = number(a, i)?
+    if x == 0.0 { fail Wrong { why: "${a[i - 1]} has to be above 0" } }
+    x
+}
+
+priv fn whole(a: Vec<str>, i: u64, least: u64, most: u64) -> u64 fails { Wrong } {
+    let x = number(a, i)?
+    if x < least.to_f64() || x > most.to_f64() || x != x.floor() { fail Wrong { why: "${a[i - 1]} has to be a whole number between $least and $most" } }
+    x.to_u64()
+}
+
+/// The word after an option. An empty one comes from a script whose variable was empty, and would choose everything.
+fn word(a: Vec<str>, i: u64) -> str fails { Wrong } {
+    if i >= a.len() || a[i].trim().len() == 0 { fail Wrong { why: "${a[i - 1]} needs a value" } }
+    a[i].clone()
 }
 
 priv fn options(cmd: str, a: Vec<str>, from: u64) -> Options fails { Wrong } {
@@ -101,24 +210,31 @@ priv fn options(cmd: str, a: Vec<str>, from: u64) -> Options fails { Wrong } {
     let i = from
     let clean = cmd == "clean"
     let svg = cmd == "svg"
+    let ica = cmd == "ica"
+    if ica { o.look.low = 1.0 }
     let bands = cmd == "bands"
     let power = bands || cmd == "spectrum"
+    let cuts = cmd == "average" || cmd == "epochs" || cmd == "compare"
     while i < a.len() {
         let k = a[i].clone()
         if clean && k == "--keep-date" {
             o.keep_date = true
+        } else if cmd == "average" && k == "--together" {
+            o.together = true
         } else if clean && k == "--remove-notes" {
             o.remove_notes = true
         } else if svg && k == "--positive-up" {
             o.positive = true
         } else if bands && k == "--each-note" {
             o.each_note = true
+        } else if ica && k == "--heartbeat" {
+            o.heartbeat = true
         } else {
             i += 1
             if !clean && k == "--from" {
                 o.from = number(a, i)?
             } else if !clean && k == "--seconds" {
-                o.seconds = number(a, i)?
+                o.seconds = above(a, i)?
             } else if !clean && k == "--low" {
                 o.look.low = number(a, i)?
             } else if !clean && k == "--high" {
@@ -126,29 +242,58 @@ priv fn options(cmd: str, a: Vec<str>, from: u64) -> Options fails { Wrong } {
             } else if !clean && k == "--notch" {
                 o.look.hum = number(a, i)?
             } else if power && k == "--segment" {
-                o.segment = number(a, i)?
+                o.segment = above(a, i)?
             } else if bands && k == "--every" {
-                o.every = number(a, i)?
+                o.every = above(a, i)?
+            } else if cuts && k == "--before" {
+                o.before = number(a, i)?
+            } else if cuts && k == "--after" {
+                o.after = number(a, i)?
+            } else if cuts && k == "--reject" {
+                o.reject = number(a, i)?
+            } else if cmd == "compare" && k == "--permutations" {
+                o.permutations = number(a, i)?
+            } else if cmd == "compare" && k == "--threshold" {
+                o.threshold = above(a, i)?
+            } else if cuts && (k == "--events" || k == "--baseline" || k == "--notes") {
+                if k == "--events" {
+                    o.events = word(a, i)?
+                } else if k == "--baseline" {
+                    o.baseline = word(a, i)?
+                } else { o.notes = word(a, i)? }
             } else if power && (k == "--during" || k == "--notes") {
-                if i >= a.len() { fail Wrong { why: "$k needs a value" } }
-                if k == "--during" { o.during = a[i].clone() } else { o.notes = a[i].clone() }
+                if k == "--during" { o.during = word(a, i)? } else { o.notes = word(a, i)? }
+            } else if ica && k == "--components" {
+                o.components = whole(a, i, 1, 1000000)?
+            } else if (ica || cmd == "compare") && k == "--seed" {
+                let seed = number(a, i)?
+                if seed > 9007199254740991.0 || seed != seed.floor() { fail Wrong { why: "--seed has to be a whole number" } }
+                o.seed = seed.to_u64()
+            } else if ica && (k == "--eog" || k == "--ecg" || k == "--remove") {
+                if k == "--eog" {
+                    o.eog = word(a, i)?
+                } else if k == "--ecg" {
+                    o.ecg = word(a, i)?
+                } else { o.remove = word(a, i)? }
             } else if svg && k == "--scale" {
-                o.scale = number(a, i)?
+                o.scale = above(a, i)?
             } else if svg && k == "--width" {
-                o.width = number(a, i)?.to_u64()
+                o.width = whole(a, i, 200, 20000)?
             } else if svg && k == "--row" {
-                o.row = number(a, i)?.to_u64()
+                o.row = whole(a, i, 4, 2000)?
             } else if !clean && (k == "--channels" || k == "--montage" || k == "--reference") {
-                if i >= a.len() { fail Wrong { why: "$k needs a name" } }
                 if k == "--channels" {
-                    o.channels = a[i].clone()
+                    o.channels = word(a, i)?
                 } else if k == "--montage" {
-                    o.montage = a[i].clone()
-                } else { o.reference = a[i].clone() }
+                    o.montage = word(a, i)?
+                } else { o.reference = word(a, i)? }
             } else { fail Wrong { why: "$cmd doesn't know $k" } }
         }
         i += 1
     }
+    if o.look.low > 0.0 && o.look.high > 0.0 && o.look.low >= o.look.high { fail Wrong { why: "--low (${o.look.low}) has to be below --high (${o.look.high})" } }
+    if o.each_note && o.during.len() > 0 { fail Wrong { why: "choose either --during or --each-note" } }
+    if power && o.notes.len() > 0 && !o.each_note && o.during.len() == 0 { fail Wrong { why: "--notes needs ${if bands { "--each-note or " } else { "" }}--during, to say what the annotations are for" } }
     o
 }
 
@@ -173,6 +318,7 @@ priv fn choose(r: bleeg.Recording, o: Options, volts: bool) -> Vec<bleeg.Trace> 
     }
     for name in o.channels.split(",") {
         let want = name.trim()
+        if want.len() == 0 { fail Wrong { why: "--channels has an empty name between its commas" } }
         if r.find_trace(want) is .Some(t) && !(r.trace_kind(t) is .Notes) {
             out.push(t)
             continue
@@ -189,8 +335,9 @@ priv fn montage(r: bleeg.Recording, o: Options, volts: bool) -> bleeg.Montage fa
     let refs: Vec<u32> = []
     if o.reference == "ears" {
         refs = r.ears()
-        if refs.len() == 0 { fail Wrong { why: "this file has no pair of ear electrodes" } }
+        if refs.len() == 0 { fail Wrong { why: "this file has no pair of ear electrodes with names that bleeg knows; name them, such as --reference A1+A2" } }
     } else if o.reference.len() > 0 && o.reference != "average" {
+        if o.reference.contains(",") { fail Wrong { why: "join the electrodes of --reference with a plus, such as A1+A2" } }
         for name in o.reference.split("+") {
             if r.find(name) is .Some(i) && r.channels[i].kind is .Scalp | .Volts { refs.push(i.to_u32()) } else { fail Wrong { why: "no electrode called $name" } }
         }
@@ -210,8 +357,10 @@ priv fn kind(k: bleeg.Kind) -> str {
 
 priv fn info(r: bleeg.Recording) needs { std.sys.Stdio } {
     let o = std.bytes.Bytes.new()
-    o.push_str("${if r.wide { "BDF" } else { "EDF" }}, ${bleeg.clock(r.seconds())}, recorded ${r.date} at ${r.time}\n")
+    let when = if r.date.len() > 0 { "recorded ${r.date} at ${r.time}" } else { "without a date" }
+    o.push_str("${r.format_name()}, ${bleeg.clock(r.seconds())}, $when\n")
     if r.short { o.push_str("The file is shorter than its header says.\n") }
+    o.push_str(pauses(r))
     o.push_str("\nnumber\tname\tkind\tunit\tHz\tfilters\n")
     for i in 0..r.channels.len() {
         let c = r.channels[i].clone()
@@ -222,12 +371,15 @@ priv fn info(r: bleeg.Recording) needs { std.sys.Stdio } {
 
 /// A field of a table: quoted when it has to be, and never read as a formula by a spreadsheet.
 fn cell(s: str) -> str {
-    let t = if s.starts_with("=") || s.starts_with("+") || s.starts_with("-") || s.starts_with("@") { "'$s" } else { s.clone() }
-    if t.contains(",") || t.contains("\"") { "\"${t.replace("\"", "\"\"")}\"" } else { t }
+    // Spreadsheets look past blanks and line ends in front.
+    let first = s.trim()
+    let t = if first.starts_with("=") || first.starts_with("+") || first.starts_with("-") || first.starts_with("@") { "'$s" } else { s.clone() }
+    if t.contains(",") || t.contains("\"") || t.contains("\n") || t.contains("\r") { "\"${t.replace("\"", "\"\"")}\"" } else { t }
 }
 
 priv fn table(r: bleeg.Recording, m: bleeg.Montage, lines: Vec<Vec<f64>>, from: f64) -> Vec<u8> fails { Wrong } {
     let c0 = m.traces[0].plus.to_u64()
+    if lines[0].len() == 0 { fail Wrong { why: "there is no sample in this part" } }
     let o = std.bytes.Bytes.with_capacity(lines[0].len() * m.traces.len() * 12)
     o.push_str("seconds")
     for t in m.traces {
@@ -248,28 +400,50 @@ priv fn table(r: bleeg.Recording, m: bleeg.Montage, lines: Vec<Vec<f64>>, from: 
 priv fn run(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
     let cmd = a[0].clone()
     if cmd == "sample" {
+        if a.len() > 2 { fail Wrong { why: "sample doesn't know ${a[2]}" } }
         save(a[1], bleeg.sample())?
         return
     }
+    if cmd == "map" {
+        if a.len() < 3 || a[2].starts_with("--") { fail Wrong { why: "map needs a name for the result" } }
+        spare(a[2], [a[1].clone()])?
+        fitting(a[2], true)?
+        map(a)?
+        return
+    }
     let power = cmd == "spectrum" || cmd == "bands"
-    let writes = cmd == "csv" || cmd == "svg" || cmd == "clean" || power
+    let cuts = cmd == "average" || cmd == "epochs" || cmd == "compare"
+    let writes = cmd == "csv" || cmd == "svg" || cmd == "clean" || cmd == "ica" || power || cuts
     if !writes && cmd != "info" && cmd != "notes" { fail Wrong { why: "no command called $cmd" } }
-    if writes && a.len() < 3 { fail Wrong { why: "$cmd needs a name for the result" } }
+    if a[1].starts_with("--") { fail Wrong { why: "the recording comes first: bleeg $cmd FILE${if writes { " OUT [options]" } else { "" }}" } }
+    if writes && (a.len() < 3 || a[2].starts_with("--")) { fail Wrong { why: "$cmd needs a name for the result, right after the recording" } }
+    if !writes && a.len() > 2 { fail Wrong { why: "$cmd doesn't know ${a[2]}" } }
     if writes && a[1] == a[2] { fail Wrong { why: "the result can't replace the recording itself" } }
-    let size = (std.sys.Fs.stat(a[1]) catch { _ => fail Wrong { why: "could not read this file" } }).len
-    let d = piece(a[1], 0, if cmd == "csv" || cmd == "info" || power { std.num.min(size, bleeg.MOST_HEADER) } else { size })?
-    let r = bleeg.parse(d, size) catch { e => fail wrong(e) }
-    let end = r.header + r.records * r.size
+    if writes { fitting(a[2], cmd == "svg")? }
+    // Cleaning needs no times, so it also works when they make no sense.
+    let file = if cmd == "clean" { opened(a[1])? } else { settled(a[1])? }
+    let r = file.r.clone()
     if cmd == "info" {
         info(r)
         return
     }
     if cmd == "notes" {
-        for n in r.notes(d[r.header..end], false) { say("${n.at}\t${n.lasts}\t${n.text.replace("\t", " ").replace("\n", " ")}\n") }
+        if r.pauses.len() > 0 { std.sys.Stdio.eprintln("This recording has ${r.pauses.len()} ${if r.pauses.len() == 1 { "pause" } else { "pauses" }}. Times count what was recorded and leave them out; see them with: bleeg info ${a[1]}") }
+        for n in annotations(a[1], file, "")? { say("${n.at}\t${n.lasts}\t${n.text.replace("\t", " ").replace("\n", " ")}\n") }
         return
     }
     let o = options(cmd, a, 3)?
+    let read = parts_of(a[1], file)
+    if o.notes.len() > 0 {
+        for p in parts_of(o.notes, opened(o.notes)?) { read.push(p.clone()) }
+    }
+    spare(a[2], read)?
     if cmd == "clean" {
+        if !(r.layout is .Records) { fail wrong(.OnlyEdf) }
+        same_sort(r, a[2])?
+        // Only the records that the header tells of: what may follow them would leave uncleaned and unseen.
+        let end = r.header + r.records * r.size
+        let d = piece(a[1], 0, end)?
         let h = r.clean_header(d, bleeg.Clean { keep_date: o.keep_date }) catch { e => fail wrong(e) }
         let left = r.notes(d[r.header..end], false).len()
         for i in 0..h.len() { d[i] = h[i] }
@@ -279,24 +453,37 @@ priv fn run(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
         save(a[2], move d)?
         return
     }
-    let m = montage(r, o, power)?
+    let m = montage(r, o, power || cuts || cmd == "ica")?
     if m.traces.len() == 0 { fail Wrong { why: "this file has no signals" } }
+    // A high pass at or above half the sample rate would do nothing, although nothing should be left.
+    let slow = m.traces.filter { t => o.look.low > 0.0 && o.look.low >= r.rate(t.plus.to_u64()) / 2.0 }
+    if slow.len() == m.traces.len() { fail Wrong { why: "--low ${o.look.low} leaves nothing of ${r.rate(slow[0].plus.to_u64())} samples per second; it has to be below half of that" } }
+    if slow.len() > 0 { std.sys.Stdio.eprintln("not filtered with --low, because of too few samples per second: ${r.trace_name(slow[0])}${if slow.len() > 1 { " and ${slow.len() - 1} more" } else { "" }}") }
     if o.from >= r.seconds() { fail Wrong { why: "the recording is only ${bleeg.clock(r.seconds())} long" } }
     if power {
-        save(a[2], if cmd == "bands" { bands(a[1], r, m, o)? } else { spectrum(a[1], r, m, o)? })?
+        save(a[2], if cmd == "bands" { bands(a[1], file, m, o)? } else { spectrum(a[1], file, m, o)? })?
+        return
+    }
+    if cuts {
+        save(a[2], if cmd == "average" { average_table(a[1], file, m, o)? } else if cmd == "compare" { compare_table(a[1], file, m, o)? } else { epochs_table(a[1], file, m, o)? })?
+        return
+    }
+    if cmd == "ica" {
+        ica(a[1], a[2], r, file.head, m, o)?
         return
     }
     let long = if o.seconds > 0.0 { o.seconds } else if cmd == "svg" { 10.0 } else { r.seconds() }
     let to = std.f64.min(o.from + long, r.seconds())
     let (first, n) = r.plan(o.from, to, o.look)
     if cmd == "csv" {
-        let part = piece(a[1], r.header + first * r.size, n * r.size)?
+        let part = records(a[1], r, first, n)?
         let lines = r.values(part, first, m, o.from, to, o.look) catch { e => fail wrong(e) }
         save(a[2], table(r, m, lines, o.from)?)?
         return
     }
-    let part = d[r.header + first * r.size..r.header + (first + n) * r.size]
+    let part = records(a[1], r, first, n)?
     let page = bleeg.Page { from: o.from, to: to, width: o.width, row: o.row, scale: o.scale, negative_up: !o.positive }
-    let s = r.svg(part, first, m, o.look, page, r.notes(d[r.header..end], false)) catch { e => fail wrong(e) }
+    let notes = annotations(a[1], file, "")?
+    let s = r.svg(part, first, m, o.look, page, notes) catch { e => fail wrong(e) }
     save(a[2], std.bytes.of_str(s))?
 }

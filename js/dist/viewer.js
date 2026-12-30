@@ -1,6 +1,8 @@
-/*! bleeg, MIT. Not for diagnosis. Contains Blood's standard library (MIT, Anomaly) and lines from 3Bloodicom (MIT, ThreeB); see NOTICE. */
-import { open, openSample, Recording, EegError, BANDS } from './index.js';
-const PAGE = "<style>:host { --paper: #fcfcfa; --side: #f3f3ef; --ink: #1b1e23; --soft: #5d636d; --line: #d9d9d3; --grid: #e6e6e0; --mark: #b3401f; --on: #1b1e23; color-scheme: light; }\n@media (prefers-color-scheme: dark) { :host { --paper: #16181b; --side: #1e2125; --ink: #e4e6e8; --soft: #9aa1aa; --line: #34383e; --grid: #272b30; --mark: #f0906c; --on: #e4e6e8; color-scheme: dark; } }\n* { box-sizing: border-box; }\n[hidden] { display: none !important; }\n:host { display: flex; flex-direction: column; min-height: 320px; container-type: inline-size; overflow: hidden; font: 14px/1.4 system-ui, sans-serif; text-align: left; color: var(--ink); background: var(--paper); }\nbutton, select { font: inherit; color: inherit; background: var(--paper); border: 1px solid var(--line); border-radius: 6px; padding: 5px 9px; min-height: 32px; }\nbutton { cursor: pointer; }\nbutton:hover, select:hover { border-color: var(--soft); }\nbutton.main { background: var(--on); color: var(--paper); border-color: var(--on); }\n:focus-visible, :host(:focus-visible) { outline: 2px solid var(--mark); outline-offset: 1px; }\nheader { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: end; padding: 10px 14px; background: var(--side); border-bottom: 1px solid var(--line); }\nheader label { display: grid; gap: 2px; font-size: 12px; color: var(--soft); }\nheader label select { font-size: 14px; color: var(--ink); }\n#name { font-weight: 600; overflow-wrap: anywhere; }\n#facts { color: var(--soft); font-size: 12px; font-variant-numeric: tabular-nums; }\n#file { flex: 1 1 180px; min-width: 0; }\n#say { padding: 8px 14px; border-bottom: 1px solid var(--line); color: var(--mark); }\nmain { flex: 1; display: flex; min-height: 0; }\n#left { flex: 1; min-width: 0; display: flex; flex-direction: column; }\n#body { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; position: relative; }\ncanvas { display: block; }\naside { width: 230px; border-left: 1px solid var(--line); background: var(--side); display: flex; flex-direction: column; min-height: 0; }\naside section { display: flex; flex-direction: column; min-height: 0; flex: 1 1 50%; padding: 10px 0 0 14px; }\naside section + section { border-top: 1px solid var(--line); }\nh2 { font-size: 13px; margin: 0 0 6px; display: flex; justify-content: space-between; align-items: center; padding-right: 14px; }\nh2 button { font-size: 12px; font-weight: 400; min-height: 26px; padding: 2px 8px; }\n.list { overflow-y: auto; min-height: 0; padding: 0 14px 10px 0; }\n#marks button { display: flex; gap: 8px; width: 100%; text-align: left; border: 0; background: none; padding: 4px; min-height: 28px; border-radius: 4px; overflow-wrap: anywhere; }\n#marks button:hover { background: var(--paper); }\n#marks time { color: var(--soft); font-variant-numeric: tabular-nums; flex: none; }\n#channels label { display: flex; gap: 8px; padding: 3px 4px; align-items: baseline; }\n.none { color: var(--soft); font-size: 13px; }\nfooter { display: flex; gap: 8px; align-items: center; padding: 8px 14px; border-top: 1px solid var(--line); background: var(--side); }\n#where { font-variant-numeric: tabular-nums; min-width: 9.5em; }\n#bar { flex: 1; height: 32px; position: relative; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); cursor: pointer; touch-action: none; overflow: hidden; }\n#thumb { position: absolute; top: 0; bottom: 0; background: var(--soft); opacity: .35; min-width: 4px; }\n#ticks i { position: absolute; bottom: 0; height: 40%; width: 1px; background: var(--mark); }\n#tip { position: fixed; pointer-events: none; background: var(--ink); color: var(--paper); border-radius: 5px; padding: 3px 8px; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; z-index: 2; }\n#start { flex: 1; display: grid; place-content: center; justify-items: center; text-align: center; gap: 14px; padding: 24px; }\n#start h1 { font-size: 26px; margin: 0; }\n#start p { margin: 0; max-width: 46ch; color: var(--soft); }\n#start div { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; }\n:host(.drop) { outline: 3px solid var(--mark); outline-offset: -3px; }\n@container (max-width: 760px) { aside { display: none; } }\ndialog { width: min(860px, 94vw); height: min(760px, 92vh); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; background: var(--paper); color: var(--ink); }\ndialog[open] { display: flex; flex-direction: column; gap: 10px; }\ndialog::backdrop { background: rgb(0 0 0 / .45); }\n.labhead { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: end; }\n.labhead h1 { flex: 1; font-size: 18px; margin: 0; }\n.labhead label { display: grid; gap: 2px; font-size: 12px; color: var(--soft); }\n.labhead select { font-size: 14px; color: var(--ink); max-width: 300px; }\n.labplot { flex: none; min-width: 0; }\n.labnote { display: grid; gap: 2px; font-size: 12px; color: var(--soft); font-variant-numeric: tabular-nums; }\n#point { color: var(--mark); font-weight: 600; min-height: 1.4em; }\n.labtable { overflow: auto; min-height: 0; }\ntable { border-collapse: separate; border-spacing: 2px; width: 100%; font-variant-numeric: tabular-nums; }\nth { font-size: 12px; font-weight: 400; color: var(--soft); text-align: right; }\nth:first-child { text-align: left; }\nthead th { position: sticky; top: 0; background: var(--paper); padding: 4px 8px; }\ntd { text-align: right; padding: 3px 8px; border-radius: 3px; background: color-mix(in srgb, var(--mark) var(--much, 0%), var(--paper)); }\ntbody button { border: 0; background: none; min-height: 26px; padding: 2px 6px; font-size: 14px; color: var(--ink); }\ntr.on button { color: var(--mark); font-weight: 600; }\n<\/style><input id=\"pick\" type=\"file\" accept=\".edf,.bdf,.rec,.EDF,.BDF,.REC\" hidden>\n<header id=\"top\" hidden>\n  <div id=\"file\"><div id=\"name\"><\/div><div id=\"facts\"><\/div><\/div>\n  <label>Seconds shown<select id=\"win\"><option>2<option>5<option selected>10<option>15<option>20<option>30<option>60<\/select><\/label>\n  <label>Sensitivity<select id=\"sens\"><\/select><\/label>\n  <label>Low cut<select id=\"low\"><option value=\"0\">Off<option value=\"0.3\">0.3 Hz<option value=\"0.5\" selected>0.5 Hz<option value=\"1\">1 Hz<option value=\"5\">5 Hz<\/select><\/label>\n  <label>High cut<select id=\"high\"><option value=\"0\">Off<option value=\"15\">15 Hz<option value=\"30\">30 Hz<option value=\"40\">40 Hz<option value=\"70\" selected>70 Hz<\/select><\/label>\n  <label>Mains filter<select id=\"notch\"><option value=\"0\">Off<option value=\"50\" selected>50 Hz<option value=\"60\">60 Hz<\/select><\/label>\n  <label>Montage<select id=\"montage\"><\/select><\/label>\n  <label>Up means<select id=\"up\"><option value=\"-1\" selected>Negative<option value=\"1\">Positive<\/select><\/label>\n  <button id=\"analyse\">Spectrum<\/button>\n  <button id=\"again\">Open file<\/button>\n<\/header>\n<div id=\"say\" role=\"status\" hidden><\/div>\n<div id=\"start\">\n  <h1>EEG viewer<\/h1>\n  <p>Open an EDF, EDF+ or BDF recording, or drop one here. It is read on this computer and sent nowhere.<\/p>\n  <div><button class=\"main\" id=\"open\">Open a recording<\/button><button id=\"try\">Try a made-up example<\/button><\/div>\n  <p>For looking at data, not for diagnosis.<\/p>\n<\/div>\n<main id=\"view\" hidden>\n  <div id=\"left\"><canvas id=\"axis\"><\/canvas><div id=\"body\" tabindex=\"0\" aria-label=\"EEG traces\"><canvas id=\"traces\"><\/canvas><\/div><\/div>\n  <aside>\n    <section><h2>Annotations<\/h2><div class=\"list\" id=\"marks\"><\/div><\/section>\n    <section><h2>Channels <button id=\"all\">Show all<\/button><\/h2><div class=\"list\" id=\"channels\"><\/div><\/section>\n  <\/aside>\n<\/main>\n<footer id=\"foot\" hidden>\n  <button id=\"back\" title=\"Page Up\">Back<\/button><button id=\"next\" title=\"Page Down\">Next<\/button>\n  <span id=\"where\"><\/span>\n  <div id=\"bar\" role=\"slider\" tabindex=\"0\" aria-label=\"Position in the recording\"><div id=\"thumb\"><\/div><div id=\"ticks\"><\/div><\/div>\n<\/footer>\n<div id=\"tip\" hidden><\/div>\n<dialog id=\"lab\" aria-labelledby=\"labname\">\n  <div class=\"labhead\"><h1 id=\"labname\">Power spectrum<\/h1><label>Over<select id=\"over\"><\/select><\/label><button id=\"shut\">Close<\/button><\/div>\n  <div class=\"labplot\"><canvas id=\"plot\" role=\"img\" aria-label=\"Power per frequency, one line per channel; the table below has the numbers\"><\/canvas><\/div>\n  <div class=\"labnote\"><span id=\"point\"><\/span><span id=\"labsay\" role=\"status\"><\/span><\/div>\n  <div class=\"labtable\"><table id=\"bands\"><\/table><\/div>\n<\/dialog>\n";
+/*! bleeg, MIT. Not for diagnosis. Contains Blood's standard library (MIT, Anomaly) and lines from 3Bloodicom (MIT, ThreeB) and electrode places from MNE-Python (BSD-3); see NOTICE. */
+import { load, open, openSample, Recording, EegError, BANDS, place, neighbours, topography, tTest, fdr, clusterTest } from './index.js';
+// A worker made from text has no place of its own, so it gets the full address.
+const LIBRARY_FOR_WORKER = { type: 'module', code: `import * as EEG from '${new URL('./index.js', import.meta.url)}';` };
+const PAGE = "<style>:host { --paper: #fcfcfa; --side: #f3f3ef; --ink: #1b1e23; --soft: #5d636d; --line: #d9d9d3; --grid: #e6e6e0; --mark: #b3401f; --other: #1f6fb3; --on: #1b1e23; color-scheme: light; }\n@media (prefers-color-scheme: dark) { :host { --paper: #16181b; --side: #1e2125; --ink: #e4e6e8; --soft: #9aa1aa; --line: #34383e; --grid: #272b30; --mark: #f0906c; --other: #6cb0f0; --on: #e4e6e8; color-scheme: dark; } }\n* { box-sizing: border-box; }\n[hidden] { display: none !important; }\n:host { display: flex; flex-direction: column; min-height: 320px; container-type: inline-size; overflow: hidden; font: 14px/1.4 system-ui, sans-serif; text-align: left; color: var(--ink); background: var(--paper); }\nbutton, select, input[type=number] { font: inherit; color: inherit; background: var(--paper); border: 1px solid var(--line); border-radius: 6px; padding: 5px 9px; min-height: 32px; }\nbutton { cursor: pointer; }\nbutton:hover:enabled, select:hover:enabled, input[type=number]:hover { border-color: var(--soft); }\nbutton:disabled, select:disabled, input:disabled { opacity: .55; cursor: default; }\nbutton.main { background: var(--on); color: var(--paper); border-color: var(--on); }\n:focus-visible, :host(:focus-visible) { outline: 2px solid var(--mark); outline-offset: 1px; }\nheader { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: end; padding: 10px 14px; background: var(--side); border-bottom: 1px solid var(--line); }\nheader label { display: grid; gap: 2px; font-size: 12px; color: var(--soft); }\nheader label select { font-size: 14px; color: var(--ink); }\n#name { font-weight: 600; overflow-wrap: anywhere; }\n#facts { color: var(--soft); font-size: 12px; font-variant-numeric: tabular-nums; }\n#file { flex: 1 1 180px; min-width: 0; }\n#say { padding: 8px 14px; border-bottom: 1px solid var(--line); color: var(--mark); }\n#cleaned { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; padding: 6px 14px; border-bottom: 1px solid var(--line); background: var(--side); font-weight: 600; }\n#cleaned button { font-weight: 400; }\nmain { flex: 1; display: flex; min-height: 0; }\n#left { flex: 1; min-width: 0; display: flex; flex-direction: column; }\n#body { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; position: relative; }\ncanvas { display: block; }\naside { width: 230px; border-left: 1px solid var(--line); background: var(--side); display: flex; flex-direction: column; min-height: 0; }\naside section { display: flex; flex-direction: column; min-height: 0; flex: 1 1 50%; padding: 10px 0 0 14px; }\naside section + section { border-top: 1px solid var(--line); }\nh2 { font-size: 13px; margin: 0 0 6px; display: flex; justify-content: space-between; align-items: center; padding-right: 14px; }\nh2 button { font-size: 12px; font-weight: 400; min-height: 26px; padding: 2px 8px; }\n.list { overflow-y: auto; min-height: 0; padding: 0 14px 10px 0; }\n#marks button { display: flex; gap: 8px; width: 100%; text-align: left; border: 0; background: none; padding: 4px; min-height: 28px; border-radius: 4px; overflow-wrap: anywhere; }\n#marks button:hover { background: var(--paper); }\n#marks time { color: var(--soft); font-variant-numeric: tabular-nums; flex: none; }\n#channels label { display: flex; gap: 8px; padding: 3px 4px; align-items: baseline; }\n.none { color: var(--soft); font-size: 13px; }\nfooter { display: flex; gap: 8px; align-items: center; padding: 8px 14px; border-top: 1px solid var(--line); background: var(--side); }\n#where { font-variant-numeric: tabular-nums; min-width: 9.5em; }\n#bar { flex: 1; height: 32px; position: relative; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); cursor: pointer; touch-action: none; overflow: hidden; }\n#thumb { position: absolute; top: 0; bottom: 0; background: var(--soft); opacity: .35; min-width: 4px; }\n#ticks i { position: absolute; bottom: 0; height: 40%; width: 1px; background: var(--mark); }\n#tip { position: fixed; pointer-events: none; background: var(--ink); color: var(--paper); border-radius: 5px; padding: 3px 8px; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; z-index: 2; }\n#start { flex: 1; display: grid; place-content: center; justify-items: center; text-align: center; gap: 14px; padding: 24px; }\n#start h1 { font-size: 26px; margin: 0; }\n#start p { margin: 0; max-width: 46ch; color: var(--soft); }\n#start div { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; }\n:host(.drop) { outline: 3px solid var(--mark); outline-offset: -3px; }\n@container (max-width: 760px) { aside { display: none; } }\ndialog { width: min(860px, 94vw); height: min(760px, 92vh); max-width: none; max-height: none; border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; background: var(--paper); color: var(--ink); overflow-y: auto; }\ndialog[open] { display: flex; flex-direction: column; gap: 10px; }\ndialog::backdrop { background: rgb(0 0 0 / .45); }\n.labhead, .ask { flex: none; display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; }\n.labhead h1 { font-size: 18px; margin: 0; }\n.ask { align-items: end; min-height: 32px; }\n.ask label { display: grid; gap: 2px; font-size: 12px; color: var(--soft); min-width: 0; }\n.ask select, .ask input { font-size: 14px; color: var(--ink); max-width: 170px; width: 100%; }\n#over { max-width: 300px; }\n.ask input { width: 88px; }\n.views { display: flex; border: 0; padding: 0; margin: 0 auto 0 0; }\n.views legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }\n.views input { position: absolute; opacity: 0; }\n.views label { position: relative; }\n.views span { display: block; padding: 5px 12px; border: 1px solid var(--line); margin-left: -1px; cursor: pointer; }\n.views label:first-of-type span { border-radius: 6px 0 0 6px; }\n.views label:last-of-type span { border-radius: 0 6px 6px 0; }\n.views input:checked + span { background: var(--on); color: var(--paper); border-color: var(--on); }\n.views input:focus-visible + span { outline: 2px solid var(--mark); outline-offset: 2px; position: relative; z-index: 1; }\n#spent { align-self: center; color: var(--soft); font-variant-numeric: tabular-nums; }\n#spent:empty { display: none; }\n#graph { flex: none; display: flex; gap: 12px; align-items: center; }\n.labplot { flex: 1; min-width: 0; }\n#plot { touch-action: pan-y; cursor: crosshair; }\n#maps { flex: none; width: 150px; display: grid; gap: 6px; }\n#maps:empty { display: none; }\n#maps:has(figure + figure) { width: 124px; }\nfigure, #maps div { margin: 0; text-align: center; font-size: 12px; color: var(--soft); font-variant-numeric: tabular-nums; }\n/* The scale under a map is too small to read here; the caption says it. */\nfigure img { display: block; width: 100%; aspect-ratio: 1.1; object-fit: cover; object-position: top; border-radius: 6px; }\n@media (prefers-color-scheme: dark) { figure img { filter: brightness(.88); } }\n.labnote { flex: none; display: grid; gap: 2px; font-size: 12px; color: var(--soft); font-variant-numeric: tabular-nums; }\n#legend { display: flex; flex-wrap: wrap; gap: 2px 16px; font-size: 13px; color: var(--ink); overflow-wrap: anywhere; }\n#legend span::before { content: \"\"; display: inline-block; width: 18px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 6px; background: var(--tone); }\n#point { color: var(--mark); font-weight: 600; }\n#point:empty, #legend:empty { display: none; }\n.labtable { flex: 1; overflow: auto; min-height: 150px; }\ncaption { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }\n@media (max-width: 640px) {\n  dialog { width: 100vw; height: 100dvh; margin: 0; border: 0; border-radius: 0; padding: 12px; }\n  .labhead h1 { flex: 1; }\n  .views { order: 1; width: 100%; }\n  #graph { display: block; }\n  #maps, #maps:has(figure + figure) { width: auto; grid-template-columns: repeat(auto-fit, 130px); justify-content: center; margin-top: 6px; }\n  #maps div { grid-column: 1 / -1; }\n}\ntable { border-collapse: separate; border-spacing: 2px; width: 100%; font-variant-numeric: tabular-nums; }\nth { font-size: 12px; font-weight: 400; color: var(--soft); text-align: right; }\nth:first-child { text-align: left; }\nthead { position: sticky; top: 0; z-index: 1; }\nth[colspan] { text-align: center; }\nthead th { background: var(--paper); padding: 4px 8px; }\ntd { text-align: right; white-space: nowrap; padding: 3px 8px; border-radius: 3px; background: color-mix(in srgb, var(--mark) var(--much, 0%), var(--paper)); }\ntbody button { border: 0; background: none; min-height: 26px; padding: 2px 6px; font-size: 14px; color: var(--ink); }\ntbody label { display: flex; gap: 8px; align-items: center; font-size: 14px; color: var(--ink); min-height: 32px; cursor: pointer; }\ntd figure { width: 76px; margin-left: auto; }\ntr.on button { color: var(--mark); font-weight: 600; }\n<\/style><input id=\"pick\" type=\"file\" accept=\".edf,.bdf,.rec,.vhdr,.vmrk,.eeg,.EDF,.BDF,.REC,.VHDR,.VMRK,.EEG\" multiple hidden>\n<header id=\"top\" hidden>\n  <div id=\"file\"><div id=\"name\"><\/div><div id=\"facts\"><\/div><\/div>\n  <label>Seconds shown<select id=\"win\"><option>2<option>5<option selected>10<option>15<option>20<option>30<option>60<\/select><\/label>\n  <label>Sensitivity<select id=\"sens\"><\/select><\/label>\n  <label>Low cut<select id=\"low\"><option value=\"0\">Off<option value=\"0.3\">0.3 Hz<option value=\"0.5\" selected>0.5 Hz<option value=\"1\">1 Hz<option value=\"5\">5 Hz<\/select><\/label>\n  <label>High cut<select id=\"high\"><option value=\"0\">Off<option value=\"15\">15 Hz<option value=\"30\">30 Hz<option value=\"40\">40 Hz<option value=\"70\" selected>70 Hz<\/select><\/label>\n  <label>Mains filter<select id=\"notch\"><option value=\"0\">Off<option value=\"50\" selected>50 Hz<option value=\"60\">60 Hz<\/select><\/label>\n  <label>Montage<select id=\"montage\"><\/select><\/label>\n  <label>Up means<select id=\"up\"><option value=\"-1\" selected>Negative<option value=\"1\">Positive<\/select><\/label>\n  <button id=\"analyse\">Analyse<\/button>\n  <button id=\"again\">Open file<\/button>\n<\/header>\n<div id=\"say\" role=\"status\" hidden><\/div>\n<div id=\"cleaned\" role=\"status\" hidden><span id=\"cleanedsay\"><\/span><button id=\"uncleaned\">Put back<\/button><\/div>\n<div id=\"start\">\n  <h1>EEG viewer<\/h1>\n  <p>Open an EDF, EDF+ or BDF recording, or drop one here. A BrainVision recording is three files (.vhdr, .vmrk, .eeg): choose or drop them together. Everything is read on this computer and sent nowhere.<\/p>\n  <div><button class=\"main\" id=\"open\">Open a recording<\/button><button id=\"try\">Try a made-up example<\/button><\/div>\n  <p>For looking at data, not for diagnosis.<\/p>\n<\/div>\n<main id=\"view\" hidden>\n  <div id=\"left\"><canvas id=\"axis\"><\/canvas><div id=\"body\" tabindex=\"0\" aria-label=\"EEG traces\"><canvas id=\"traces\"><\/canvas><\/div><\/div>\n  <aside>\n    <section><h2>Annotations<\/h2><div class=\"list\" id=\"marks\"><\/div><\/section>\n    <section><h2>Channels <button id=\"all\">Show all<\/button><\/h2><div class=\"list\" id=\"channels\"><\/div><\/section>\n  <\/aside>\n<\/main>\n<footer id=\"foot\" hidden>\n  <button id=\"back\" title=\"Page Up\">Back<\/button><button id=\"next\" title=\"Page Down\">Next<\/button>\n  <span id=\"where\"><\/span>\n  <div id=\"bar\" role=\"slider\" tabindex=\"0\" aria-label=\"Position in the recording\"><div id=\"thumb\"><\/div><div id=\"ticks\"><\/div><\/div>\n<\/footer>\n<div id=\"tip\" hidden><\/div>\n<dialog id=\"lab\" aria-labelledby=\"labname\">\n  <div class=\"labhead\">\n    <h1 id=\"labname\">Analyse<\/h1>\n    <fieldset class=\"views\"><legend>What to analyse<\/legend><label><input type=\"radio\" name=\"view\" value=\"spectrum\" checked><span>Spectrum<\/span><\/label><label><input type=\"radio\" name=\"view\" value=\"average\"><span>Average<\/span><\/label><label><input type=\"radio\" name=\"view\" value=\"ica\"><span>ICA<\/span><\/label><\/fieldset>\n    <button id=\"shut\">Close<\/button>\n  <\/div>\n  <div class=\"ask\" data-view=\"spectrum\"><label>Over<select id=\"over\"><\/select><\/label><\/div>\n  <div class=\"ask\" data-view=\"average\" hidden>\n    <label>Around<select id=\"event\"><\/select><\/label>\n    <label>Compared with<select id=\"versus\"><\/select><\/label>\n    <label>Seconds before<input id=\"before\" type=\"number\" min=\"0\" max=\"60\" step=\"0.1\" value=\"0.2\"><\/label>\n    <label>Seconds after<input id=\"after\" type=\"number\" min=\"0\" max=\"60\" step=\"0.1\" value=\"0.8\"><\/label>\n    <label title=\"Peak to peak, in any channel\">Drop above, µV<input id=\"reject\" type=\"number\" min=\"0\" step=\"10\" placeholder=\"Off\"><\/label>\n    <button id=\"test\" hidden>Test the difference<\/button>\n  <\/div>\n  <div class=\"ask\" data-view=\"ica\" hidden><button id=\"find\">Find components<\/button><span id=\"spent\" aria-hidden=\"true\"><\/span><button id=\"cut\" hidden>Remove from the traces<\/button><button id=\"uncut\" hidden>Put back<\/button><\/div>\n  <div id=\"graph\" data-view=\"spectrum average\"><div class=\"labplot\"><canvas id=\"plot\" tabindex=\"0\" role=\"slider\"><\/canvas><\/div><div id=\"maps\"><\/div><\/div>\n  <div class=\"labnote\"><span id=\"legend\"><\/span><span id=\"point\"><\/span><span id=\"labsay\" role=\"status\"><\/span><\/div>\n  <div class=\"labtable\"><table id=\"table\"><\/table><\/div>\n<\/dialog>\n";
 
 // <eeg-viewer>: the page around the engine. Blood decides what the lines are; this only loads, paints and listens.
 
@@ -15,9 +17,12 @@ const clock = (s, digits = 0) => {
 const nice = v => { const p = 10 ** Math.floor(Math.log10(v)); return [5, 2, 1].map(k => k * p).find(k => k <= v) ?? p; };
 const amount = (v, unit) => unit === 'µV' && Math.abs(v) >= 1000 ? `${+(v / 1000).toPrecision(3)} mV` : `${+v.toPrecision(3)} ${unit}`;
 
+const pauseText = s => Number.isNaN(s) ? 'Pause of unknown length' : `Pause of ${s < .995 ? `${Math.round(s * 1000)} ms` : clock(s, Number.isInteger(+s.toFixed(2)) ? 0 : 2)}`;
+
 /** Fit a canvas to its place at the screen's own sharpness, and clear it. */
 function canvas(c, w, h) {
-  const k = devicePixelRatio || 1;
+  // Browsers paint nothing at all on a canvas that is too high.
+  const k = Math.min(devicePixelRatio || 1, 32767 / h);
   if (c.width !== Math.round(w * k) || c.height !== Math.round(h * k)) { c.width = Math.round(w * k); c.height = Math.round(h * k); c.style.width = `${w}px`; c.style.height = `${h}px`; }
   const g = c.getContext('2d');
   g.setTransform(k, 0, 0, k, 0, 0); g.clearRect(0, 0, w, h); g.font = '12px system-ui, sans-serif'; g.textBaseline = 'middle';
@@ -30,7 +35,8 @@ class EegViewer extends HTMLElement {
   static observedAttributes = ['src'];
   #in = null; #src = null;
   connectedCallback() { this.#start(); if (this.getAttribute('src') !== this.#src) this.attributeChangedCallback(); }
-  attributeChangedCallback() { this.#src = this.getAttribute('src'); if (this.isConnected && this.#src) this.#fetch(this.#src); }
+  // An element that a script makes, or that the page's parser meets after the script, gets its src before it is in the page.
+  attributeChangedCallback() { if (!this.isConnected) return; this.#src = this.getAttribute('src'); if (this.#src) this.#fetch(this.#src); }
   #start() {
     if (this.#in) return this.#in;
     if (!this.hasAttribute('tabindex')) this.tabIndex = 0;
@@ -38,13 +44,15 @@ class EegViewer extends HTMLElement {
     return this.#in = mount(this, this.shadowRoot);
   }
   async #fetch(src) {
-    const { show, fail } = this.#start();
+    const { show, fail, turns } = this.#start(), was = turns();
+    // Another address was given meanwhile, or somebody opened a file, which stays.
+    const late = () => src !== this.#src || turns() !== was;
     try {
       const got = await fetch(src);
       if (!got.ok) throw new EegError('not-found', `The recording could not be loaded (${got.status}).`);
       const blob = await got.blob();
-      if (src === this.#src) await show(blob, nameOf(src));
-    } catch (e) { if (src === this.#src) fail(e instanceof EegError ? e : new EegError('not-found', 'The recording could not be loaded.', e)); }
+      if (!late()) await show(blob, nameOf(src));
+    } catch (e) { if (!late()) fail(e instanceof EegError ? e : new EegError('not-found', 'The recording could not be loaded.', e)); }
   }
   /** Show a File, a Blob, bytes or an opened recording. */
   open(source, name) { return this.#start().show(source, name); }
@@ -75,20 +83,28 @@ function mount(host, root) {
       // The usual channels first; triggers and the like only when there is nothing else.
       const best = r.signals.filter(c => c.kind !== 'other');
       const shown = new Set((best.length ? best : r.signals).slice(0, MOST));
-      rec = { r, total: r.seconds, at: 0, shown, notes: [] };
+      // `without` holds the components that are taken out of everything shown, or nothing.
+      rec = { r, without: undefined, reading: true, total: r.seconds, at: 0, shown, notes: [] };
+      cleaned(); $('lab').close();
       const [h, m, s] = r.time.split(/[.:]/).map(Number);
       rec.clock = [h, m, s].every(Number.isFinite) ? h * 3600 + m * 60 + s : null;
       for (const id of ['top', 'view', 'foot']) $(id).hidden = false;
       $('start').hidden = true;
-      $('name').textContent = name || source.name || 'Recording';
+      const files = [source].flat(), heads = files.filter(f => /\.vhdr$/i.test(f.name));
+      $('name').textContent = name || (heads[0] ?? files.find(f => !/\.(eeg|vmrk)$/i.test(f.name)) ?? files[0]).name || 'Recording';
       const rates = [...new Set(r.signals.map(c => +c.rate.toFixed(2)))];
-      $('facts').textContent = `${r.format}, ${r.signals.length} channels, ${rates.length > 3 ? `${Math.min(...rates)} to ${Math.max(...rates)}` : rates.join(' / ')} Hz, ${clock(rec.total)}, recorded ${r.date} at ${r.time}`;
+      $('facts').textContent = `${r.format}, ${r.signals.length} channels, ${rates.length > 3 ? `${Math.min(...rates)} to ${Math.max(...rates)}` : rates.join(' / ')} Hz, ${clock(rec.total)}${r.date && `, recorded ${r.date} at ${r.time}`}`;
       if (r.cutShort) say('This file is shorter than its header says. Showing the part that is there.');
+      else if (r.missing) say(`There are no annotations and no date, because they are in ${r.missing}. Open that file together with the others.`);
+      else if (files.length > 1 && heads.length !== 1) say(`Only ${$('name').textContent} is shown. Recordings are opened one at a time.`);
       montages(); channels(); marks(); draw();
       host.focus({ preventScroll: true });
       host.dispatchEvent(new CustomEvent('eeg-open', { detail: r }));
       // Annotations can sit anywhere, so the file is read once in the background.
-      await r.notes(all => { if (mine !== turn) return false; rec.notes = all; marks(); draw(); });
+      // A bad file opened meanwhile leaves this one on screen, so only another recording ends the reading.
+      const own = rec;
+      await r.notes(all => { if (rec !== own) return false; rec.notes = all; marks(); draw(); bench.heard(); });
+      if (rec === own) { rec.reading = false; bench.heard(); }
       return r;
     } catch (e) {
       if (mine !== turn) return;
@@ -97,20 +113,25 @@ function mount(host, root) {
     }
   }
 
+  /** Pauses and annotations in the order of time. */
+  const events = ({ r, notes }) => r.pauses.length ? [...r.pauses.map(p => ({ at: p.at, lasts: 0, text: pauseText(p.lasts), pause: true })), ...notes].sort((a, b) => a.at - b.at) : notes;
+
   function marks() {
-    const box = $('marks'), some = rec.notes.slice(0, 2000);
+    const all = events(rec), box = $('marks'), some = all.slice(0, 2000);
     box.replaceChildren(...some.map(n => {
       const b = document.createElement('button'), t = document.createElement('time'), s = document.createElement('span');
       t.textContent = clock(Math.floor(n.at)); s.textContent = n.text; b.append(t, s);
       b.onclick = () => go(n.at - num('win') / 4);
       return b;
     }));
-    if (!some.length || rec.notes.length > some.length) {
+    if (!some.length || all.length > some.length) {
       const p = document.createElement('div'); p.className = 'none';
-      p.textContent = some.length ? `and ${rec.notes.length - some.length} more, shown in the traces` : 'None in this file.';
+      p.textContent = some.length ? `and ${all.length - some.length} more, shown in the traces` : 'None in this file.';
       box.append(p);
     }
-    $('ticks').replaceChildren(...some.map(n => { const i = document.createElement('i'); i.style.left = `${100 * n.at / rec.total}%`; return i; }));
+    // The list ends somewhere, but the bar must not look as if the annotations did.
+    // The list ends somewhere, but the bar must not look as if the annotations did.
+    $('ticks').replaceChildren(...[...new Set(all.map(n => Math.round(2000 * n.at / rec.total)))].map(k => { const i = document.createElement('i'); i.style.left = `${k / 20}%`; return i; }));
   }
 
   /** Offer the montages that this file has the electrodes for, and keep the last choice when it is still there. */
@@ -134,6 +155,8 @@ function mount(host, root) {
     const { r, shown } = rec, v = $('montage').value, ticked = r.signals.filter(c => shown.has(c));
     const pairs = r.montages[v];
     if (pairs) return { channels: [...pairs.filter(l => shown.has(l.plus) && shown.has(l.minus)), ...ticked.filter(c => c.kind !== 'scalp')] };
+    // An electrode that isn't ticked may be a bad one, so it stays out of the average.
+    if (v === 'average') { const heads = ticked.filter(c => c.kind === 'scalp'), same = heads.filter(c => c.rate === heads[0].rate); return { channels: ticked, reference: same.length > 1 ? same : undefined, average: true }; }
     return { channels: ticked, reference: v.startsWith('at ') ? r.signals.find(c => c.kind === 'scalp' && c.name === v.slice(3)) : v || undefined };
   }
 
@@ -165,9 +188,9 @@ function mount(host, root) {
 
   async function paint() {
     const now = rec, win = num('win'), from = now.at, to = from + win, l = look();
-    const { channels: chosen, reference } = montage();
+    const { channels: chosen, reference, average } = montage();
     const w = $('body').clientWidth, wide = Math.max(50, w - GUTTER), columns = Math.round(wide);
-    const got = await now.r.lines({ channels: chosen, reference, from, to, columns, ...l });
+    const got = await now.r.lines({ without: now.without, channels: chosen, reference, from, to, columns, ...l });
     if (now !== rec) return;
     const css = getComputedStyle(host), color = n => css.getPropertyValue(n).trim();
     const row = Math.max(ROW, $('body').clientHeight / Math.max(1, chosen.length)), h = Math.max(row * chosen.length, 1);
@@ -188,12 +211,14 @@ function mount(host, root) {
     // Annotations: a line through all channels, the text above them.
     top.textAlign = 'left';
     let free = 0;
-    for (const n of now.notes) {
+    for (const n of events(now)) {
       if (n.at + n.lasts < from || n.at > to) continue;
       const at = Math.max(x(n.at), GUTTER);
       if (n.lasts > 0) { g.fillStyle = color('--mark'); g.globalAlpha = .08; g.fillRect(at, 0, x(Math.min(n.at + n.lasts, to)) - at, h); g.globalAlpha = 1; }
-      g.strokeStyle = color('--mark'); g.beginPath(); g.moveTo(at, 0); g.lineTo(at, h); g.stroke();
-      if (at >= free) { top.fillStyle = color('--mark'); top.fillText(n.text, at + 3, 12); free = at + top.measureText(n.text).width + 14; }
+      const ink = color(n.pause ? '--ink' : '--mark');
+      if (n.pause) { g.lineWidth = 2; g.setLineDash([6, 4]); }
+      g.strokeStyle = ink; g.beginPath(); g.moveTo(at, 0); g.lineTo(at, h); g.stroke(); g.lineWidth = 1; g.setLineDash([]);
+      if (at >= free) { top.fillStyle = ink; top.fillText(n.text, at + 3, 12); free = at + top.measureText(n.text).width + 14; }
     }
 
     // Traces. Head electrodes share the chosen sensitivity; everything else gets its own scale, written beside it.
@@ -202,22 +227,26 @@ function mount(host, root) {
     got.lines.forEach((line, k) => {
       const c = line.channel, v = line.values, mid = (k + .5) * row;
       const eeg = c.kind === 'scalp' || c.kind === 'bipolar';
-      let lo = Infinity, hi = -Infinity, sum = 0;
-      for (const y of v) { lo = Math.min(lo, y); hi = Math.max(hi, y); sum += y; }
+      let lo = Infinity, hi = -Infinity, sum = 0, known = 0;
+      // BrainVision files can have gaps, whose values are no numbers.
+      for (const y of v) if (!Number.isNaN(y)) { lo = Math.min(lo, y); hi = Math.max(hi, y); sum += y; known++; }
       // Without a low cut an electrode's constant offset would push it off the screen.
-      const zero = !v.length ? 0 : eeg ? (l.low ? 0 : sum / v.length) : (lo + hi) / 2;
+      const zero = !known ? 0 : eeg ? (l.low ? 0 : sum / known) : (lo + hi) / 2;
       const scale = eeg ? perUv : hi > lo ? .85 * row / (hi - lo) : 0;
       // Only head electrodes follow the negative-up custom.
       const y = q => mid - (eeg ? up : 1) * (q - zero) * scale;
       last.lines.push({ line, c });
       g.fillStyle = color('--ink'); g.textAlign = 'left';
       g.fillText((c.plus ? c.label : c.label.replace(/^EEG\s+/i, '')), 10, eeg || row < 30 ? mid : mid - 7, GUTTER - 20);
-      if (!eeg && row >= 30 && v.length) { g.fillStyle = color('--soft'); g.fillText(`range ${amount(hi - lo, c.unit)}`, 10, mid + 8, GUTTER - 20); }
+      if (!eeg && row >= 30 && known) { g.fillStyle = color('--soft'); g.fillText(`range ${amount(hi - lo, c.unit)}`, 10, mid + 8, GUTTER - 20); }
       if (!v.length) return;
+      if (!known) { g.fillStyle = color('--soft'); g.fillText(`Missing values${l.low || l.high || l.notch ? '; the filters spread them over the page' : ''}`, GUTTER + 8, mid); return; }
       g.save(); g.beginPath(); g.rect(GUTTER, 0, wide, h); g.clip();
       g.strokeStyle = color('--ink'); g.lineWidth = 1; g.lineJoin = 'round'; g.beginPath();
-      if (line.pairs) for (let i = 0; i < v.length; i += 2) { const at = GUTTER + i / 2 * line.step / win * wide; i ? g.lineTo(at, y(v[i])) : g.moveTo(at, y(v[i])); g.lineTo(at, y(v[i + 1])); }
-      else for (let i = 0; i < v.length; i++) { const at = GUTTER + (line.start + i * line.step) / win * wide; i ? g.lineTo(at, y(v[i])) : g.moveTo(at, y(v[i])); }
+      let on = false;
+      const to = (at, q) => { if (Number.isNaN(q)) { on = false; return; } on ? g.lineTo(at, y(q)) : g.moveTo(at, y(q)); on = true; };
+      if (line.pairs) for (let i = 0; i < v.length; i += 2) { const at = GUTTER + i / 2 * line.step / win * wide; to(at, v[i]); to(at, v[i + 1]); }
+      else for (let i = 0; i < v.length; i++) to(GUTTER + (line.start + i * line.step) / win * wide, v[i]);
       g.stroke(); g.restore();
     });
 
@@ -229,20 +258,29 @@ function mount(host, root) {
       top.fillText(`${uv} µV`, 20, 21);
     }
     const lone = 'The average reference needs at least two head electrodes on screen, so the traces are as recorded.';
-    if (reference === 'average' && !got.electrodes) say(lone); else if ($('say').textContent === lone) say('');
-    $('montage').title = reference === 'average' && got.electrodes ? `Average of the ${got.electrodes} electrodes shown` : '';
-    const real = now.clock === null ? '' : ` (${clock((now.clock + from) % 86400)})`;
+    if (average && !got.electrodes) say(lone); else if ($('say').textContent === lone) say('');
+    $('montage').title = average && got.electrodes ? `Average of the ${got.electrodes} electrodes shown` : '';
+    // After a pause of unknown length nobody knows the time of day.
+    const real = now.clock === null || Number.isNaN(now.r.pauses.findLast(p => p.at <= from)?.lasts) ? '' : ` (${clock((now.clock + now.r.elapsed(from)) % 86400)})`;
     $('where').textContent = `${clock(from)}${real}`;
-    $('where').title = 'Time since the start (time of day)';
+    $('where').title = now.r.pauses.length ? 'Recorded time without the pauses (time of day)' : 'Time since the start (time of day)';
     $('thumb').style.left = `${100 * from / now.total}%`; $('thumb').style.width = `${Math.min(100, 100 * win / now.total)}%`;
     for (const [k, v] of [['min', 0], ['max', Math.round(now.total)], ['now', Math.round(from)], ['text', clock(from)]]) $('bar').setAttribute(`aria-value${k}`, v);
   }
 
-  const bench = lab(host, root, () => ({ r: rec.r, notes: rec.notes, montage: montage(), from: rec.at, to: Math.min(rec.at + num('win'), rec.total) }));
+  /** Say above the traces when they aren't as recorded. */
+  function cleaned() {
+    const n = rec.without?.components.length;
+    $('cleaned').hidden = !n;
+    $('cleanedsay').textContent = n ? `${several(n, 'component')} removed` : '';
+  }
+  function remove(without) { rec.without = without; cleaned(); draw(); }
+  const bench = lab(host, root, () => ({ r: rec.r, without: rec.without, ticked: rec.r.signals.filter(c => rec.shown.has(c)), notes: rec.notes, reading: rec.reading, montage: montage(), look: look(), up: num('up'), from: rec.at, to: Math.min(rec.at + num('win'), rec.total) }), remove);
+  $('uncleaned').onclick = () => { remove(undefined); $('analyse').focus(); };
   $('analyse').onclick = () => { if (rec) bench.open(); };
   const again = () => $('pick').click();
   $('open').onclick = $('again').onclick = again;
-  $('pick').onchange = e => { const [file] = e.target.files; e.target.value = ''; if (file) show(file); };
+  $('pick').onchange = e => { const files = [...e.target.files]; e.target.value = ''; if (files.length) show(files); };
   $('try').onclick = async () => show(await openSample(), 'Made-up example');
   for (const id of ['sens', 'low', 'high', 'notch', 'up', 'montage']) $(id).onchange = draw;
   $('win').onchange = () => go(rec.at);
@@ -273,7 +311,7 @@ function mount(host, root) {
     const t = px / last.wide * last.win, { line, c } = o;
     let i = Math.round((t - line.start) / line.step), v;
     if (line.pairs) { i = Math.floor(t / line.step); v = [line.values[2 * i], line.values[2 * i + 1]]; } else v = [line.values[i]];
-    if (v[0] === undefined) { $('tip').hidden = true; return; }
+    if (v[0] === undefined || v.some(Number.isNaN)) { $('tip').hidden = true; return; }
     // Several samples can share one column of pixels: then say from where to where they go.
     const what = v.length > 1 && amount(v[0], c.unit) !== amount(v[1], c.unit) ? `${amount(v[0], c.unit)} to ${amount(v[1], c.unit)}` : amount(v[0], c.unit);
     $('tip').textContent = `${c.label}  ${what}  at ${clock(last.from + t, 2)}`;
@@ -285,110 +323,482 @@ function mount(host, root) {
 
   host.addEventListener('dragover', e => { e.preventDefault(); host.classList.add('drop'); });
   host.addEventListener('dragleave', e => { if (!host.contains(e.relatedTarget)) host.classList.remove('drop'); });
-  host.addEventListener('drop', e => { e.preventDefault(); host.classList.remove('drop'); const [file] = e.dataTransfer.files; if (file) show(file); });
+  host.addEventListener('drop', e => { e.preventDefault(); host.classList.remove('drop'); const files = [...e.dataTransfer.files]; if (files.length) show(files); });
   new ResizeObserver(() => { if (rec) draw(); }).observe($('body'));
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if (rec && host.isConnected) draw(); });
-  return { show, go, fail: e => { say(e.message); host.dispatchEvent(new CustomEvent('eeg-error', { detail: e })); } };
+  return { show, go, turns: () => turn, fail: e => { say(e.message); host.dispatchEvent(new CustomEvent('eeg-error', { detail: e })); } };
 }
 
 if (!customElements.get('eeg-viewer')) customElements.define('eeg-viewer', EegViewer);
 
 
-// The window for analyses: one plot with a line per channel, and a table to pick the channel that stands out.
+// The window for analyses: a choice of three, each with a table to pick the channel that stands out, and one plot that they share.
 
-/** Wire the window up. `now` tells the open recording, the lines on screen and the time that they show. */
-function lab(host, root, now) {
-  const $ = id => root.getElementById(id), box = $('lab');
-  let plot = null, picked = null, turn = 0;
+const HEIGHT = 280, LEFT = 46, RIGHT = 12, TOP = 26, BOTTOM = 26;
+/** The names that say where on the head a line was measured. A difference of two electrodes has no place. */
+const placesOf = channels => channels.map(c => c.kind === 'scalp' ? c.name : '');
+const element = (tag, text, more) => Object.assign(document.createElement(tag), text === undefined ? {} : { textContent: text }, more);
+/** Labels to tell lines apart: some files use one label twice. */
+const distinct = labels => labels.map((l, i) => { const n = labels.slice(0, i).filter(q => q === l).length; return n ? `${l} (${n + 1})` : l; });
+/** The largest size among numbers that may have gaps, or 1 when there is none. */
+const largest = lists => { let most = 0; for (const l of lists) for (const v of l) if (Math.abs(v) > most) most = Math.abs(v); return most || 1; };
+const several = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/** Wire the window up. `now` tells the open recording, the lines on screen and the time that they show; `remove` takes components out of the traces. */
+function lab(host, root, now, remove) {
+  const $ = id => root.getElementById(id), box = $('lab'), { ask, stop } = aside();
+  let plot = null, picked = null, at = null, turn = 0, view = 'spectrum', seen = null;
   const say = t => { $('labsay').textContent = t; };
 
-  function open() {
-    const { notes } = now(), was = $('over').value, some = new Map();
-    for (const n of notes) some.set(n.text, (some.get(n.text) ?? 0) + 1);
-    const g = document.createElement('optgroup');
-    g.label = 'While an annotation holds';
-    g.append(...[...some].slice(0, 200).map(([t, k]) => new Option(k > 1 ? `${t} (${k} times)` : t, `at ${t}`)));
-    $('over').replaceChildren(new Option('This page', 'page'), new Option('Whole recording', 'all'), ...(some.size ? [g] : []));
-    if ([...$('over').options].some(o => o.value === was)) $('over').value = was;
-    box.showModal(); run();
+  /** The annotation texts with how often each occurs. */
+  function texts() {
+    const some = new Map();
+    for (const n of now().notes) some.set(n.text, (some.get(n.text) ?? 0) + 1);
+    return [...some];
+  }
+  /** Fill a list with annotations and keep what was chosen. A list of thousands can't be used, so the end of it is only counted. */
+  function offer(select, first, some) {
+    const was = select.value, shown = some.slice(0, 500), short = t => t.length > 60 ? `${t.slice(0, 59)}…` : t || '(no text)';
+    const options = shown.map(([t, k]) => new Option(k > 1 ? `${short(t)} (${k} times)` : short(t), `at ${t}`));
+    if (some.length > shown.length) options.push(Object.assign(new Option(`and ${some.length - shown.length} other texts`, ''), { disabled: true }));
+    if (!first.length && !options.length) options.push(new Option('None', ''));
+    select.replaceChildren(...first, ...options);
+    if ([...select.options].some(o => o.value === was && !o.disabled)) select.value = was;
+  }
+  /** What can be analysed: the electrodes on screen, or the other voltages when there are none. */
+  function lines() {
+    const { montage } = now(), heads = montage.channels.filter(c => c.kind === 'scalp' || c.kind === 'bipolar');
+    return heads.length ? heads : montage.channels.filter(c => c.kind !== 'other');
   }
 
-  async function run() {
-    const mine = ++turn, { r, montage, from, to } = now(), over = $('over').value;
-    say('Computing …'); box.setAttribute('aria-busy', 'true');
+  /**
+   * Compute something and show it. `work` gets a way to ask the worker; its answer is dropped when something else
+   * was asked meanwhile or the window was closed.
+   */
+  async function run(work, show, failed = () => {}) {
+    const mine = ++turn;
+    stop(); say('Computing …'); box.setAttribute('aria-busy', 'true');
+    const { r } = now();
     try {
-      const heads = montage.channels.filter(c => c.kind === 'scalp' || c.kind === 'bipolar'), channels = heads.length ? heads : montage.channels.filter(c => c.kind !== 'other');
-      const got = channels.length ? await r.spectrum({ ...montage, channels, ...(over === 'page' ? { from, to } : over === 'all' ? {} : { during: over.slice(3), notes: now().notes }) }) : [];
-      if (mine !== turn) return;
-      spectrum(got);
-      say(got.length ? `Segments averaged: ${got[0].segments} of ${+(1 / got[0].hz[1]).toFixed(2)} s each, without the filters of the viewer. Delta is mostly eye movement and drift when somebody is awake.` : 'No voltages are on screen.');
+      const got = await work((kind, options) => ask({ kind, source: r.source, options }, step => { if (mine === turn) say(`${step} …`); }));
+      if (mine === turn) show(got);
     } catch (e) {
-      if (mine !== turn) return;
-      plot = null; $('bands').replaceChildren(); paint(); say(e.message);
+      if (mine === turn) { failed(); say(e.message); }
     } finally { if (mine === turn) box.removeAttribute('aria-busy'); }
   }
+  const halt = () => { turn++; stop(); box.removeAttribute('aria-busy'); };
+  const clear = () => { plot = null; at = null; $('table').replaceChildren(); $('legend').replaceChildren(); $('maps').replaceChildren(); paint(); };
 
-  function spectrum(got) {
-    const top = BANDS.gamma[1], dB = v => 10 * Math.log10(Math.max(v, 1e-6));
-    plot = { x0: 0, x1: top, unit: 'Hz', what: 'dB (1 µV²/Hz = 0)', marks: Object.entries(BANDS), lines: got.map(s => { const n = s.hz.findIndex(h => h > top), end = n < 0 ? s.hz.length : n; return { label: s.label, x: s.hz.subarray(1, end), y: Array.from(s.power.subarray(1, end), dB) }; }) };
-    if (!plot.lines.some(l => l.label === picked)) picked = plot.lines[0]?.label;
-    const names = Object.keys(BANDS), row = (tag, cells) => { const tr = document.createElement('tr'); tr.append(...cells.map((c, i) => { const td = document.createElement(i ? tag : 'th'); td.textContent = c; return td; })); return tr; };
-    const head = document.createElement('thead'), body = document.createElement('tbody');
-    head.append(row('th', ['Share of 1 to 45 Hz', ...names]));
-    for (const s of got) {
-      const all = names.reduce((t, b) => t + s.bands[b], 0), share = names.map(b => all > 0 ? 100 * s.bands[b] / all : 0), tr = row('td', ['', ...share.map(v => `${v.toFixed(0)} %`)]), b = document.createElement('button');
-      share.forEach((v, i) => { const td = tr.cells[i + 1]; td.style.setProperty('--much', `${(v * .45).toFixed(1)}%`); td.title = `${s.bands[names[i]].toPrecision(3)} µV²`; });
-      b.textContent = s.label; b.onclick = () => pick(s.label); tr.cells[0].append(b); tr.dataset.line = s.label; body.append(tr);
+  /** A row per line whose first cell is a button that picks it. `head` is rows of [text, columns]; `rows` are [label, cells]; a cell is [text, shade 0 to 1, title]. */
+  function table(caption, head, rows) {
+    const top = element('thead'), body = element('tbody');
+    for (const cells of head) { const tr = element('tr'); tr.append(...cells.map(([t, n = 1]) => element('th', t, n > 1 ? { colSpan: n, scope: 'colgroup' } : { scope: 'col' }))); top.append(tr); }
+    for (const [label, cells] of rows) {
+      const tr = element('tr'), th = element('th', undefined, { scope: 'row' });
+      th.append(element('button', label, { onclick: () => pick(label) })); tr.dataset.line = label;
+      tr.append(th, ...cells.map(([t, much = 0, title = '']) => { const td = element('td', t, { title }); td.style.setProperty('--much', `${(45 * much).toFixed(1)}%`); return td; }));
+      body.append(tr);
     }
-    $('bands').replaceChildren(head, body);
+    $('table').replaceChildren(element('caption', caption), top, body);
+    if (!rows.some(([l]) => l === picked)) picked = rows[0]?.[0];
     pick(picked);
   }
   function pick(label) {
     picked = label;
-    for (const tr of $('bands').querySelectorAll('tbody tr')) { const on = tr.dataset.line === label; tr.classList.toggle('on', on); tr.querySelector('button').setAttribute('aria-pressed', on); }
+    for (const tr of $('table').querySelectorAll('tbody tr')) { const on = tr.dataset.line === label; tr.classList.toggle('on', on); tr.querySelector('button').setAttribute('aria-pressed', on); }
+    views[view].picked?.(label);
     paint();
   }
 
-  /** Every line in grey and the picked one in colour; `at` is where the pointer is, in units of the horizontal axis. */
-  function paint(at) {
-    const w = $('plot').parentElement.clientWidth, h = 280, L = 46, R = 12, T = 26, B = 26, g = canvas($('plot'), w, h);
-    $('point').textContent = '';
-    if (!plot?.lines.length) return;
-    const css = getComputedStyle(host), color = n => css.getPropertyValue(n).trim(), { x0, x1, lines } = plot;
-    let lo = Infinity, hi = -Infinity;
-    for (const l of lines) for (const v of l.y) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+  const spectrum = {
+    show() { offer($('over'), [new Option('This page', 'page'), new Option('Whole recording', 'all')], texts()); },
+    run() {
+      const { montage, notes, from, to, without } = now(), over = $('over').value, channels = lines();
+      if (!channels.length) { halt(); clear(); return say('No voltages are on screen.'); }
+      // How long an annotation holds is only known once the next one is.
+      if (over.startsWith('at ') && now().reading) { halt(); clear(); return say('The annotations are still being read …'); }
+      run(ask => ask('spectrum', { ...montage, without, channels, ...(over === 'page' ? { from, to } : over === 'all' ? {} : { during: over.slice(3), notes }) }), got => {
+        const labels = distinct(got.map(s => s.label)), top = BANDS.gamma[1], names = Object.keys(BANDS), dB = v => 10 * Math.log10(Math.max(v, 1e-6)), gone = got.filter(s => s.power.some(Number.isNaN)).length;
+        plot = {
+          x0: 0, x1: top, unit: 'Hz', what: 'dB (1 µV²/Hz = 0)', name: 'Frequency', marks: Object.entries(BANDS), up: 1, others: true,
+          lines: got.map((s, i) => { const n = s.hz.findIndex(h => h > top), end = n < 0 ? s.hz.length : n; return { label: labels[i], tone: '--mark', x: s.hz.subarray(1, end), y: Array.from(s.power.subarray(1, end), dB) }; }),
+        };
+        table('Share of each band in the power from 1 to 45 Hz', [['Share of 1 to 45 Hz', ...names].map(t => [t])], got.map((s, i) => {
+          const all = names.reduce((t, b) => t + (s.bands[b] || 0), 0);
+          return [labels[i], names.map(b => { if (!(all > 0) || Number.isNaN(s.bands[b])) return ['–']; const v = s.bands[b] / all; return [`${(100 * v).toFixed(0)} %`, v, `${s.bands[b].toPrecision(3)} µV²`]; })];
+        }));
+        say(`Segments averaged: ${got[0].segments} of ${+(1 / got[0].hz[1]).toFixed(2)} s each, without the filters of the viewer${without ? `, ${several(without.components.length, 'component')} removed` : ''}.${gone ? ` ${several(gone, 'channel')} without a spectrum, because values are missing.` : ''} Delta is mostly eye movement and drift when somebody is awake.`);
+      }, clear);
+    },
+    heard() { if (now().reading) return; spectrum.show(); if ($('over').value.startsWith('at ')) spectrum.run(); },
+  };
+
+  const shared = { $, root, now, say, run, halt, clear, table, texts, offer, lines, remove, plot: p => { plot = p; }, at: () => at, move, paint };
+  const views = { spectrum, average: averageView(shared), ica: icaView(shared) };
+
+  function choose(name) {
+    halt(); view = name; at = null;
+    for (const part of root.querySelectorAll('[data-view]')) part.hidden = !part.dataset.view.split(' ').includes(name);
+    root.querySelector(`input[name=view][value=${name}]`).checked = true;
+    clear(); say(''); views[name].show(); views[name].run();
+  }
+  function open() {
+    const { r } = now();
+    if (r !== seen) { seen = r; picked = null; for (const v of Object.values(views)) v.forget?.(); }
+    box.showModal(); choose(view);
+  }
+  /** More annotations were read while the window is open. */
+  function heard() { if (box.open) views[view].heard?.(); }
+
+  /** Every line in grey and the picked one in colour, with `at` marked: a place on the horizontal axis. */
+  function paint() {
+    const h = HEIGHT, stage = $('plot').parentElement, has = plot?.lines.length > 0;
+    $('point').textContent = ''; $('graph').hidden = !has;
+    if (!has) return;
+    const W = stage.clientWidth, g = canvas($('plot'), W, h);
+    const css = getComputedStyle(host), color = n => css.getPropertyValue(n).trim(), { x0, x1, up } = plot, own = plot.lines.filter(l => l.label === picked), drawn = plot.others ? plot.lines : own;
+    let lo = plot.zero ? 0 : Infinity, hi = plot.zero ? 0 : -Infinity;
+    for (const l of drawn) for (const v of l.y) { if (v < lo) lo = v; if (v > hi) hi = v; }
+    for (const l of own) if (l.error) l.y.forEach((v, i) => { if (v - l.error[i] < lo) lo = v - l.error[i]; if (v + l.error[i] > hi) hi = v + l.error[i]; });
+    if (lo === Infinity) lo = hi = 0;
     if (!(hi > lo)) { lo -= 1; hi += 1; }
-    const x = v => L + (v - x0) / (x1 - x0) * (w - L - R), y = v => T + (hi - v) / (hi - lo) * (h - T - B), step = nice((hi - lo) / 3), wide = nice((x1 - x0) / 4);
+    const x = v => LEFT + (v - x0) / (x1 - x0) * (W - LEFT - RIGHT), y = v => TOP + (up > 0 ? hi - v : v - lo) / (hi - lo) * (h - TOP - BOTTOM), step = nice((hi - lo) / 3), wide = nice((x1 - x0) / 4);
     g.lineWidth = 1; g.fillStyle = color('--soft'); g.strokeStyle = color('--grid');
     g.textAlign = 'right';
-    for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) { g.beginPath(); g.moveTo(L, y(v)); g.lineTo(w - R, y(v)); g.stroke(); g.fillText(`${+v.toFixed(6)}`, L - 6, y(v)); }
+    for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) { g.beginPath(); g.moveTo(LEFT, y(v)); g.lineTo(W - RIGHT, y(v)); g.stroke(); g.fillText(`${+v.toFixed(6)}`, LEFT - 6, y(v)); }
     g.textAlign = 'center';
-    for (let v = Math.ceil(x0 / wide) * wide; v <= x1; v += wide) g.fillText(`${+v.toFixed(6)}`, x(v), h - 12);
-    g.textAlign = 'right'; g.fillText(plot.unit, w - R, h - 12); g.textAlign = 'left'; g.fillText(plot.what, 4, 9);
+    for (let v = Math.ceil(x0 / wide) * wide; v <= x1 + 1e-9; v += wide) if (x(v) < W - RIGHT - 22) g.fillText(`${+v.toFixed(6)}`, x(v), h - 12);
+    g.textAlign = 'right'; g.fillText(plot.unit, W - RIGHT, h - 12); g.textAlign = 'left'; g.fillText(plot.what, 4, 9);
     g.textAlign = 'center';
-    for (const [name, [a, b]] of plot.marks) { g.beginPath(); g.moveTo(x(a), T); g.lineTo(x(a), h - B); g.stroke(); if (x(b) - x(a) > 34) g.fillText(name, (x(a) + x(b)) / 2, T - 6); }
+    for (const [name, [a, b]] of plot.marks ?? []) { g.beginPath(); g.moveTo(x(a), TOP); g.lineTo(x(a), h - BOTTOM); g.stroke(); if (x(b) - x(a) > 34) g.fillText(name, (x(a) + x(b)) / 2, TOP - 6); }
+    if (plot.zero && x0 <= 0 && x1 >= 0) { g.strokeStyle = color('--ink'); for (const [a, b, c, d] of [[x(0), TOP, x(0), h - BOTTOM], [LEFT, y(0), W - RIGHT, y(0)]]) { g.beginPath(); g.moveTo(a, b); g.lineTo(c, d); g.stroke(); } }
     const draw = l => { g.beginPath(); l.x.forEach((v, i) => i ? g.lineTo(x(v), y(l.y[i])) : g.moveTo(x(v), y(l.y[i]))); g.stroke(); };
     g.lineJoin = 'round'; g.strokeStyle = color('--soft'); g.globalAlpha = .35;
-    const one = lines.find(l => l.label === picked);
-    for (const l of lines) if (l !== one) draw(l);
-    g.globalAlpha = 1; g.lineWidth = 2; g.strokeStyle = color('--mark');
-    if (!one) return;
-    draw(one);
-    $('point').textContent = one.label;
-    if (at === undefined) return;
-    let k = 0;
-    one.x.forEach((v, i) => { if (Math.abs(v - at) < Math.abs(one.x[k] - at)) k = i; });
-    g.fillStyle = color('--mark'); g.beginPath(); g.arc(x(one.x[k]), y(one.y[k]), 4, 0, 7); g.fill();
-    $('point').textContent = `${one.label}  ${+one.x[k].toFixed(3)} ${plot.unit}  ${one.y[k].toFixed(1)} ${plot.what.split(' ')[0]}`;
+    if (plot.others) for (const l of plot.lines) if (l.label !== picked) draw(l);
+    g.globalAlpha = .2;
+    for (const l of own) if (l.error) {
+      g.fillStyle = color(l.tone); g.beginPath();
+      l.x.forEach((v, i) => g.lineTo(x(v), y(l.y[i] + l.error[i])));
+      for (let i = l.x.length - 1; i >= 0; i--) g.lineTo(x(l.x[i]), y(l.y[i] - l.error[i]));
+      g.fill();
+    }
+    g.globalAlpha = 1; g.lineWidth = 2;
+    for (const l of own) { g.strokeStyle = color(l.tone); draw(l); }
+    g.fillStyle = color('--ink');
+    for (const [a, b] of plot.stretches?.(picked) ?? []) g.fillRect(x(a), h - BOTTOM - 5, Math.max(3, x(b) - x(a)), 5);
+    $('plot').setAttribute('aria-label', `${plot.name}. The table below has the numbers of every channel`);
+    for (const [k, v] of [['min', x0], ['max', x1], ['now', at ?? x0]]) $('plot').setAttribute(`aria-value${k}`, +v.toFixed(3));
+    if (own.length) $('point').textContent = picked;
+    if (own.length && at !== null) {
+      const k = nearest(own[0].x, at), here = own[0].x[k];
+      g.lineWidth = 1; g.strokeStyle = color('--soft'); g.globalAlpha = .5; g.beginPath(); g.moveTo(x(here), TOP); g.lineTo(x(here), h - BOTTOM); g.stroke(); g.globalAlpha = 1;
+      for (const l of own) { g.fillStyle = color(l.tone); g.beginPath(); g.arc(x(here), y(l.y[k]), 4, 0, 7); g.fill(); }
+      const value = l => Number.isNaN(l.y[k]) ? 'no value' : `${l.y[k].toFixed(1)} ${plot.what.split(/[ ,]/)[0]}`;
+      $('point').textContent = `${picked}  ${+here.toFixed(3)} ${plot.unit}  ${own.length > 1 ? own.map(l => `${l.of}: ${value(l)}`).join('  ') : value(own[0])}`;
+    }
+    $('plot').setAttribute('aria-valuetext', $('point').textContent);
+  }
+  const nearest = (list, v) => { let k = 0; list.forEach((q, i) => { if (Math.abs(q - v) < Math.abs(list[k] - v)) k = i; }); return k; };
+  function move(to) { at = to; paint(); if (plot) views[view].moved?.(at); }
+
+  $('plot').onpointermove = $('plot').onpointerdown = e => { if (!plot) return; const r = $('plot').getBoundingClientRect(); move(Math.min(plot.x1, Math.max(plot.x0, plot.x0 + (e.clientX - r.left - LEFT) / (r.width - LEFT - RIGHT) * (plot.x1 - plot.x0)))); };
+  $('plot').onkeydown = e => {
+    const x = plot?.lines[0]?.x;
+    if (!x || e.ctrlKey || e.metaKey || e.altKey) return;
+    const k = at === null ? 0 : nearest(x, at), to = { ArrowRight: k + 1, ArrowUp: k + 1, ArrowLeft: k - 1, ArrowDown: k - 1, PageUp: k + 10, PageDown: k - 10, Home: 0, End: x.length - 1 }[e.key];
+    if (to === undefined) return;
+    e.preventDefault(); move(x[Math.max(0, Math.min(x.length - 1, to))]);
+  };
+  for (const i of root.querySelectorAll('input[name=view]')) i.onchange = () => choose(i.value);
+  $('over').onchange = () => spectrum.run();
+  $('shut').onclick = () => box.close();
+  box.onclose = halt;
+  new ResizeObserver(() => { if (box.open) paint(); }).observe($('plot').parentElement);
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if (box.open) paint(); });
+  return { open, heard };
+}
+
+
+// The mean around annotations, for one text or for two to compare.
+
+const TONES = ['--mark', '--other'];
+const LIMIT = 0.05;
+const WHY = { outside: 'too close to the start or end', 'too-large': 'over the limit', pause: 'across a pause' };
+
+function averageView(lab) {
+  const { $, now, say, run, halt, clear, table, texts, offer, lines } = lab;
+  let got = null, labels = [], asked = null, test = null, kept = '', drawing = 0;
+  /** What was typed, moved into the limits, also where it was typed. */
+  const number = (id, least, most) => { const v = $(id).valueAsNumber, into = Math.min(most, Math.max(least, v)); if (into !== v && Number.isFinite(into)) $(id).value = into; return into; };
+
+  function show() {
+    const some = texts(), fresh = $('event').value === '';
+    offer($('event'), [], some);
+    if (fresh) { const again = some.find(([, k]) => k > 1); if (again) $('event').value = `at ${again[0]}`; }
+    offer($('versus'), [new Option('Nothing', '')], some);
+    for (const id of ['event', 'versus', 'before', 'after', 'reject']) $(id).disabled = !some.length;
   }
 
-  $('plot').onpointermove = e => { if (!plot) return; const r = $('plot').getBoundingClientRect(); paint(plot.x0 + (e.clientX - r.left - 46) / (r.width - 58) * (plot.x1 - plot.x0)); };
-  $('plot').onpointerleave = () => paint();
-  $('over').onchange = run;
-  $('shut').onclick = () => box.close();
-  box.onclose = () => { turn++; };
-  new ResizeObserver(() => { if (box.open) paint(); }).observe(box);
-  return { open };
+  /** What the controls and the viewer say, for the library. */
+  function options() {
+    const { montage, notes, look, without } = now(), all = lines(), rates = all.map(c => c.rate);
+    // One table of times needs one sample rate: the one that most lines have.
+    const often = r => rates.filter(q => q === r).length, rate = rates.reduce((a, b) => often(b) > often(a) ? b : a, rates[0]);
+    const before = number('before', 0, 60), after = number('after', 0, 60), limit = $('reject').value === '' ? 0 : number('reject', 0, 1e6);
+    const first = $('event').value.slice(3), second = $('versus').value;
+    return {
+      skipped: all.length - often(rate),
+      ask: { ...montage, ...look, without, channels: all.filter(c => c.rate === rate), events: second ? [first, second.slice(3)] : [first], notes, before, after, baseline: before > 0 ? [-before, 0] : null, reject: limit },
+    };
+  }
+  const drop = () => { drawing++; got = test = null; clear(); $('test').hidden = true; };
+
+  function compute() {
+    for (const o of $('versus').options) o.disabled = o.value !== '' && o.value === $('event').value;
+    if ($('versus').selectedOptions[0]?.disabled) $('versus').value = '';
+    halt(); drop();
+    // An average over the part that is read so far would look like one over all.
+    if (now().reading) return say('The annotations are still being read …');
+    if (!now().notes.length) return say('This file has no annotations, so there is nothing to average around.');
+    const o = options(), { before, after, reject, channels } = asked = o.ask;
+    if (!channels.length) return say('No voltages are on screen.');
+    if (![before, after, reject].every(Number.isFinite)) return say('Enter the seconds before and after as numbers.');
+    if (before + after <= 0) return say('The epochs need some length: enter seconds before or after.');
+    run(ask => ask('average', asked), all => {
+      got = all; labels = distinct(all[0].lines.map(l => l.label));
+      result(o.skipped);
+    }, drop);
+  }
+
+  function result(skipped) {
+    const { events, low, high, notch } = asked, some = got.filter(g => g.count), first = got[0], two = got.length > 1;
+    const counts = got.map((g, i) => {
+      const why = Object.entries(WHY).map(([k, t]) => [g.dropped.filter(d => d.why === k).length, t]).filter(([n]) => n).map(([n, t]) => `${n} ${t}`);
+      return `${events[i] || '(no text)'}: ${several(g.count, 'epoch')} kept, ${g.dropped.length} dropped${why.length ? ` (${why.join(', ')})` : ''}.`;
+    });
+    const filters = [low && `low cut ${low} Hz`, high && `high cut ${high} Hz`, notch && `mains filter ${notch} Hz`].filter(Boolean).join(', ');
+    kept = counts.join(' ');
+    const size = first.times.length, gone = labels.filter((_, k) => some.some(g => g.mean.subarray(k * size, (k + 1) * size).some(Number.isNaN))).length;
+    const notes = [...counts, `Filters of the viewer: ${filters || 'off'}.`, asked.without ? `${several(asked.without.components.length, 'component')} removed.` : '', asked.baseline ? 'The mean before 0 s is subtracted.' : '', 'The band is the standard error.', gone ? `${several(gone, 'channel')} without a mean, because values are missing.` : '', skipped ? `${several(skipped, 'channel')} with another sample rate left out.` : ''];
+    if (some.length < got.length) return say(`${kept} Nothing is left to average.`);
+
+    const n = first.times.length, x = first.times, part = (v, k) => v.subarray(k * n, (k + 1) * n);
+    lab.plot({
+      x0: x[0], x1: x[n - 1], unit: 's', what: `${first.lines[0].unit}, ${now().up < 0 ? 'negative' : 'positive'} up`, name: 'Time around the annotation', zero: true, up: now().up, others: !two, stretches,
+      lines: labels.flatMap((label, k) => got.map((g, i) => ({ label, of: events[i] || '(no text)', tone: TONES[i], x, y: part(g.mean, k), error: g.count > 1 ? part(g.error, k) : null }))),
+    });
+    $('legend').replaceChildren(...got.map((g, i) => { const s = element('span', `${events[i] || '(no text)'}, ${several(g.count, 'epoch')}`); s.style.setProperty('--tone', `var(${TONES[i]})`); return s; }));
+
+    const most = largest(got.map(g => g.mean));
+    const ends = (v, sign) => { let k = 0; v.forEach((q, i) => { if (sign * q > sign * v[k]) k = i; }); return sign * v[k] > 0 ? [[v[k].toFixed(1), Math.abs(v[k]) / most], [`${x[k].toFixed(3)} s`]] : [['–'], ['–']]; };
+    const four = ['Most negative', 'at', 'Most positive', 'at'];
+    table('Largest negative and positive value of the mean, and when', two ? [[['']].concat(events.map(e => [e || '(no text)', 4])), [['Channel'], ...events.flatMap(() => four.map(t => [t]))]] : [[['Channel'], ...four.map(t => [t])]],
+      labels.map((label, k) => [label, got.flatMap(g => [...ends(part(g.mean, k), -1), ...ends(part(g.mean, k), 1)])]));
+    $('test').hidden = !two; $('test').disabled = got.some(g => g.count < 2); $('test').title = $('test').disabled ? 'This needs at least two epochs of each.' : '';
+    say(notes.filter(Boolean).join(' '));
+    // Start where the picked channel is furthest from zero, so that the map shows something at once.
+    const own = part(first.mean, Math.max(0, labels.indexOf(picked())));
+    let peak = 0; own.forEach((v, i) => { if (Math.abs(v) > Math.abs(own[peak])) peak = i; });
+    lab.move(x[peak]);
+  }
+  const picked = () => $('table').querySelector('tr.on')?.dataset.line;
+
+  /** The head at the time that is marked, one for each condition, all in one scale of colours. */
+  async function moved(at) {
+    const mine = ++drawing;
+    if (!got) return;
+    const { times, lines } = got[0], n = times.length, k = Math.max(0, Math.min(n - 1, Math.round((at - times[0]) * got[0].rate)));
+    const names = placesOf(asked.channels);
+    await new Promise(requestAnimationFrame);
+    if (mine !== drawing) return;
+    const most = largest(got.map(g => g.mean));
+    try {
+      const maps = await Promise.all(got.map(g => topography(Float64Array.from(lines, (_, i) => g.mean[i * n + k]), names, { limit: most, size: 240 })));
+      if (mine !== drawing) return;
+      $('maps').replaceChildren(...maps.map((svg, i) => picture(svg, `Head map of ${asked.events[i]} at ${times[k].toFixed(3)} s`, got.length > 1 ? asked.events[i] : '')), element('div', `${times[k].toFixed(3)} s, full colour at ${most.toPrecision(2)} µV, red is positive`));
+    } catch { if (mine === drawing) $('maps').replaceChildren(); }
+  }
+
+  function stretches(label) {
+    if (!test) return [];
+    const n = got[0].times.length, line = labels.indexOf(label), { times, rate } = got[0], out = [];
+    for (const c of test.clusters) if (c.p < LIMIT) {
+      const own = Array.from(c.members).filter(m => Math.floor(m / n) === line).map(m => m % n).sort((a, b) => a - b);
+      for (let i = 0, from = 0; i < own.length; i++) if (own[i + 1] !== own[i] + 1) { out.push([times[own[from]], times[own[i]] + 1 / rate, c]); from = i + 1; }
+    }
+    return out.sort((a, b) => a[0] - b[0]);
+  }
+  function verdict(label) {
+    if (!test) return;
+    const [a, b] = asked.events, many = test.clusters.filter(c => c.p < LIMIT).length, here = stretches(label);
+    const chance = p => `p ${p < 0.001 ? '< 0.001' : `= ${p.toFixed(3)}`}`;
+    const lead = Math.min(1, ...test.clusters.map(c => c.p));
+    if (!many) return say(`${kept} No reliable difference between ${a} and ${b} (smallest ${chance(lead)}). That doesn't show that they are the same: there may be too few epochs.`);
+    const parts = [...new Set(here.map(([, , c]) => c))].map(c => {
+      const own = here.filter(h => h[2] === c);
+      return `${own.length > 1 ? `in ${own.length} stretches ` : ''}between ${own[0][0].toFixed(3)} and ${own.at(-1)[1].toFixed(3)} s (${chance(c.p)})`;
+    });
+    const where = parts.length ? `${label} takes part ${parts.join(' and ')}, marked by the bar in the plot.` : `${label} takes no part; pick another channel.`;
+    say(`${kept} ${a} and ${b} differ: ${several(many, 'group')} of neighbouring ${test.joined ? 'channels and times' : 'times'} with p < 0.05.${test.joined || labels.length < 2 ? '' : ' No two of these channels are known to be neighbours, so each stands alone.'} ${where} p is how often shuffled epochs give a group this strong by chance. It speaks for the whole group, not for its exact start, end or channels.`);
+  }
+  $('test').onclick = () => {
+    test = null; $('test').disabled = true;
+    run(ask => ask('difference', asked), t => { test = t; $('test').disabled = false; lab.paint(); verdict(picked()); }, () => { $('test').disabled = false; });
+  };
+
+  for (const id of ['event', 'versus', 'before', 'after', 'reject']) $(id).onchange = compute;
+  return { show, run: compute, moved, picked: verdict, heard: () => { if (!got && !$('lab').hasAttribute('aria-busy')) { show(); compute(); } }, forget: () => { $('event').replaceChildren(); $('versus').replaceChildren(); } };
+}
+
+/** An SVG as a picture of its own, so that nothing in it can act on the page. */
+function picture(svg, alt, caption) {
+  const f = element('figure'), i = element('img', undefined, { alt, src: `data:image/svg+xml,${encodeURIComponent(svg)}` });
+  f.append(i); if (caption) f.append(element('figcaption', caption));
+  return f;
+}
+
+
+// Independent components: find them, look at them, and take the blinks and the heartbeat out of what the viewer shows.
+
+function icaView(lab) {
+  const { $, now, say, run, halt, clear, remove } = lab;
+  // What was found, the electrodes it was found in, and which components are ticked.
+  let found = null, ticks = new Set(), beat = 0, turn = 0;
+
+  /** The ticked head electrodes, whatever the montage: components belong to what was recorded. */
+  function heads() {
+    const all = now().ticked.filter(c => c.kind === 'scalp' || c.kind === 'bipolar');
+    return all.filter(c => c.rate === all[0].rate);
+  }
+  const busy = () => $('lab').hasAttribute('aria-busy');
+  function buttons() {
+    $('find').textContent = busy() ? 'Stop' : 'Find components';
+    $('find').disabled = !busy() && heads().length < 2;
+    $('cut').hidden = !found; $('cut').disabled = !ticks.size;
+    $('uncut').hidden = !now().without;
+  }
+  function about() {
+    const { without } = now();
+    if (without) return `${several(without.components.length, 'component')} removed. The traces, the spectrum and the average use the cleaned signal.`;
+    if (found) {
+      const { ica } = found, against = [[ica.blinks, 'Blink'], [ica.heartbeats, 'Heartbeat']].map(([b, name]) => b.against.length ? `${name}: compared with ${b.against.map(l => now().r.signals.find(c => c.label === l)?.name ?? l).join(', ')}.` : `${name}: no channel to compare with.`);
+      return [ticks.size ? 'The ticked components go with blinks or heartbeat more than the others do. Look at their maps before you remove them.' : 'No component stands out as blinks or heartbeat. You can still tick some.', ...against, ica.settled ? '' : 'The search ended before it had settled, so take the result with care.'].filter(Boolean).join(' ');
+    }
+    if (heads().length < 2) return 'This needs at least two head electrodes, ticked in the list of channels.';
+    return `Splits the ${heads().length} head electrodes that are ticked in the viewer into independent sources, so that blinks and heartbeat can be taken out. It uses the whole recording and can take a while.`;
+  }
+
+  function find() {
+    if (busy()) { halt(); rest(); return say(`Stopped. ${about()}`); }
+    const channels = heads(), mine = ++turn, started = performance.now();
+    found = null; ticks = new Set(); clear();
+    run(ask => ask('ica', { channels }), ica => {
+      found = { ica, channels }; ticks = new Set([...ica.blinks.found, ...ica.heartbeats.found]);
+      rows(); say(about());
+    }).finally(() => { if (mine === turn) rest(); });
+    // Nobody knows beforehand how many rounds it takes, so this counts the seconds and promises nothing.
+    beat = setInterval(() => { $('spent').textContent = `${Math.round((performance.now() - started) / 1000)} s`; }, 1000);
+    buttons();
+  }
+  function rest() { turn++; clearInterval(beat); $('spent').textContent = ''; buttons(); }
+
+  async function rows() {
+    const { ica, channels } = found, head = element('tr'), body = element('tbody'), top = element('thead'), n = ica.components, slots = [];
+    // Differences of two electrodes have no place, and a map needs three.
+    const mapped = placesOf(channels).filter(Boolean).length > 2;
+    head.append(...['Component', ...(mapped ? ['Map'] : []), 'Blink', 'Heartbeat'].map(t => element('th', t, { scope: 'col' }))); top.append(head);
+    for (let k = 0; k < n; k++) {
+      const tr = element('tr'), th = element('th', undefined, { scope: 'row' }), l = element('label'), c = element('input', undefined, { type: 'checkbox', checked: ticks.has(k) }), slot = element('td');
+      c.onchange = () => { c.checked ? ticks.add(k) : ticks.delete(k); buttons(); };
+      l.append(c, `Component ${k + 1}`); th.append(l); slots.push(slot);
+      tr.append(th, ...(mapped ? [slot] : []), ...[ica.blinks, ica.heartbeats].map(b => {
+        const td = element('td', b.against.length ? Math.abs(b.scores[k]).toFixed(2) : '–');
+        td.style.setProperty('--much', `${(45 * Math.abs(b.scores[k])).toFixed(1)}%`); return td;
+      }));
+      body.append(tr);
+    }
+    $('table').replaceChildren(element('caption', 'Components, with how closely each goes with blinks and heartbeat, from 0 to 1'), top, body);
+    // A map takes a moment, so the page gets a turn after each.
+    for (const [k, slot] of slots.entries()) {
+      await new Promise(go => setTimeout(go));
+      if (!slot.isConnected) return;
+      try { slot.append(picture(await topography(channels.map((_, i) => ica.mixing[i * n + k]), placesOf(channels), { size: 160 }), `Head map of component ${k + 1}`)); } catch { return; }
+    }
+  }
+
+  $('find').onclick = find;
+  $('cut').onclick = () => { remove({ ica: found.ica, components: [...ticks].sort((a, b) => a - b) }); say(about()); buttons(); };
+  $('uncut').onclick = () => { remove(undefined); say(about()); buttons(); $('find').focus(); };
+  return { show() {}, run() { rest(); if (found) rows(); say(about()); buttons(); }, forget() { found = null; ticks = new Set(); } };
+}
+
+
+// The library a second time in a worker, so that the page keeps answering while an analysis runs, and so that it can be stopped.
+
+/** What the window asks for. It uses nothing from around it, because the worker gets it as text. */
+function answers(EEG) {
+  return async ({ kind, source, options }, tell) => {
+    const r = await EEG.open(source);
+    if (kind === 'spectrum') return r.spectrum(options);
+    if (kind === 'average') { const got = []; for (const events of options.events) got.push(await r.average({ ...options, events })); return got; }
+    if (kind === 'ica') { tell('Reading and separating the signal'); return r.ica(options); }
+    tell('Cutting out the epochs');
+    const [a, b] = [await r.epochs({ ...options, events: options.events[0] }), await r.epochs({ ...options, events: options.events[1] })];
+    tell('Shuffling the epochs 1000 times');
+    const size = a.lines.length * a.times.length, shape = e => ({ data: e.data, count: e.count, size });
+    const near = await EEG.neighbours(options.channels.map(c => c.kind === 'scalp' ? c.name : ''));
+    return { ...await EEG.clusterTest(shape(a), shape(b), { lines: a.lines.length, neighbours: near }), joined: near.length > 0 };
+  };
+}
+
+function aside() {
+  let worker = null, address = null, ready = false, broken = false, asked = null;
+
+  function stop() {
+    if (!asked) return;
+    worker?.terminate(); worker = null;
+    asked.done(); asked = null;
+  }
+  function start() {
+    // LIBRARY_FOR_WORKER is written by the packer: the code that makes `EEG` in the worker, and which kind of script that is.
+    address ??= URL.createObjectURL(new Blob([`${LIBRARY_FOR_WORKER.code}
+      const answer = (${answers})(EEG);
+      onmessage = async ({ data }) => { try { postMessage({ got: await answer(data, step => postMessage({ step })) }); } catch (e) { postMessage({ wrong: e.message }); } };
+      postMessage({});`], { type: 'text/javascript' }));
+    const w = new Worker(address, { type: LIBRARY_FOR_WORKER.type });
+    ready = false;
+    w.onmessage = ({ data }) => {
+      ready = true;
+      if (!asked || w !== worker) return;
+      if (data.step) return asked.tell(data.step);
+      if (!('got' in data || 'wrong' in data)) return;
+      const { done, fail } = asked; asked = null;
+      'got' in data ? done(data.got) : fail(new Error(data.wrong));
+    };
+    w.onerror = e => {
+      e.preventDefault();
+      if (w !== worker) return;
+      worker = null; w.terminate();
+      if (!ready) broken = true;
+      const was = asked; asked = null;
+      if (was) broken ? here(was) : was.fail(new Error('The analysis stopped unexpectedly.'));
+    };
+    return w;
+  }
+  /** Some pages forbid workers. Then the work is done here, and the page stands still meanwhile. */
+  const here = ({ question, tell, done, fail }) => { setTimeout(() => answers({ open, clusterTest, neighbours })(question, tell).then(done, fail), 50); };
+
+  /** Ask one thing; a question that is still being worked on is dropped, and its answer is then undefined. */
+  function ask(question, tell = () => {}) {
+    stop();
+    return new Promise((done, fail) => {
+      const mine = { question, tell, done, fail };
+      if (!broken && !worker) try { worker = start(); } catch { broken = true; }
+      if (broken) return here(mine);
+      asked = mine; worker.postMessage(question);
+    });
+  }
+  return { ask, stop };
 }
 
 export { EegViewer };

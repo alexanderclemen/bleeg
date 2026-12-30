@@ -5,14 +5,34 @@ machine with four cores of a 2.1 GHz Xeon.
 
 ## Same numbers
 
-On two recordings bleeg's samples equal MNE's to within rounding, and with the same Butterworth filters they differ by less than 0.0001 µV (50 s of 23
-channels around a seizure, 20 s of 64 channels). References and bipolar montages agree to within rounding too
-and so do power spectra after Welch
-([`tests/compare_mne.py`](../tests/compare_mne.py)).
+The scripts are in [`tests`](../tests); each fails when the tools disagree.
+
+| | Compared with | Largest difference |
+|---|---|---|
+| Samples, references, montages, spectra | MNE | rounding |
+| Butterworth filters, away from the ends | MNE | below 0.0001 µV |
+| Epochs and averages without a high-pass, 64 channels | MNE | 1e-13 µV, the same epochs dropped |
+| Epochs with a high-pass of 1 Hz | MNE | 0.00004 µV |
+| Interrupted EDF+D | MNE, SciPy run by run | rounding; filters below 1e-10 µV |
+| BrainVision, 19 headers | MNE | rounding |
+| t-tests, adjusted p | SciPy | 1e-13 |
+| Clusters and their exact p | MNE, SciPy | the same |
+| Electrode places | MNE | 0.05 mm, from rounding |
+
+Where they differ:
+
+- **High-pass below 0.3 Hz:** the two continue the signal differently beyond its ends. At 0.1 Hz single samples differ by up to 10 µV in the first
+  and last five seconds, and by up to 0.2 µV from 10 to 20 seconds. Nobody knows the true values there: with a high-pass
+  at f Hz, don't trust the first and last 2/f seconds, in either tool.
+- **Annotations after a pause:** bleeg moves them to their samples. MNE leaves them late by the length of the pause.
+- **Standard error:** bleeg divides by n - 1 like SciPy, MNE's `standard_error()` by n.
+- **ICA** starts at random and gives other components each time, in MNE too. The blink component matched MNE's with a correlation of 0.98 or more in three
+  recordings. Of the 64 components of a two-minute recording, only 13 to 17 agreed with MNE's above 0.95, and MNE with another seed did no better (14 to 20).
+- **Maps** between the electrodes: bleeg uses spherical splines, MNE another method. At the electrodes both show the measured value.
 
 ## Speed
 
-![Four jobs on a one-hour recording with 23 channels](speed.svg)
+![Five jobs on a one-hour recording with 23 channels](speed.svg)
 
 *chb01_03 of the [CHB-MIT Scalp EEG Database](https://physionet.org/content/chbmit/1.0.0/): one hour, 23 channels, 256 Hz. Shorter is better.*
 
@@ -21,23 +41,34 @@ Milliseconds, the median of seven runs with the file in the disk cache:
 | | bleeg | MNE | pyedflib | edfio |
 |---|---:|---:|---:|---:|
 | **One hour, 23 channels, 256 Hz** | | | | |
-| ten seconds from the middle | 0.7 | 2.7 | 2.7 | 0.7 |
-| the whole recording | 123 | 122 | 848 | 124 |
-| the whole recording, filtered | 299 | 909 | | |
-| start, filter ten seconds, save CSV | 17 | 1068 | | |
+| ten seconds from the middle | 0.9 | 4.2 | 3.2 | 1.1 |
+| the whole recording | 131 | 212 | 1141 | 126 |
+| the whole recording, filtered | 460 | 1095 | | |
+| the whole recording, power spectra | 619 | 1497 | | |
+| start, filter ten seconds, save CSV | 18 | 2320 | | |
+| start, power spectra of the hour, save CSV | 514 | 3305 | | |
 | **Two minutes, 64 channels, 160 Hz** | | | | |
-| ten seconds from the middle | 1.0 | 6.2 | 5.3 | 1.3 |
-| the whole recording | 2.8 | 11 | 55 | 7.6 |
-| the whole recording, filtered | 13 | 80 | | |
-| start, filter ten seconds, save CSV | 17 | 1202 | | |
+| ten seconds from the middle | 1.1 | 10 | 6.9 | 2.2 |
+| the whole recording | 4.5 | 18 | 70 | 9.9 |
+| the whole recording, filtered | 16 | 86 | | |
+| the whole recording, power spectra | 34 | 90 | | |
+| load, filter, two averages of 15 epochs in all | 18 | 112 | | |
+| cluster test, 15 epochs, 1000 orders | 97 | 1740 | | |
+| ICA, 64 components | 2332 (156 rounds) | 2770 (136 rounds) | | |
+| start, filter ten seconds, save CSV | 21 | 1533 | | |
+| start, two averages, save CSV | 27 | 1582 | | |
+| start, ICA, save CSV | 2742 | 4769 | | |
 
-What that means:
+What that means (single jobs vary by 10 to 60 % between runs, so take the ratios roughly):
 
-- **Filtering is three to six times as fast** as the same filters in MNE. MNE's own default, a long FIR filter, takes 617 ms for the hour and 58 ms
-  for the two minutes, so against that bleeg is two to four times as fast.
-- **Loading a long recording is no faster** than in MNE or edfio. On the short one it is.
-- **Starting is where most of the difference is.** MNE spends about a second on being loaded. Inside a running notebook that second is gone.
-- In the browser a page of ten filtered seconds takes about 4 ms to compute (the engine as WebAssembly, measured in Node).
+- **Filtering and power spectra take a bit less than half of MNE's time** on the hour. MNE's own default, a long FIR filter, takes 972 ms for the hour, about
+  as long as its Butterworth filter here.
+- **Loading a long recording is not a strength.** edfio is as fast or faster, and the lead over MNE is small and uncertain.
+- **Averages take about a sixth and the cluster test about an eighteenth of MNE's time.**
+- **ICA is about equal.** Both start at random and need different numbers of rounds, so another seed can turn the order round.
+- **Starting is where most of the difference is.** MNE spends one to two seconds on being loaded. Inside a running notebook that is gone.
+
+Not measured: several threads in bleeg (it has none), graphics cards, and the browser itself.
 
 A third file, a [22-hour sleep recording](https://physionet.org/content/sleep-edfx/1.0.0/), isn't in the table: its channels have different sample rates.
 MNE brings them all to the highest one and bleeg keeps them as they are, so the two do different work.
@@ -50,25 +81,43 @@ Repeat it with [`bench/compare.py`](../bench/compare.py). EDFbrowser and EEGLAB 
 | | bleeg | MNE | pyedflib | edfio |
 |---|---|---|---|---|
 | Read EDF, EDF+ and BDF | yes | yes | yes | yes |
-| Open interrupted recordings (EDF+D) | no | yes | no | yes |
-| Read other EEG formats | no | 30 readers | no | no |
+| Open interrupted recordings (EDF+D) | yes | yes | no | yes |
+| Read other EEG formats | BrainVision | about 30 readers | no | no |
 | Band-pass, notch | yes | yes | no | no |
 | Average, ear or any other reference; bipolar montages | yes | yes | no | no |
-| Look at traces | in any browser, one 170 KB file | window from Python | no | no |
+| Look at traces | in a browser, one 340 KB file | window from Python | no | no |
 | Remove the patient | yes | yes | by hand | yes |
-| Use it without Python | browser, Node, command line | no | no | no |
+| Use it without Python | in a browser, Node, command line | no | no | no |
 | Power spectrum, frequency bands | yes | yes | no | no |
-| Epochs, averages, evoked potentials | no | yes | no | no |
-| Artefact removal (ICA) | no | yes | no | no |
-| Source localisation, statistics | no | yes | no | no |
+| Epochs, averages, evoked potentials | yes | yes | no | no |
+| Artefact removal (ICA) | FastICA | FastICA, Infomax, Picard | no | no |
+| t-tests, cluster permutation test | two conditions | yes, also more conditions | no | no |
+| Maps of the head | yes | yes | no | no |
+| Time-frequency, connectivity, decoding | no | yes, partly in sister packages | no | no |
+| Source localisation | no | yes | no | no |
 | Years of use in published research | no | yes | yes | some |
 
-So today bleeg competes with MNE at opening, looking, filtering, converting and cleaning files. Of analysis it has spectra and band power.
+## Limits
 
-## The gaps that matter most
+**No source localisation.** The calculation works in Blood and agrees with MNE's, but it isn't part of bleeg. With an assumed head shape
+instead of the person's MRI, a single source was found 10 to 15 mm off (median), and in one case of ten it was off by more than 18 to 28 mm. When two places were active at once, as in
+the response to a sound, a single dipole landed about 5 cm from either and still explained 95 % of the voltages. Nothing in the result gives
+that away. These numbers rest on one head model. Use MNE with the person's MRI.
 
-1. **Interrupted EDF+D and BrainVision files**, so that more recordings open at all.
-2. **Epochs and averages** around annotations.
-3. **A Python package**, so that people can use bleeg next to MNE instead of having to choose.
+**Epochs.** `reject` looks at every voltage among the chosen channels, also ECG and EOG. MNE drops epochs under annotations that begin with "BAD"; bleeg doesn't.
 
-ICA, source localisation and statistics are what MNE is best at. Handing clean data over to it is worth more than rebuilding them.
+**Statistics.** The p of a cluster says that the conditions differ somewhere, not exactly where or when. Epochs have to be independent of each other, so they may not
+overlap in time. Keep their numbers similar when one condition is noisier: with 8 epochs of twice the spread against 30, 9 % of tests without any difference had a p up to 0.05 instead
+of 5 %. `bleeg compare` works
+within one recording, so its result speaks of that recording and not of people. bleeg makes no averages
+over people; for a group, give `clusterTest` or `tTest` one average per person.
+
+**ICA.** Without an EOG channel, sideways eye movements are mostly missed. Blinks can be split over several components, and then some stay. Look at the
+maps before you remove anything. Only blinks and heartbeats are proposed. The fit uses data above 1 Hz and the removal applies to everything, so slow drifts change too.
+
+**BrainVision.** Text data, big-endian and UINT_16 samples are refused, and so are frequency data. Electrode positions and impedances aren't read. A break without dates, or with dates that contradict the samples, has an unknown length, and no time of day
+is shown after it. Cleaned or de-identified copies can only be written of EDF and BDF.
+
+**Interrupted recordings.** No public EDF+D file with a real pause was found, so this was checked on made-up files and on a real recording with 30 seconds cut out.
+
+**Events in a separate table** (BIDS `events.tsv`) can't be read yet.

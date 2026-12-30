@@ -36,6 +36,18 @@ test "a header alone or a cut one is refused" {
     let r = parse(d[0..5632], 5632 + 3 * 10304 + 77)?
     assert r.records == 3
     assert r.short
+    // A count that is no count, such as 0 or .5, leaves what the file holds.
+    let h = d[0..5632].to_vec()
+    for i in 0..8 { h[236 + i] = if i == 0 { '.' } else if i == 1 { '5' } else { ' ' } }
+    assert parse(h, 5632 + 3 * 10304)?.records == 3
+}
+
+test "a window may end long after the recording" {
+    let d = sample()
+    let r = parse(d, d.len())?
+    let out: Vec<f32> = Vec.filled(stride(50), 0.0)
+    for to in [120.0f64, 130.0, 1e300] { r.draw(d[r.header..d.len()], 0, plain([0]), 0.0, to, Look {}, 50, mut out.items.slice_mut(0, stride(50)))? }
+    assert (try r.draw(d[r.header..d.len()], 0, plain([0]), 0.0, std.f64.INFINITY, Look {}, 50, mut out.items.slice_mut(0, stride(50)))).err() is .Some(.BadWindow)
 }
 
 test "damaged headers never trap" (seed: u64, mut random: std.Tape) {
@@ -91,7 +103,8 @@ priv fn peak(x: Vec<f64>) -> f64 {
 
 priv fn filtered(move x: Vec<f64>, rate: f64, look: Look) -> Vec<f64> {
     let lines: Vec<Vec<f64>> = [move x]
-    filter(mut lines, [0], rate, look)
+    let n = lines[0].len()
+    filter(mut lines, [0], 0, n, rate, look)
     lines[0].clone()
 }
 
@@ -179,6 +192,7 @@ test "short names" {
 
 test "names in a picture can't break it" {
     assert escaped("<a> & \"b\"") == "&lt;a&gt; &amp; &quot;b&quot;"
+    assert escaped("a\x1b[31m\nb") == "a [31m b"
     assert clock(3725.5) == "1:02:05.50"
     assert px(-0.26) == "-0.3"
 }
@@ -207,4 +221,33 @@ test "annotations hold until the next one or for as long as they say" {
     let notes: Vec<Note> = [Note { at: 0.5, lasts: 0.0, text: "open" }, Note { at: 30.0, lasts: 0.0, text: "closed" }, Note { at: 75.0, lasts: 5.0, text: "open" }]
     assert stretches(notes, "open", 120.0) == [(0.5, 30.0), (75.0, 80.0)]
     assert stretches(notes, "closed", 60.0) == [(30.0, 60.0)]
+}
+
+test "electrodes of another sample rate have an average of their own" {
+    let d = sample()
+    let r = parse(d, d.len())?
+    let body = d[r.header..d.len()]
+    // The same bytes read as if two of the electrodes had half the rate.
+    for c in [3u64, 7] { r.channels[c].count = 128 }
+    let look = Look {}
+    let raw = r.values(body, 0, plain([0, 3, 7]), 5.0, 6.0, look)?
+    let got = r.values(body, 0, Montage { average: true, ..plain([0, 3, 7]) }, 5.0, 6.0, look)?
+    for i in 0..128 {
+        assert (got[1][i] + got[2][i]).abs() < 0.000001
+        assert (got[1][i] - (raw[1][i] - raw[2][i]) / 2.0).abs() < 0.000001
+    }
+}
+
+test "a window is the same as that part of the whole recording" {
+    let d = sample()
+    let r = parse(d, d.len())?
+    let m = plain([0, 12])
+    for look in [Look { low: 0.03 }, Look { low: 5.0, hum: 50.0 }, Look { hum: 16.7 }, Look { high: 0.5 }] {
+        let whole = r.values(d[r.header..d.len()], 0, m, 0.0, 120.0, look)?
+        let (first, n) = r.plan(100.0, 102.0, look)
+        let part = r.values(d[r.header + first * r.size..r.header + (first + n) * r.size], first, m, 100.0, 102.0, look)?
+        for k in 0..2 {
+            for i in 0..512 { assert (part[k][i] - whole[k][25600 + i]).abs() < 0.001 }
+        }
+    }
 }

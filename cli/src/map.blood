@@ -1,0 +1,272 @@
+namespace bleeg_cli
+
+// Maps of the head from the tables that the other commands write.
+
+/// The fields of a table, line by line.
+priv fn fields(s: str) -> Vec<Vec<str>> {
+    let b = std.bytes.of_str(s)
+    let out: Vec<Vec<str>> = []
+    let line: Vec<str> = []
+    let now: Vec<u8> = []
+    let inside = false
+    // A spreadsheet may put a mark in front that only says how the text is stored.
+    let i: u64 = if b.len() >= 3 && b[0] == 0xef && b[1] == 0xbb && b[2] == 0xbf { 3 } else { 0 }
+    while i <= b.len() {
+        let c = if i < b.len() { b[i] } else { '\n' }
+        if inside && i < b.len() {
+            if c == '"' && i + 1 < b.len() && b[i + 1] == '"' {
+                now.push(c)
+                i += 1
+            } else if c == '"' { inside = false } else { now.push(c) }
+        } else if c == '"' && now.len() == 0 {
+            inside = true
+        } else if c == ',' || c == '\n' {
+            if c == ',' || line.len() > 0 || now.len() > 0 { line.push(std.text.from_utf8_slice(now) ?? "") }
+            now.clear()
+            if c == '\n' && line.len() > 0 {
+                out.push(line.clone())
+                line.clear()
+            }
+        } else if c != '\r' { now.push(c) }
+        i += 1
+    }
+    out
+}
+
+/// What one map shows.
+struct Shown {
+    title: str
+    unit: str
+    names: Vec<str>
+    values: Vec<f64>
+    /// Maps with the same number share their colours.
+    scale: u64
+}
+
+/// "alpha (%)" as "alpha" and "%".
+priv fn unit_of(s: str) -> (str, str) {
+    let p = s.split(" (")
+    if p.len() < 2 || !s.ends_with(")") { return (s.clone(), "") }
+    let u = p[p.len() - 1].clone()
+    (s[0..s.len() - u.len() - 2].clone(), u[0..u.len() - 1].clone())
+}
+
+priv fn where_is(head: Vec<str>, name: str) -> Option<u64> {
+    for i in 0..head.len() {
+        if std.text.eq_ignore_ascii_case(head[i].trim(), name.trim()) { return .Some(i) }
+    }
+    .None
+}
+
+/// An empty field is a missing value.
+priv fn value_in(s: str) -> f64 { std.num.parse_f64(s.trim()) ?? std.f64.NAN }
+
+/// The columns that --column names, or all that hold values.
+priv fn chosen(head: Vec<str>, wanted: str) -> Vec<u64> fails { Wrong } {
+    let out: Vec<u64> = []
+    if wanted.len() > 0 {
+        for w in wanted.split(",") {
+            let hint = ""
+            for h in head {
+                if hint.len() == 0 && std.text.eq_ignore_ascii_case(unit_of(h).0, w.trim()) { hint = "; write it with its unit: \"$h\"" }
+            }
+            out.push(where_is(head, w) ?? fail Wrong { why: "this table has no column called ${w.trim()}$hint" })
+        }
+        return out
+    }
+    let powers = false
+    for h in head { powers = powers || h.ends_with(" (µV²)") }
+    for i in 0..head.len() {
+        let extra = match head[i] {
+            "during" | "from" | "to" | "channel" | "segments" => true,
+            _ => false,
+        }
+        if !extra && (!powers || head[i].ends_with(" (µV²)")) { out.push(i) }
+    }
+    out
+}
+
+/// A table with a row per channel: one map per column, and for tables of bands a line of maps per stretch of time.
+priv fn by_channel(t: Vec<Vec<str>>, channel: u64, columns: Vec<u64>) -> Vec<Shown> {
+    let out: Vec<Shown> = []
+    let before = ""
+    let first: u64 = 0
+    for r in 1..t.len() {
+        let part = ""
+        let during = ""
+        for name in ["during", "from", "to"] {
+            if where_is(t[0], name) is .Some(i) { part = "$part,${t[r][i]}" }
+        }
+        if where_is(t[0], "during") is .Some(i) { during = t[r][i].clone() }
+        if r == 1 || part != before {
+            if during.len() == 0 && where_is(t[0], "from") is .Some(i) && t[1][i] != t[t.len() - 1][i] { during = "${bleeg.brief(value_in(t[r][i]))} s" }
+            first = out.len()
+            for k in 0..columns.len() {
+                let (name, unit) = unit_of(t[0][columns[k]])
+                out.push(Shown { title: "$during $name".trim().clone(), unit: unit, names: [], values: [], scale: k })
+            }
+            before = part
+        }
+        for k in 0..columns.len() {
+            out[first + k].names.push(t[r][channel].clone())
+            out[first + k].values.push(value_in(t[r][columns[k]]))
+        }
+    }
+    out
+}
+
+/// Every map takes a while, and nobody looks at so many.
+priv fn few(maps: u64) fails { Wrong } {
+    if maps > 200 { fail Wrong { why: "that would be $maps maps; choose a column, or make a table with fewer parts" } }
+}
+
+/// A table of means with a row per moment and a column per channel: a map for the row nearest to each time.
+priv fn by_time(t: Vec<Vec<str>>, seconds: u64, at: str) -> Vec<Shown> fails { Wrong } {
+    if at.len() == 0 { fail Wrong { why: "say with --at which moments to show, in seconds: --at 0.1,0.2" } }
+    let event = where_is(t[0], "event")
+    let texts: Vec<str> = []
+    if event is .Some(e) {
+        let seen: std.Set<str> = std.Set.new()
+        for r in 1..t.len() {
+            if seen.insert(t[r][e].clone()) { texts.push(t[r][e].clone()) }
+        }
+    } else { texts.push("") }
+    few(texts.len() * at.split(",").len())?
+    let out: Vec<Shown> = []
+    for text in texts {
+        for word in at.split(",") {
+            let want = std.num.parse_f64(word.trim()) catch { _ => fail Wrong { why: "not a number: $word" } }
+            let best: u64 = 0
+            let off = std.f64.INFINITY
+            let low = std.f64.INFINITY
+            let high = std.f64.NEG_INFINITY
+            for r in 1..t.len() {
+                if event is .Some(e) && t[r][e] != text { continue }
+                let s = value_in(t[r][seconds])
+                low = std.f64.min(low, s)
+                high = std.f64.max(high, s)
+                if (s - want).abs() < off {
+                    off = (s - want).abs()
+                    best = r
+                }
+            }
+            if best == 0 || want < low - 0.000001 || want > high + 0.000001 { fail Wrong { why: "this table has no moment at ${word.trim()} s; it goes from $low to $high" } }
+            let one = Shown { title: "$text ${bleeg.brief(value_in(t[best][seconds]))} s".trim().clone(), unit: "", names: [], values: [], scale: 0 }
+            for i in 0..t[0].len() {
+                let (name, unit) = unit_of(t[0][i])
+                if i == seconds || (event is .Some(e) && i == e) || name.ends_with(" error") { continue }
+                one.unit = unit
+                one.names.push(name)
+                one.values.push(value_in(t[best][i]))
+            }
+            out.push(move one)
+        }
+    }
+    out
+}
+
+/// A table of components with a row for each: a map per row, each with its own colours.
+priv fn by_component(t: Vec<Vec<str>>, component: u64) -> Vec<Shown> {
+    let out: Vec<Shown> = []
+    let what = where_is(t[0], "looks like")
+    for r in 1..t.len() {
+        let kind = if what is .Some(w) { t[r][w].clone() } else { "" }
+        let one = Shown { title: "${t[r][component]} $kind".trim().clone(), unit: "", names: [], values: [], scale: r }
+        for i in 0..t[0].len() {
+            match t[0][i] {
+                "component" | "looks like" | "power (%)" | "blinks" | "heartbeat" => continue,
+                _ => {},
+            }
+            let (name, unit) = unit_of(t[0][i])
+            one.unit = unit
+            one.names.push(name)
+            one.values.push(value_in(t[r][i]))
+        }
+        out.push(move one)
+    }
+    out
+}
+
+/// The command: a picture with every map that a table holds.
+fn map(a: Vec<str>) needs { std.sys.Fs } fails { Wrong } {
+    let column = ""
+    let at = ""
+    let limit = 0.0
+    let size = 320.0
+    let i: u64 = 3
+    while i < a.len() {
+        if i + 1 >= a.len() { fail Wrong { why: "${a[i]} needs a value" } }
+        match a[i] {
+            "--column" => { column = a[i + 1].clone() },
+            "--at" => { at = a[i + 1].clone() },
+            "--limit" => {
+                limit = number(a, i + 1)?
+                if limit == 0.0 { fail Wrong { why: "--limit has to be above 0" } }
+            },
+            "--size" => { size = number(a, i + 1)? },
+            _ => fail Wrong { why: "map doesn't know ${a[i]}" },
+        }
+        i += 2
+    }
+    if size < 100.0 || size > 4000.0 { fail Wrong { why: "--size can be 100 to 4000" } }
+    length(a[1])?
+    let body = std.sys.Fs.read_text(a[1]) catch { _ => fail Wrong { why: "could not read this file as a table" } }
+    let t = fields(body)
+    if t.len() < 2 { fail Wrong { why: "this table is empty" } }
+    for row in t {
+        if row.len() != t[0].len() { fail Wrong { why: "this is not a table that bleeg wrote: its lines have different numbers of fields" } }
+    }
+    let list: Vec<Shown> = []
+    let across: u64 = 5
+    if where_is(t[0], "channel") is .Some(c) {
+        if at.len() > 0 { fail Wrong { why: "--at is for tables of means over time" } }
+        let columns = chosen(t[0], column)?
+        if columns.len() == 0 { fail Wrong { why: "this table has no columns with values" } }
+        if where_is(t[0], "from") is .Some(_) && columns.len() > 1 { across = columns.len() }
+        list = by_channel(t, c, columns)
+    } else if where_is(t[0], "seconds") is .Some(s) && where_is(t[0], "epoch") is .None {
+        if column.len() > 0 { fail Wrong { why: "--column is for tables with a row per channel" } }
+        list = by_time(t, s, at)?
+        across = std.num.max(at.split(",").len(), 1)
+    } else if where_is(t[0], "component") is .Some(c) {
+        if at.len() > 0 || column.len() > 0 { fail Wrong { why: "--at and --column are for other tables; this one gives a map per component" } }
+        list = by_component(t, c)
+    } else { fail Wrong { why: "a map needs a table from bands, average or ica" } }
+    across = std.num.min(across, 10)
+    few(list.len())?
+
+    let maps: Vec<str> = []
+    for m in list {
+        // Powers and shares can't be below 0.
+        let power = m.unit == "µV²" || m.unit == "%"
+        let lo = std.f64.INFINITY
+        let hi = std.f64.NEG_INFINITY
+        for o in list {
+            if o.scale != m.scale { continue }
+            let known = bleeg.places(o.names)
+            for k in 0..known.len() {
+                if known[k] is .None || !o.values[k].is_finite() { continue }
+                lo = std.f64.min(lo, if power { o.values[k] } else { 0.0 - o.values[k].abs() })
+                hi = std.f64.max(hi, if power { o.values[k] } else { o.values[k].abs() })
+            }
+        }
+        if limit > 0.0 {
+            lo = if power { 0.0 } else { 0.0 - limit }
+            hi = limit
+        }
+        if !(hi > lo) {
+            lo = 0.0
+            hi = 0.0
+        }
+        let how = bleeg.Map { title: m.title.clone(), unit: m.unit.clone(), power: power, low: lo, high: hi, size: size.to_u64() }
+        maps.push(bleeg.topography(m.values, m.names, how) catch { e => fail Wrong { why: "${m.title}: ${e.message()}" } })
+    }
+    let rows = (maps.len() + across - 1) / across
+    let tall = (size * 1.13).ceil()
+    let wide = std.num.min(across, maps.len()).to_f64() * size
+    let o = std.bytes.Bytes.new()
+    o.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"$wide\" height=\"${rows.to_f64() * tall}\"><rect width=\"100%\" height=\"100%\" fill=\"#fff\"/>\n")
+    for k in 0..maps.len() { o.push_str(maps[k].replace("<svg xmlns=\"http://www.w3.org/2000/svg\"", "<svg x=\"${(k % across).to_f64() * size}\" y=\"${(k / across).to_f64() * tall}\"")) }
+    o.push_str("</svg>\n")
+    save(a[2], std.bytes.Bytes.into_vec(move o))?
+}

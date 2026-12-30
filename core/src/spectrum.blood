@@ -73,9 +73,14 @@ priv fn turns(n: u64) -> Turns {
 priv fn stage(xr: [f64], xi: [f64], mut yr: [f64], mut yi: [f64], n: u64, p: u64, done: u64, t: Turns) {
     let apart = n / p
     let skip = n / (done * p)
+    // The parts that are joined next to each other, and the places inside one: together they count to `apart`.
+    let k: u64 = 0
+    let to: u64 = 0
     for j in 0..apart {
-        let k = j % done
-        let to = (j / done) * done * p + k
+        if k == done {
+            k = 0
+            to += done * (p - 1)
+        }
         if p == 2 {
             let c = std.simd.f64x4.splat(t.re[k * skip])
             let s = std.simd.f64x4.splat(t.im[k * skip])
@@ -89,24 +94,45 @@ priv fn stage(xr: [f64], xi: [f64], mut yr: [f64], mut yi: [f64], n: u64, p: u64
             std.simd.f64x4.store_slice(ai + wi, mut yi, to * LANES)
             std.simd.f64x4.store_slice(ar - wr, mut yr, (to + done) * LANES)
             std.simd.f64x4.store_slice(ai - wi, mut yi, (to + done) * LANES)
+            k += 1
+            to += 1
             continue
         }
         for q in 0..p {
             let sr = std.simd.f64x4.splat(0.0)
             let si = std.simd.f64x4.splat(0.0)
+            // From one part to the next: its twiddle, and its place in the small transform of p points, in one turn.
+            let on = k * skip + q * apart
+            if on >= n { on -= n }
+            let w: u64 = 0
             for r in 0..p {
-                // The twiddle of part r, and its place in the small transform of p points, in one turn.
-                let w = (r * k * skip + r * q * apart) % n
                 let c = std.simd.f64x4.splat(t.re[w])
                 let s = std.simd.f64x4.splat(t.im[w])
                 let br = std.simd.f64x4.load_slice(xr, (j + r * apart) * LANES)
                 let bi = std.simd.f64x4.load_slice(xi, (j + r * apart) * LANES)
                 sr = sr + br * c - bi * s
                 si = si + br * s + bi * c
+                w += on
+                if w >= n { w -= n }
             }
             std.simd.f64x4.store_slice(sr, mut yr, (to + q * done) * LANES)
             std.simd.f64x4.store_slice(si, mut yi, (to + q * done) * LANES)
         }
+        k += 1
+        to += 1
+    }
+}
+
+/// Lay one segment, freed of its mean and weighted, into a lane; one that isn't there is all 0.
+@overflow(wrap)
+priv fn lay(x: [f64], window: [f64], lane: u64, mut to: [f64]) {
+    let mean = 0.0
+    for v in x { mean += v }
+    mean /= window.len().to_f64()
+    let at = lane
+    for i in 0..window.len() {
+        to[at] = if x.len() > 0 { (x[i] - mean) * window[i] } else { 0.0 }
+        at += LANES
     }
 }
 
@@ -139,17 +165,9 @@ pub fn welch(x: [f64], rate: f64, n: u64) -> Spectrum {
     let g: u64 = 0
     while g < count {
         for l in 0..2 * LANES {
-            let lane = l / 2
             let start = (g + l) * hop
-            let mean = 0.0
-            if g + l < count {
-                for v in x[start..start + n] { mean += v }
-                mean /= n.to_f64()
-            }
-            for i in 0..n {
-                let v = if g + l < count { (x[start + i] - mean) * window[i] } else { 0.0 }
-                if l % 2 == 0 { ar[i * LANES + lane] = v } else { ai[i * LANES + lane] = v }
-            }
+            let one = if g + l < count { x[start..start + n] } else { x[0..0] }
+            if l % 2 == 0 { lay(one, window, l / 2, mut ar.items.slice_mut(0, size)) } else { lay(one, window, l / 2, mut ai.items.slice_mut(0, size)) }
         }
         let done: u64 = 1
         for p in factors {
@@ -174,22 +192,33 @@ pub fn welch(x: [f64], rate: f64, n: u64) -> Spectrum {
     out
 }
 
-/// When an annotation holds: for its own duration, or without one until the next annotation or the recording's end.
+/// When the annotations with this text hold.
 pub fn stretches(notes: Vec<Note>, text: str, end: f64) -> Vec<(f64, f64)> {
+    let all = holding(notes, end)
+    [all[i] for i in 0..notes.len() if notes[i].text == text && all[i].1 > all[i].0]
+}
+
+/// When each annotation holds: for its own duration, or without one until the next annotation or the recording's end.
+/// The end isn't after the start for one that lies outside the recording.
+pub fn holding(notes: Vec<Note>, end: f64) -> Vec<(f64, f64)> {
     let out: Vec<(f64, f64)> = []
+    // When each begins, in order: a recording can hold a hundred thousand, too many to go through them all for each.
+    let starts: Vec<f64> = [n.at for n in notes if !n.at.is_nan()]
+    starts.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
     for n in notes {
-        if n.text != text { continue }
         let until = end
         if n.lasts > 0.0 {
             until = n.at + n.lasts
         } else {
-            for o in notes {
-                if o.at > n.at { until = std.f64.min(until, o.at) }
+            let a: u64 = 0
+            let b = starts.len()
+            while a < b {
+                let m = (a + b) / 2
+                if starts[m] > n.at { b = m } else { a = m + 1 }
             }
+            if a < starts.len() { until = std.f64.min(until, starts[a]) }
         }
-        let a = std.f64.max(n.at, 0.0)
-        let b = std.f64.min(until, end)
-        if b > a { out.push((a, b)) }
+        out.push((std.f64.max(n.at, 0.0), std.f64.min(until, end)))
     }
     out
 }
@@ -197,8 +226,9 @@ pub fn stretches(notes: Vec<Note>, text: str, end: f64) -> Vec<(f64, f64)> {
 /// The texts of the annotations, each once, in the order they first appear.
 pub fn texts(notes: Vec<Note>) -> Vec<str> {
     let out: Vec<str> = []
+    let seen: std.Set<str> = std.Set.new()
     for n in notes {
-        if n.text.len() > 0 && !out.contains(n.text) { out.push(n.text.clone()) }
+        if n.text.len() > 0 && seen.insert(n.text.clone()) { out.push(n.text.clone()) }
     }
     out
 }

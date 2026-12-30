@@ -1,18 +1,29 @@
 namespace bleeg_bench
 
-// Times the library itself, without the start of a program: bench FILE JOB LOW HIGH. Prints milliseconds per run.
+// Times the library itself, without the start of a program: bench FILE JOB LOW HIGH. Prints milliseconds per run and a
+// number from the result, for ica its rounds.
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let a = std.os.args()
         if a.len() != 4 {
-            std.sys.Stdio.eprintln("bench FILE window|read|filter LOW HIGH")
+            std.sys.Stdio.eprintln("bench FILE window|read|filter|spectrum|average|clusters|ica LOW HIGH")
             return 2
         }
         let look = bleeg.Look { low: std.num.parse_f64(a[2]) ?? 0.0, high: std.num.parse_f64(a[3]) ?? 0.0 }
+        // Epochs and components are timed from samples in memory, all else from the file.
+        let ready = Ready {}
+        if a[1] == "clusters" || a[1] == "ica" {
+            ready = prepared(a[0], a[1], look) catch {
+                e => {
+                    std.sys.Stdio.eprintln(e.why)
+                    return 1
+                },
+            }
+        }
         for _ in 0..8 {
             let t = std.time.Timer.start()
-            let sum = job(a[0], a[1], look) catch {
+            let sum = once(ready, a[0], a[1], look) catch {
                 e => {
                     std.sys.Stdio.eprintln(e.why)
                     return 1
@@ -28,6 +39,16 @@ pub fn main() -> u8 {
 
 struct Stop { why: str }
 
+/// Samples for an analysis: the epochs of T1 and T2, or for components all of the lines.
+struct Ready {
+    a: Vec<f64> = []
+    b: Vec<f64> = []
+    lines: u64 = 0
+    /// Values in one epoch.
+    size: u64 = 0
+    pairs: Vec<(u32, u32)> = []
+}
+
 priv fn signals(r: bleeg.Recording) -> Vec<u32> {
     let out: Vec<u32> = []
     for i in 0..r.channels.len() {
@@ -37,15 +58,94 @@ priv fn signals(r: bleeg.Recording) -> Vec<u32> {
 }
 
 priv fn job(path: str, what: str, look: bleeg.Look) -> f64 needs { std.sys.Fs } fails { Stop } {
-    let size = (std.sys.Fs.stat(path) catch { _ => fail Stop { why: "could not read this file" } }).len
-    let fd = std.sys.Fs.open(path, .Read) catch { _ => fail Stop { why: "could not read this file" } }
-    let got = try work(fd, size, what, look)
+    if what == "average" { return averages(path, look)? }
+    // A BrainVision header is followed by a file of samples.
+    let text: Vec<u8> = []
+    let data = path.clone()
+    if path.ends_with(".vhdr") {
+        text = std.sys.Fs.read(path) catch { _ => fail Stop { why: "could not read this file" } }
+        data = "${path[0..path.len() - 5]}.eeg"
+    }
+    let size = (std.sys.Fs.stat(data) catch { _ => fail Stop { why: "could not read this file" } }).len
+    let fd = std.sys.Fs.open(data, .Read) catch { _ => fail Stop { why: "could not read this file" } }
+    let got = try work(fd, text, size, what, look)
     std.sys.Fs.close(move fd) catch { _ => fail Stop { why: "could not read this file" } }
     got?
 }
 
-priv fn work(fd: std.os.Fd, size: u64, what: str, look: bleeg.Look) -> f64 needs { std.sys.Fs } fails { Stop } {
-    let head = std.sys.Fs.read_exact_at(fd, 0, std.num.min(size, bleeg.MOST_HEADER)) catch { _ => fail Stop { why: "could not read this file" } }
+priv fn loaded(path: str, look: bleeg.Look) -> (bleeg.Recording, Vec<Vec<f64>>, Vec<bleeg.Note>) needs { std.sys.Fs } fails { Stop } {
+    let d = std.sys.Fs.read(path) catch { _ => fail Stop { why: "could not read this file" } }
+    let r = bleeg.parse(d, d.len()) catch { e => fail Stop { why: e.message() } }
+    let part = d[r.header..d.len()]
+    let lines = r.values(part, 0, bleeg.plain(signals(r)), 0.0, r.seconds(), look) catch { e => fail Stop { why: e.message() } }
+    let notes = r.notes(part, false)
+    (move r, move lines, move notes)
+}
+
+priv fn once(x: Ready, path: str, what: str, look: bleeg.Look) -> f64 needs { std.sys.Fs } fails { Stop } {
+    if x.lines > 0 { analysed(x)? } else { job(path, what, look)? }
+}
+
+/// The epochs from 0.2 s before to 0.8 s after every annotation with this text, less their baseline.
+priv fn around(r: bleeg.Recording, x: [f64], lines: u64, notes: Vec<bleeg.Note>, text: str) -> bleeg.Epochs fails { Stop } {
+    let rate = r.rate(0)
+    let s = bleeg.shape(rate, 0.2, 0.8, .Some((-0.2, 0.0))) catch { e => fail Stop { why: e.message() } }
+    let at: Vec<i64> = [bleeg.event_sample(n.at, rate) for n in notes.filter { n => n.text == text }]
+    let limits: Vec<f64> = Vec.filled(lines, 0.0)
+    bleeg.epochs(x, lines, 0, s, at, r.runs(0), limits) catch { e => fail Stop { why: e.message() } }
+}
+
+priv fn joined(lines: Vec<Vec<f64>>) -> Vec<f64> {
+    let out: Vec<f64> = Vec.with_capacity(lines.len() * lines[0].len())
+    for l in lines {
+        for v in l { out.push(v) }
+    }
+    out
+}
+
+priv fn prepared(path: str, what: str, look: bleeg.Look) -> Ready needs { std.sys.Fs } fails { Stop } {
+    let (r, lines, notes): (bleeg.Recording, Vec<Vec<f64>>, Vec<bleeg.Note>) = loaded(path, if what == "ica" { bleeg.Look { low: look.low } } else { look })?
+    let n = lines.len()
+    if what == "ica" {
+        let step = bleeg.thinning(lines[0].len(), n)
+        return Ready { a: joined([[l[i * step] for i in 0..(l.len() + step - 1) / step] for l in lines]), lines: n }
+    }
+    let x = joined(lines)
+    let names: Vec<str> = [bleeg.short_name(r.channels[c.to_u64()].label) for c in signals(r)]
+    let a = around(r, x, n, notes, "T1")?
+    if a.count == 0 { fail Stop { why: "no epoch of T1" } }
+    Ready { a: a.data.clone(), b: around(r, x, n, notes, "T2")?.data, lines: n, size: a.data.len() / a.count, pairs: bleeg.neighbours(names) }
+}
+
+/// The two groups as one, against 0, in 1000 orders; or the components.
+priv fn analysed(x: Ready) -> f64 fails { Stop } {
+    if x.size == 0 {
+        let f = bleeg.ica(x.a, x.lines, 0, 1) catch { e => fail Stop { why: e.message() } }
+        return f.rounds.to_f64()
+    }
+    let all = x.a.clone()
+    for v in x.b { all.push(v) }
+    let c = bleeg.cluster_test(all, [], x.size, .One, bleeg.ClusterSearch { lines: x.lines, neighbours: x.pairs.clone() }) catch { e => fail Stop { why: e.message() } }
+    c.clusters[0].mass
+}
+
+/// The averages of T1 and T2 with their standard errors, from the file.
+priv fn averages(path: str, look: bleeg.Look) -> f64 needs { std.sys.Fs } fails { Stop } {
+    let (r, lines, notes): (bleeg.Recording, Vec<Vec<f64>>, Vec<bleeg.Note>) = loaded(path, look)?
+    let x = joined(lines)
+    let sum = 0.0
+    for text in ["T1", "T2"] {
+        let e = around(r, x, lines.len(), notes, text)?
+        if e.count == 0 { fail Stop { why: "no epoch of $text" } }
+        let m = bleeg.no_mean(e.data.len() / e.count)
+        m.add(e.data)
+        sum += m.mean[100] + m.error()[100]
+    }
+    sum
+}
+
+priv fn work(fd: std.os.Fd, text: Vec<u8>, size: u64, what: str, look: bleeg.Look) -> f64 needs { std.sys.Fs } fails { Stop } {
+    let head = if text.len() > 0 { text.clone() } else { std.sys.Fs.read_exact_at(fd, 0, std.num.min(size, bleeg.MOST_HEADER)) catch { _ => fail Stop { why: "could not read this file" } } }
     let r = bleeg.parse(head, size) catch { e => fail Stop { why: e.message() } }
     let middle = (r.seconds() / 2.0).floor()
     let (from, to): (f64, f64) = if what == "window" { (middle, middle + 10.0) } else { (0.0, r.seconds()) }
@@ -54,6 +154,11 @@ priv fn work(fd: std.os.Fd, size: u64, what: str, look: bleeg.Look) -> f64 needs
     let part = std.sys.Fs.read_exact_at(fd, r.header + first * r.size, n * r.size) catch { _ => fail Stop { why: "could not read this file" } }
     let lines = r.values(part, first, bleeg.plain(signals(r)), from, to, how) catch { e => fail Stop { why: e.message() } }
     let sum = 0.0
+    if what == "spectrum" {
+        // Segments of four seconds.
+        for l in lines { sum += bleeg.welch(l, r.rate(0), bleeg.segment(r.rate(0), 4.0)).power[40] }
+        return sum
+    }
     for l in lines { sum += l[l.len() / 2] }
     sum
 }

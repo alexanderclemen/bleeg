@@ -1,0 +1,92 @@
+"""Check what the command line says and does with senseless, missing and misleading options. Needs nothing but Python.
+
+    python3 tests/check_cli.py build/bleeg
+"""
+import csv, os, subprocess, sys, tempfile
+
+tool, bad = os.path.abspath(sys.argv[1]), 0
+os.chdir(tempfile.mkdtemp())
+
+def run(*a):
+    r = subprocess.run([tool, *map(str, a)], capture_output=True, text=True, timeout=60)
+    return r.returncode, r.stdout, r.stderr
+def check(what, fine, more=""):
+    global bad
+    bad += not fine
+    print(f"{'ok ' if fine else 'BAD'} {what}{'' if fine else f': {more}'}")
+def says(want, *a, code=1):
+    before = set(os.listdir())
+    got = run(*a)
+    check(f"bleeg {' '.join(map(str, a))}", got[0] == code and want in got[2] and (code == 0 or set(os.listdir()) == before), got[::2])
+def table(name):
+    with open(name, encoding="utf-8", newline="") as f: return list(csv.reader(f))
+
+def edf(name, channels, seconds, notes=()):
+    """An EDF+ file whose signals are a saw of 100 µV; channels are (label, unit, rate)."""
+    width = 400
+    tal = lambda k: (f"+{k}\x14\x14\0" + "".join(f"+{at}\x15{lasts}\x14{text}\x14\0" for at, lasts, text in notes if k == 0)).encode().ljust(2 * width, b"\0")
+    all_ = [*channels, ("EDF Annotations", "", width)]
+    f = lambda v, n: str(v).encode().ljust(n)
+    head = f(0, 8) + f("X X X X", 80) + f("Startdate X X X X", 80) + b"01.01.2600.00.00" + f(256 * (1 + len(all_)), 8) + f("EDF+C", 44) + f(seconds, 8) + f(1, 8) + f(len(all_), 4)
+    for n, column in ((16, lambda c: c[0]), (80, lambda c: ""), (8, lambda c: c[1]), (8, lambda c: -1000), (8, lambda c: 1000), (8, lambda c: -1000), (8, lambda c: 1000), (80, lambda c: ""), (8, lambda c: c[2]), (32, lambda c: "")):
+        head += b"".join(f(column(c), n) for c in all_)
+    with open(name, "wb") as out:
+        out.write(head)
+        for k in range(seconds):
+            for _, _, rate in channels: out.write(b"".join(((k * rate + i) * 37 % 100).to_bytes(2, "little", signed=True) for i in range(rate)))
+            out.write(tal(k))
+
+assert run("sample", "s.edf")[0] == 0
+edf("slow.edf", [("Fpz", "uV", 100), ("Resp", "", 1), ("EMG", "uV", 60)], 20, [(1, 5, "one\nline"), (8, 5, "T1")])
+edf("ears.edf", [("Fz", "uV", 100), ("LM", "uV", 100), ("RM", "uV", 100)], 4)
+
+for a in (["--help"], ["help", "bands"], ["bands", "--help"], ["help"]):
+    code, out, _ = run(*a)
+    check(f"bleeg {' '.join(a)}", code == 0 and "spectrum FILE OUT" in out)
+says("no command called foo", "foo", code=2)
+says("needs the name of a file", "info", code=2)
+
+# A forgotten name for the result must not become a file called --each-note.
+says("needs a name for the result", "bands", "s.edf", "--each-note")
+says("the recording comes first", "bands", "--each-note", "s.edf", "out")
+says("info doesn't know extra", "info", "s.edf", "extra")
+says("notes doesn't know --notes", "notes", "s.edf", "--notes", "s.edf")
+
+says("ends in .svg", "svg", "s.edf", "o.png")
+says("ends in .csv", "bands", "s.edf", "o.xlsx")
+
+says("choose either --during or --each-note", "bands", "s.edf", "o", "--during", "Eyes open", "--each-note")
+says("--notes needs", "bands", "s.edf", "o", "--notes", "slow.edf")
+says("--low (30.0) has to be below --high (10.0)", "csv", "s.edf", "o", "--low", 30, "--high", 10)
+says("leaves nothing", "csv", "s.edf", "o", "--low", 128)
+says("not filtered with --low, because of too few samples per second: Resp", "svg", "slow.edf", "slow.svg", "--low", 1, code=0)
+says("--channels needs a value", "csv", "s.edf", "o", "--channels", "")
+says("empty name", "csv", "s.edf", "o", "--channels", "C3,")
+says("with a plus", "csv", "s.edf", "o", "--reference", "C3,C4")
+says("--seconds has to be above 0", "csv", "s.edf", "o", "--seconds", 0)
+says("no sample in this part", "csv", "s.edf", "o", "--from", 1.001, "--seconds", 0.001)
+says("--width has to be a whole number between 200 and 20000", "svg", "s.edf", "o", "--width", 10)
+says("--components has to be a whole number", "ica", "s.edf", "o.csv", "--components", 2.7)
+
+says("there is no Eyes closed in this part", "bands", "s.edf", "o", "--during", "Eyes closed", "--seconds", 20)
+says("there is no Eyes closed in this part", "average", "s.edf", "o", "--events", "Eyes closed", "--from", 40)
+says("no annotation says T9; see them with: bleeg notes slow.edf", "average", "s.edf", "o", "--events", "T9", "--notes", "slow.edf")
+
+says("--every is longer", "bands", "s.edf", "o", "--every", 200)
+says("the last 20 s are shorter than --every", "bands", "s.edf", "every.csv", "--every", 50, "--channels", "C3", code=0)
+check("two rows of 50 s", [r[1:3] for r in table("every.csv")[1:]] == [["0.0", "50.0"], ["50.0", "100.0"]])
+says("--segment has to be above 0", "bands", "s.edf", "o", "--segment", 0)
+says("too short to tell the bands apart", "bands", "s.edf", "o", "--segment", 0.1)
+says("the bands start at", "bands", "slow.edf", "o", "--channels", "Resp")
+says("nothing above 30.0 Hz", "bands", "slow.edf", "emg.csv", "--channels", "EMG", code=0)
+head, row = table("emg.csv")
+check("a band above half the sample rate is empty, not 0", row[9] == row[14] == "" and all(float(x) > 0 for x in row[5:9] + row[10:14]), row)
+
+says("", "bands", "slow.edf", "notes.csv", "--each-note", "--channels", "Fpz", code=0)
+rows = table("notes.csv")
+check("a text of two lines stays one field", [r[0] for r in rows[1:]] == ["one\nline", "T1"] and {len(r) for r in rows} == {15}, rows)
+says("write it with its unit: \"alpha (µV²)\"", "map", "notes.csv", "o.svg", "--column", "alpha")
+
+run("csv", "ears.edf", "ears.csv", "--reference", "ears"), run("csv", "ears.edf", "named.csv", "--reference", "LM+RM")
+check("LM and RM are ears", os.path.exists("ears.csv") and table("ears.csv") == table("named.csv"))
+sys.exit(bad > 0)

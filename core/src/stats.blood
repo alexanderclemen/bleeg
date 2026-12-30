@@ -1,0 +1,644 @@
+namespace bleeg
+
+// Is it more than chance? t-tests for many values at once, false discovery rates, and the cluster permutation test
+// after Maris and Oostenveld (2007). Tables are measurements × values: all values of the first measurement, then those
+// of the next. A measurement is an epoch or a person.
+//
+// A value that is the same in every measurement has no t: the formula divides by a spread of 0. It gets NaN for t, p
+// and df, never belongs to a cluster, and doesn't count in `fdr`. Values that aren't finite are treated the same way.
+
+@derive(Copy, Eq)
+pub enum Design {
+    /// Is the mean of the first table 0? The second table is empty.
+    One
+    /// Is the mean difference between the two tables 0, measurement by measurement?
+    Paired
+    /// Do two separate groups have the same mean? After Welch, so their spreads may differ.
+    Groups
+}
+
+pub struct Tests {
+    pub t: Vec<f64>
+    /// Two-sided.
+    pub p: Vec<f64>
+    /// Degrees of freedom. After Welch they differ from value to value.
+    pub df: Vec<f64>
+}
+
+/// Spreads below this part of the largest number that went in are left over from rounding, and count as 0.
+const ROUNDING: f64 = 0.0000000000001
+
+/// Gamma(a + 1/2) / Gamma(a). Subtracting two logarithms of gamma would lose digits for large a.
+priv fn half_step(a: f64) -> f64 {
+    let f = 1.0
+    let x = a
+    while x < 16.0 {
+        f *= x / (x + 0.5)
+        x += 1.0
+    }
+    let y = 1.0 / (x * x)
+    let s = (((((691.0 / 180224.0) * y - 31.0 / 18432.0) * y + 17.0 / 14336.0) * y - 1.0 / 640.0) * y + 1.0 / 192.0) * y - 1.0 / 8.0
+    f * x.sqrt() * (s / x).exp()
+}
+
+/// Keeps a divisor away from 0.
+priv fn off_zero(v: f64) -> f64 { if v.abs() < 1.0e-300 { 1.0e-300 } else { v } }
+
+/// The continued fraction of the incomplete beta function, after Lentz.
+priv fn beta_fraction(a: f64, b: f64, x: f64) -> f64 {
+    let c = 1.0
+    let d = 1.0 / off_zero(1.0 - (a + b) * x / (a + 1.0))
+    let h = d
+    // Even a million degrees of freedom need only some thousand rounds.
+    for i in 1u64..100000 {
+        let m = i.to_f64()
+        let up = m * (b - m) * x / ((a + 2.0 * m - 1.0) * (a + 2.0 * m))
+        d = 1.0 / off_zero(1.0 + up * d)
+        c = off_zero(1.0 + up / c)
+        h *= d * c
+        let down = 0.0 - (a + m) * (a + b + m) * x / ((a + 2.0 * m) * (a + 2.0 * m + 1.0))
+        d = 1.0 / off_zero(1.0 + down * d)
+        c = off_zero(1.0 + down / c)
+        h *= d * c
+        if (d * c - 1.0).abs() < 0.0000000000000003 { break }
+    }
+    h
+}
+
+/// How likely a t at least this far from 0 is by chance, on both sides together.
+pub fn t_chance(t: f64, df: f64) -> f64 {
+    if t.is_nan() || !(df > 0.0) || !df.is_finite() { return std.f64.NAN }
+    if t == 0.0 { return 1.0 }
+    if t.is_infinite() { return 0.0 }
+    let a = df / 2.0
+    let u = t.abs() / df.sqrt()
+    let x = 1.0 / (1.0 + u * u)
+    // x^a without squaring what would overflow.
+    let power = (0.0 - a * (if u > 100000000.0 { 2.0 * u.ln() } else { (u * u).log1p() })).exp()
+    let front = power / (1.0 + 1.0 / u / u).sqrt() * half_step(a) / std.f64.PI.sqrt()
+    // The fraction settles quickly on one side of this; on the other the mirrored one does.
+    if x < (a + 1.0) / (a + 2.5) { return front * beta_fraction(a, 0.5, x) / a }
+    1.0 - 2.0 * front * beta_fraction(0.5, a, 1.0 / (1.0 + 1.0 / u / u))
+}
+
+/// The t that chance goes beyond, on both sides together, with probability p.
+pub fn t_edge(p: f64, df: f64) -> f64 {
+    let low = 0.0
+    let high = 1.0
+    while high < 1.0e300 && t_chance(high, df) > p { high *= 2.0 }
+    for _ in 0..200u64 {
+        let middle = low + (high - low) / 2.0
+        if middle <= low || middle >= high { break }
+        if t_chance(middle, df) > p { low = middle } else { high = middle }
+    }
+    high
+}
+
+/// Mean and variance of every value. `most` is the largest number that its measurements were made from.
+priv fn mean_and_variance(x: [f64], count: u64, size: u64, most: Vec<f64>) -> (Vec<f64>, Vec<f64>) {
+    let n = count.to_f64()
+    let mean: Vec<f64> = Vec.filled(size, 0.0)
+    for r in 1..count {
+        for i in 0..size { mean[i] += x[r * size + i] - x[i] }
+    }
+    for i in 0..size { mean[i] = x[i] + mean[i] / n }
+    let sum: Vec<f64> = Vec.filled(size, 0.0)
+    let left: Vec<f64> = Vec.filled(size, 0.0)
+    for r in 0..count {
+        for i in 0..size {
+            let d = x[r * size + i] - mean[i]
+            sum[i] += d * d
+            left[i] += d
+        }
+    }
+    for i in 0..size {
+        let s = sum[i] - left[i] * left[i] / n
+        let least = ROUNDING * most[i]
+        sum[i] = if s <= n * least * least { 0.0 } else { s / (n - 1.0) }
+    }
+    (move mean, move sum)
+}
+
+/// The largest absolute value in each column.
+priv fn largest_per_value(x: [f64], size: u64, mut most: Vec<f64>) {
+    for r in 0..x.len() / size {
+        for i in 0..size { most[i] = std.f64.max(most[i], x[r * size + i].abs()) }
+    }
+}
+
+priv fn fitting_tables(a: [f64], b: [f64], size: u64, how: Design) fails { Bad } {
+    if size == 0 || a.len() % size != 0 || b.len() % size != 0 { fail .BadShape }
+    if (how is .One && b.len() > 0) || (how is .Paired && b.len() != a.len()) { fail .BadShape }
+    if a.len() / size < 2 || (how is .Groups && b.len() / size < 2) { fail .TooFew }
+}
+
+/// Paired tables become one table of differences, anything else stays as it is.
+priv fn paired_differences(a: [f64], b: [f64], how: Design) -> Vec<f64> {
+    if !(how is .Paired) { return a.to_vec() }
+    let out: Vec<f64> = Vec.with_capacity(a.len())
+    for i in 0..a.len() { out.push(a[i] - b[i]) }
+    out
+}
+
+/// A t-test for each of `size` values.
+pub fn t_test(a: [f64], b: [f64], size: u64, how: Design) -> Tests fails { Bad } {
+    fitting_tables(a, b, size, how)?
+    let na = a.len() / size
+    let nb = b.len() / size
+    let most: Vec<f64> = Vec.filled(size, 0.0)
+    largest_per_value(a, size, mut most)
+    let out = Tests { t: Vec.with_capacity(size), p: Vec.with_capacity(size), df: Vec.with_capacity(size) }
+    if how is .Groups {
+        let (ma, va): (Vec<f64>, Vec<f64>) = mean_and_variance(a, na, size, most)
+        let other: Vec<f64> = Vec.filled(size, 0.0)
+        largest_per_value(b, size, mut other)
+        let (mb, vb): (Vec<f64>, Vec<f64>) = mean_and_variance(b, nb, size, other)
+        for i in 0..size {
+            let ea = va[i] / na.to_f64()
+            let eb = vb[i] / nb.to_f64()
+            let e = ea + eb
+            // Shares of the error rather than its square, which could overflow.
+            let sa = ea / e
+            let sb = eb / e
+            out.add((ma[i] - mb[i]) / e.sqrt(), 1.0 / (sa * sa / (na - 1).to_f64() + sb * sb / (nb - 1).to_f64()), e)
+        }
+        return out
+    }
+    if how is .Paired { largest_per_value(b, size, mut most) }
+    let (m, v): (Vec<f64>, Vec<f64>) = mean_and_variance(paired_differences(a, b, how), na, size, most)
+    for i in 0..size {
+        let e = v[i] / na.to_f64()
+        out.add(m[i] / e.sqrt(), (na - 1).to_f64(), e)
+    }
+    out
+}
+
+priv fn Tests.add(mut s: Tests, t: f64, df: f64, error: f64) {
+    let fine = error > 0.0 && error.is_finite() && t.is_finite()
+    s.t.push(if fine { t } else { std.f64.NAN })
+    s.p.push(if fine { t_chance(t, df) } else { std.f64.NAN })
+    s.df.push(if fine { df } else { std.f64.NAN })
+}
+
+/// p-values adjusted for their number after Benjamini and Hochberg: those that stay below q hold at most a share of q
+/// false alarms. NaN stays NaN and doesn't count.
+pub fn fdr(p: [f64]) -> Vec<f64> fails { Bad } {
+    let order: Vec<u64> = []
+    for i in 0..p.len() {
+        if p[i].is_nan() { continue }
+        if p[i] < 0.0 || p[i] > 1.0 { fail .BadShape }
+        order.push(i)
+    }
+    order.sort_by { i, j => if p[i] < p[j] { .Less } else if p[i] > p[j] { .Greater } else { .Equal } }
+    let out: Vec<f64> = Vec.filled(p.len(), std.f64.NAN)
+    let least = 1.0
+    let k = order.len()
+    while k > 0 {
+        least = std.f64.min(least, p[order[k - 1]] * order.len().to_f64() / k.to_f64())
+        out[order[k - 1]] = least
+        k -= 1
+    }
+    out
+}
+
+/// Settings of `cluster_test`.
+pub struct ClusterSearch {
+    /// The values of one measurement are lines × samples.
+    pub lines: u64 = 1
+    /// Lines that are next to each other. Samples of one line always are.
+    pub neighbours: Vec<(u32, u32)> = []
+    /// Values with a larger t, up or down, form clusters. 0 takes the t that has p = 0.05 with one degree of freedom
+    /// less than there are measurements, or for two groups two less, also after Welch.
+    pub threshold: f64 = 0.0
+    /// How often to shuffle, the measured order included.
+    pub permutations: u64 = 1000
+    pub seed: u64 = 1
+}
+
+pub struct Cluster {
+    /// The sum of t over its members; below 0 where the first table is lower.
+    pub mass: f64
+    /// How often shuffled data had a cluster at least this heavy.
+    pub p: f64
+    pub lines: Vec<u32>
+    /// The first sample, and the one after the last.
+    pub from: u64
+    pub to: u64
+    /// line * samples + sample, ascending.
+    pub members: Vec<u32>
+}
+
+pub struct ClusterTest {
+    pub t: Vec<f64>
+    pub threshold: f64
+    /// Heaviest first.
+    pub clusters: Vec<Cluster>
+    /// How many orders were compared, the measured one included.
+    pub permutations: u64
+    /// All possible orders were compared, so p isn't an estimate.
+    pub exact: bool
+}
+
+/// Clusters on a map of t, held as runs of samples in one line. All room is made once, for the worst map.
+struct ClusterRuns {
+    lines: u64
+    samples: u64
+    pairs: Vec<(u32, u32)>
+    threshold: f64
+    /// Where the runs of each line start, and at the end how many there are.
+    first: Vec<u64>
+    from: Vec<u64>
+    to: Vec<u64>
+    mass: Vec<f64>
+    /// A run of the same cluster with a lower number, or itself.
+    up: Vec<u64>
+}
+
+priv fn cluster_runs(lines: u64, samples: u64, pairs: Vec<(u32, u32)>, threshold: f64) -> ClusterRuns {
+    let most = lines * samples
+    ClusterRuns { lines, samples, pairs: pairs.clone(), threshold, first: Vec.filled(lines + 1, 0u64), from: Vec.filled(most, 0u64), to: Vec.filled(most, 0u64), mass: Vec.filled(most, 0.0), up: Vec.filled(most, 0u64) }
+}
+
+@overflow(wrap)
+priv fn ClusterRuns.root(mut r: ClusterRuns, i: u64) -> u64 {
+    let k = i
+    while r.up[k] != k {
+        r.up[k] = r.up[r.up[k]]
+        k = r.up[k]
+    }
+    k
+}
+
+/// Find the clusters. Afterwards the mass of one stands at the run that is its own `up`.
+@overflow(wrap)
+fn ClusterRuns.search(mut r: ClusterRuns, t: [f64]) {
+    let count: u64 = 0
+    let high = std.simd.f64x4.splat(r.threshold)
+    let low = std.simd.f64x4.splat(0.0 - r.threshold)
+    for l in 0..r.lines {
+        r.first[l] = count
+        let i = l * r.samples
+        let end = i + r.samples
+        while i < end {
+            // Most of a map is below the threshold.
+            if i + 4 <= end {
+                let v = std.simd.f64x4.load_slice(t, i)
+                if !((v > high) | (v < low)).any() {
+                    i += 4
+                    continue
+                }
+            }
+            let plus = t[i] > r.threshold
+            if !plus && !(t[i] < 0.0 - r.threshold) {
+                i += 1
+                continue
+            }
+            let from = i
+            let sum = 0.0
+            while i < end && (if plus { t[i] > r.threshold } else { t[i] < 0.0 - r.threshold }) {
+                sum += t[i]
+                i += 1
+            }
+            r.from[count] = from - l * r.samples
+            r.to[count] = i - l * r.samples
+            r.mass[count] = sum
+            r.up[count] = count
+            count += 1
+        }
+    }
+    r.first[r.lines] = count
+    for k in 0..r.pairs.len() {
+        let (p, q): (u32, u32) = r.pairs[k]
+        let i = r.first[p.to_u64()]
+        let j = r.first[q.to_u64()]
+        let ends = r.first[p.to_u64() + 1]
+        let ends_other = r.first[q.to_u64() + 1]
+        while i < ends && j < ends_other {
+            if r.from[i] < r.to[j] && r.from[j] < r.to[i] && (r.mass[i] > 0.0) == (r.mass[j] > 0.0) {
+                let a = r.root(i)
+                let b = r.root(j)
+                if a < b { r.up[b] = a } else { r.up[a] = b }
+            }
+            if r.to[i] <= r.to[j] { i += 1 } else { j += 1 }
+        }
+    }
+    for i in 0..count {
+        let k = r.root(i)
+        if k != i { r.mass[k] += r.mass[i] }
+    }
+}
+
+fn ClusterRuns.heaviest(r: ClusterRuns) -> f64 {
+    let most = 0.0
+    for i in 0..r.first[r.lines] {
+        if r.up[i] == i { most = std.f64.max(most, r.mass[i].abs()) }
+    }
+    most
+}
+
+/// Which measurements change sides: those whose difference turns its sign, or those that make up the smaller group.
+struct Orders {
+    how: Design
+    count: u64
+    /// How many are in the smaller group, whose measurements come first.
+    group: u64
+    exact: bool
+    seed: u64
+    drawn: u64
+    /// Measurement numbers; when all orders are listed the first `group` of them ascend.
+    pick: Vec<u64>
+}
+
+/// How many different orders there are, or 0 when more than `most`. Swapping every sign, or two groups of one size,
+/// only turns the clusters upside down, so these pairs count once.
+priv fn possible_orders(how: Design, count: u64, group: u64, most: u64) -> u64 {
+    let n = 1u64
+    if !(how is .Groups) {
+        for _ in 1..count {
+            n *= 2
+            if n > most { return 0 }
+        }
+        return n
+    }
+    let half = 2 * group == count
+    let all = if half { count - 1 } else { count }
+    let k = std.num.min(group, all - group)
+    for i in 0..k {
+        n = n * (all - i) / (i + 1)
+        if n > most { return 0 }
+    }
+    n
+}
+
+priv fn Orders.word(mut o: Orders) -> u64 {
+    o.drawn += 1
+    std.rand.splitmix_word(o.seed, o.drawn - 1)
+}
+
+/// The next order after the measured one: write the measurements that change, and return how many.
+fn Orders.next(mut o: Orders, mut out: [u64]) -> u64 {
+    let k: u64 = 0
+    if !(o.how is .Groups) {
+        // A listed order is the binary digits of its number. The last sign never changes.
+        let bits: u64 = 0
+        if o.exact {
+            o.drawn += 1
+            bits = o.drawn
+        }
+        // Those that turn collect at the front and the others at the back.
+        let other = o.count
+        for r in 0..o.count {
+            if !o.exact && r % 64 == 0 { bits = o.word() }
+            if bits % 2 == 1 {
+                out[k] = r
+                k += 1
+            } else {
+                other -= 1
+                out[other] = r
+            }
+            bits /= 2
+        }
+        if 2 * k <= o.count { return k }
+        // Turning the others instead only turns the clusters upside down, and there are fewer of them.
+        for i in k..o.count { out[i - k] = out[i] }
+        return o.count - k
+    }
+    if o.exact {
+        // The next choice in the order of a dictionary: move the last member that can still move, and line up the
+        // others behind it. In groups of one size the first measurement stays, so no order comes back swapped.
+        k = o.group - 1
+        while k > 0 && o.pick[k] == o.count - o.group + k { k -= 1 }
+        o.pick[k] += 1
+        for i in k + 1..o.group { o.pick[i] = o.pick[i - 1] + 1 }
+    } else {
+        for i in 0..o.group {
+            let j = i + o.word() % (o.count - i)
+            o.pick.swap(i, j)
+        }
+    }
+    for i in 0..o.group { out[i] = o.pick[i] }
+    o.group
+}
+
+/// Orders that go through the data together, and values that do. Both keep the data in the fast part of the memory.
+const ORDERS_TOGETHER: u64 = 16
+const VALUES_TOGETHER: u64 = 256
+
+/// The sum of the measurements that each order lists: orders × values. `rows` has `count` places per order, of which
+/// `used` say how many count.
+@overflow(wrap)
+priv fn sums_of_rows(x: [f64], rows: [u64], used: [u64], count: u64, wide: u64, orders: u64, mut out: [f64]) {
+    let from: u64 = 0
+    while from < wide {
+        let to = std.num.min(from + VALUES_TOGETHER, wide)
+        for o in 0..orders {
+            let mine = rows[o * count..o * count + used[o]]
+            let y = o * wide
+            for i in from..to { out[y + i] = 0.0 }
+            let k: u64 = 0
+            while k + 4 <= mine.len() {
+                let a = mine[k] * wide
+                let b = mine[k + 1] * wide
+                let c = mine[k + 2] * wide
+                let d = mine[k + 3] * wide
+                let i = from
+                while i < to {
+                    let v = std.simd.f64x4.load_slice(out, y + i) + std.simd.f64x4.load_slice(x, a + i) + std.simd.f64x4.load_slice(x, b + i)
+                    v = v + std.simd.f64x4.load_slice(x, c + i) + std.simd.f64x4.load_slice(x, d + i)
+                    std.simd.f64x4.store_slice(v, mut out, y + i)
+                    i += 4
+                }
+                k += 4
+            }
+            while k < mine.len() {
+                let a = mine[k] * wide
+                let i = from
+                while i < to {
+                    std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(out, y + i) + std.simd.f64x4.load_slice(x, a + i), mut out, y + i)
+                    i += 4
+                }
+                k += 1
+            }
+        }
+        from = to
+    }
+}
+
+/// Below this part of the squares a shuffled spread is nothing but rounding, and its t becomes 0. The part is that of a
+/// t of about a million.
+const FLAT_SPREAD: f64 = 0.000000000001
+
+/// t of differences of which some turned their sign: `turned` is their sum, and `total` that of all. The sum of squares
+/// is the same for all signs.
+@overflow(wrap)
+priv fn t_of_signs(turned: [f64], total: [f64], squares: [f64], count: u64, mut t: [f64]) {
+    let n = count.to_f64()
+    let part = std.simd.f64x4.splat(1.0 / n)
+    let scale = std.simd.f64x4.splat(((n - 1.0) / n).sqrt())
+    let flat = std.simd.f64x4.splat(FLAT_SPREAD)
+    let none = std.simd.f64x4.splat(0.0)
+    let i: u64 = 0
+    while i < t.len() {
+        let v = std.simd.f64x4.load_slice(turned, i)
+        let s = std.simd.f64x4.load_slice(total, i) - v - v
+        let q = std.simd.f64x4.load_slice(squares, i)
+        let e = q - s * s * part
+        std.simd.f64x4.store_slice(std.simd.f64x4.select(e > q * flat, s * scale / std.simd.f64x4.sqrt(e), none), mut t, i)
+        i += 4
+    }
+}
+
+/// Welch's t from the sums of one group and of all, of the values and of their squares.
+@overflow(wrap)
+priv fn t_of_groups(sums: [f64], sums2: [f64], total: [f64], squares: [f64], na: u64, nb: u64, mut t: [f64]) {
+    let pa = std.simd.f64x4.splat(1.0 / na.to_f64())
+    let pb = std.simd.f64x4.splat(1.0 / nb.to_f64())
+    let ea = std.simd.f64x4.splat(1.0 / (na * (na - 1)).to_f64())
+    let eb = std.simd.f64x4.splat(1.0 / (nb * (nb - 1)).to_f64())
+    let n = (na + nb).to_f64()
+    let flat = std.simd.f64x4.splat(FLAT_SPREAD / (n * n))
+    let none = std.simd.f64x4.splat(0.0)
+    let i: u64 = 0
+    while i < t.len() {
+        let a = std.simd.f64x4.load_slice(sums, i)
+        let b = std.simd.f64x4.load_slice(total, i) - a
+        let q = std.simd.f64x4.load_slice(squares, i)
+        let qa = std.simd.f64x4.load_slice(sums2, i)
+        let e = (qa - a * a * pa) * ea + (q - qa - b * b * pb) * eb
+        std.simd.f64x4.store_slice(std.simd.f64x4.select(e > q * flat, (a * pa - b * pb) / std.simd.f64x4.sqrt(e), none), mut t, i)
+        i += 4
+    }
+}
+
+/// Where do two conditions differ, or one differ from 0? Neighbouring values with a large t form clusters, up and down
+/// apart, and each is compared with the heaviest cluster in data whose signs or groups were shuffled. That keeps the
+/// chance of any false alarm on the whole map at the p-value asked for. It says that the conditions differ, not that
+/// every member of a cluster does.
+pub fn cluster_test(a: [f64], b: [f64], size: u64, how: Design, search: ClusterSearch) -> ClusterTest fails { Bad } {
+    fitting_tables(a, b, size, how)?
+    let groups = how is .Groups
+    if search.lines == 0 || size % search.lines != 0 || size > 0xffffffff { fail .BadShape }
+    if !(search.threshold >= 0.0) || !search.threshold.is_finite() || search.permutations == 0 || search.permutations > 100000000 { fail .BadShape }
+    for (p, q) in search.neighbours {
+        if p.to_u64() >= search.lines || q.to_u64() >= search.lines { fail .BadShape }
+    }
+    let samples = size / search.lines
+    let na = a.len() / size
+    let nb = if groups { b.len() / size } else { 0 }
+    let count = na + nb
+    let threshold = if search.threshold > 0.0 { search.threshold } else { t_edge(0.05, (if groups { count - 2 } else { count - 1 }).to_f64()) }
+
+    let t = t_test(a, b, size, how)?.t
+    // A t equal to the threshold on paper, as whole numbers have it, may lie a digit above it in one order and below in
+    // another. A little above it, both are treated alike.
+    let r = cluster_runs(search.lines, samples, search.neighbours, threshold * 1.0000000001)
+    r.search(t)
+    let clusters = r.clusters()
+    let all = possible_orders(how, count, na, search.permutations)
+    let total = if all > 0 { all } else { search.permutations }
+    let out = ClusterTest { t: move t, threshold, clusters: [], permutations: total, exact: all > 0 }
+    if clusters.len() == 0 { return out }
+
+    // Whole vectors, filled up with 0.
+    let wide = (size + 3) / 4 * 4
+    let x: Vec<f64> = Vec.filled(count * wide, 0.0)
+    let most: Vec<f64> = Vec.filled(size, 0.0)
+    largest_per_value(a, size, mut most)
+    if b.len() > 0 { largest_per_value(b, size, mut most) }
+    // The smaller group goes first. That can turn t, but not how heavy a cluster is.
+    let group = if groups { std.num.min(na, nb) } else { na }
+    let at = if groups && nb < na { nb } else { 0 }
+    for k in 0..na {
+        for i in 0..size { x[(at + k) * wide + i] = if how is .Paired { a[k * size + i] - b[k * size + i] } else { a[k * size + i] } }
+    }
+    at = if nb < na { 0 } else { na }
+    for k in 0..nb {
+        for i in 0..size { x[(at + k) * wide + i] = b[k * size + i] }
+    }
+    // Two groups are compared around their common mean, so that a large offset doesn't cost digits.
+    if groups {
+        for i in 0..size {
+            let mean = 0.0
+            for k in 1..count { mean += x[k * wide + i] - x[i] }
+            mean = x[i] + mean / count.to_f64()
+            for k in 0..count { x[k * wide + i] -= mean }
+        }
+    }
+    let squares: Vec<f64> = Vec.filled(wide, 0.0)
+    for k in 0..count {
+        for i in 0..size { squares[i] += x[k * wide + i] * x[k * wide + i] }
+    }
+    for i in 0..size {
+        let least = ROUNDING * most[i]
+        if squares[i] <= count.to_f64() * least * least {
+            squares[i] = 0.0
+            for k in 0..count { x[k * wide + i] = 0.0 }
+        }
+    }
+    let sum: Vec<f64> = Vec.filled(wide, 0.0)
+    for k in 0..count {
+        for i in 0..size { sum[i] += x[k * wide + i] }
+    }
+    let x2: Vec<f64> = if groups { [v * v for v in x] } else { [] }
+
+    let o = Orders { how, count, group, exact: all > 0, seed: search.seed, drawn: 0, pick: [i for i in 0..count] }
+    let rows: Vec<u64> = Vec.filled(ORDERS_TOGETHER * count, 0u64)
+    let used: Vec<u64> = Vec.filled(ORDERS_TOGETHER, 0u64)
+    let sums: Vec<f64> = Vec.filled(ORDERS_TOGETHER * wide, 0.0)
+    let sums2: Vec<f64> = Vec.filled(if groups { ORDERS_TOGETHER * wide } else { 0 }, 0.0)
+    let map: Vec<f64> = Vec.filled(wide, 0.0)
+    // beaten[k]: how many orders were heavy enough for cluster k but not for the one before it.
+    let beaten: Vec<u64> = Vec.filled(clusters.len(), 0u64)
+    let done: u64 = 1
+    while done < total {
+        let now = std.num.min(ORDERS_TOGETHER, total - done)
+        for k in 0..now { used[k] = o.next(mut rows.items.slice_mut(k * count, (k + 1) * count)) }
+        sums_of_rows(x, rows, used, count, wide, now, mut sums.items.slice_mut(0, sums.len()))
+        if groups { sums_of_rows(x2, rows, used, count, wide, now, mut sums2.items.slice_mut(0, sums2.len())) }
+        for k in 0..now {
+            let here = sums[k * wide..(k + 1) * wide]
+            if groups {
+                t_of_groups(here, sums2[k * wide..(k + 1) * wide], sum, squares, group, count - group, mut map.items.slice_mut(0, wide))
+            } else { t_of_signs(here, sum, squares, count, mut map.items.slice_mut(0, wide)) }
+            r.search(map)
+            // Orders that are equal on paper, as with whole numbers, may differ in the last digits.
+            let heavy = r.heaviest() * 1.0000000001
+            for c in 0..clusters.len() {
+                if heavy >= clusters[c].mass.abs() {
+                    beaten[c] += 1
+                    break
+                }
+            }
+        }
+        done += now
+    }
+    let as_heavy: u64 = 1
+    for c in 0..clusters.len() {
+        as_heavy += beaten[c]
+        clusters[c].p = as_heavy.to_f64() / total.to_f64()
+    }
+    out.clusters = move clusters
+    out
+}
+
+/// What `search` found, heaviest first, still without p.
+fn ClusterRuns.clusters(mut r: ClusterRuns) -> Vec<Cluster> {
+    let out: Vec<Cluster> = []
+    let number: Vec<u64> = Vec.filled(r.first[r.lines], 0u64)
+    for l in 0..r.lines {
+        for i in r.first[l]..r.first[l + 1] {
+            let k = r.root(i)
+            if k == i {
+                number[i] = out.len()
+                out.push(Cluster { mass: r.mass[i], p: 1.0, lines: [], from: r.from[i], to: r.to[i], members: [] })
+            }
+            let c = number[k]
+            out[c].from = std.num.min(out[c].from, r.from[i])
+            out[c].to = std.num.max(out[c].to, r.to[i])
+            if out[c].lines.len() == 0 || out[c].lines[out[c].lines.len() - 1].to_u64() != l { out[c].lines.push(l.to_u32()) }
+            for s in r.from[i]..r.to[i] { out[c].members.push((l * r.samples + s).to_u32()) }
+        }
+    }
+    out.sort_by { p, q => if p.mass.abs() > q.mass.abs() { .Less } else if p.mass.abs() < q.mass.abs() { .Greater } else { .Equal } }
+    out
+}

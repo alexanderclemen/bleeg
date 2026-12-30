@@ -1,0 +1,86 @@
+namespace bleeg_wasm
+
+// Interrupted recordings. Finding their pauses takes the annotations of all records, which only JavaScript can read, a
+// piece at a time: `eeg_starts` for every piece, then `eeg_pauses` once with all starts. What that gives goes straight
+// behind the header's bytes, and every later call gets both together:
+//     header, begin, then for every pause: record, lasts, start
+// all as 64-bit floats, little endian; see `bleeg.Pause`. Without it an interrupted recording is refused with
+// `.Interrupted`. Continuous recordings have nothing behind the header.
+
+/// The header of a BrainVision recording is text of any length, so there this stands between it and those numbers.
+const BREAK: str = "\0bleeg pauses\0"
+
+/// A header that brings the break along itself: whatever follows it would be taken for pauses.
+fn forged(d: [u8]) -> bool { bleeg.is_brainvision(d) && behind(d).1 < d.len() }
+
+/// Where the numbers begin, and where the header ends before them.
+priv fn behind(d: [u8]) -> (u64, u64) {
+    let n = BREAK.len()
+    let i: u64 = 0
+    while i + n <= d.len() {
+        if d[i] == 0 {
+            let same = true
+            for k in 0..n { same = same && d[i + k] == BREAK.byte(k) }
+            if same { return (i + n, i) }
+        }
+        i += 1
+    }
+    (d.len(), d.len())
+}
+
+/// The recording of a call: the header, and the pauses when there are some.
+fn recall(d: [u8], size: f64) -> bleeg.Recording fails { bleeg.Bad } {
+    let frames = bleeg.is_brainvision(d)
+    let (from, end): (u64, u64) = if frames { behind(d) } else { (0, d.len()) }
+    let r = bleeg.parse(d[0..end], size.to_u64())?
+    if frames && from == d.len() { return r }
+    if !frames {
+        if !r.unsettled { return r }
+        from = r.header
+    }
+    let n = d.len() - from
+    if n < 8 || (n - 8) % 24 != 0 { fail .Interrupted }
+    let last: u64 = 0
+    r.begin = float(d, from)
+    for k in 0..(n - 8) / 24 {
+        let at = from + 8 + 24 * k
+        let p = bleeg.Pause { record: float(d, at).to_u64(), lasts: float(d, at + 8), start: float(d, at + 16) }
+        if p.record <= last || p.record >= r.records { fail .Interrupted }
+        last = p.record
+        r.pauses.push(p)
+    }
+    r.unsettled = false
+    r
+}
+
+priv fn float(d: [u8], at: u64) -> f64 {
+    let bits: u64 = 0
+    for i in 0..8 { bits |= d[at + i].to_u64() << (8 * i) }
+    f64.from_bits(bits)
+}
+
+/// When each of a run of whole records starts; NaN for one that doesn't say so. Returns how many.
+@export("eeg_starts") pub fn eeg_starts(d: [u8], size: f64, part: [u8], mut out: [f64]) -> i32 {
+    let r = bleeg.parse(d, size.to_u64()) catch { e => return code(e) }
+    let list = r.starts(part)
+    if list.len() <= out.len() {
+        for i in 0..list.len() { out[i] = list[i] }
+    }
+    list.len().to_i32()
+}
+
+/// What belongs behind the header, from the starts of all records. Returns how many numbers.
+@export("eeg_pauses") pub fn eeg_pauses(d: [u8], size: f64, starts: [f64], mut out: [f64]) -> i32 {
+    let r = bleeg.parse(d, size.to_u64()) catch { e => return code(e) }
+    r.settle(starts) catch { e => return code(e) }
+    let need = 1 + 3 * r.pauses.len()
+    if need <= out.len() {
+        out[0] = r.begin
+        for i in 0..r.pauses.len() {
+            out[1 + 3 * i] = r.pauses[i].record.to_f64()
+            out[2 + 3 * i] = r.pauses[i].lasts
+            out[3 + 3 * i] = r.pauses[i].start
+        }
+    }
+    need.to_i32()
+}

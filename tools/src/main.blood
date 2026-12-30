@@ -5,8 +5,8 @@ namespace bleeg_tools
 
 struct Wrong { why: str }
 
-const LIBRARY: str = "load, open, openSample, Recording, EegError, BANDS"
-const NOTICE: str = "/*! bleeg, MIT. Not for diagnosis. Contains Blood's standard library (MIT, Anomaly) and lines from 3Bloodicom (MIT, ThreeB); see NOTICE. */\n"
+const LIBRARY: str = "load, open, openSample, Recording, EegError, BANDS, place, neighbours, topography, tTest, fdr, clusterTest"
+const NOTICE: str = "/*! bleeg, MIT. Not for diagnosis. Contains Blood's standard library (MIT, Anomaly) and lines from 3Bloodicom (MIT, ThreeB) and electrode places from MNE-Python (BSD-3); see NOTICE. */\n"
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
@@ -52,14 +52,14 @@ priv fn pack(js: str, engine: str) needs { std.sys.Fs, std.sys.Stdio } fails { W
     let wasm = std.sys.Fs.read(engine) catch { _ => fail Wrong { why: "could not read $engine" } }
     let packed = std.enc.base64_str(std.compress.deflate.deflate_level(wasm, 9), .Standard)
     let page = quoted("<style>${read("$js/src/page/viewer.css")?}</style>${read("$js/src/page/viewer.html")?}")
-    let library = "const ENGINE = '$packed';\n${inner(read("$js/src/engine.js")?)}${inner(read("$js/src/index.js")?)}"
-    let viewer = "const PAGE = $page;\n${inner(read("$js/src/viewer.js")?)}${inner(read("$js/src/lab.js")?)}"
+    let library = "const ENGINE = '$packed';\n${inner(read("$js/src/engine.js")?)}${inner(read("$js/src/index.js")?)}${inner(read("$js/src/brainvision.js")?)}${inner(read("$js/src/epochs.js")?)}${inner(read("$js/src/places.js")?)}${inner(read("$js/src/stats.js")?)}${inner(read("$js/src/ica.js")?)}"
+    let viewer = "const PAGE = $page;\n${inner(read("$js/src/viewer.js")?)}${inner(read("$js/src/lab.js")?)}${inner(read("$js/src/average.js")?)}${inner(read("$js/src/components.js")?)}${inner(read("$js/src/aside.js")?)}"
     let out = "$js/dist"
     std.sys.Fs.make_dir_all(out) catch { _ => fail Wrong { why: "could not make $out" } }
     write("$out/index.js", "$NOTICE${library}export { $LIBRARY };\n")?
     write("$out/index.script.js", "${NOTICE}window.EEG = (() => {\n${library}return { $LIBRARY };\n})();\n")?
-    write("$out/viewer.js", "${NOTICE}import { open, openSample, Recording, EegError, BANDS } from './index.js';\n${viewer}export { EegViewer };\n")?
-    let whole = "$NOTICE(() => {\n$library${viewer}window.EEG = { $LIBRARY, EegViewer };\n})();\n"
+    write("$out/viewer.js", "${NOTICE}import { $LIBRARY } from './index.js';\n// A worker made from text has no place of its own, so it gets the full address.\nconst LIBRARY_FOR_WORKER = { type: 'module', code: `import * as EEG from '$${new URL('./index.js', import.meta.url)}';` };\n${viewer}export { EegViewer };\n")?
+    let whole = "$NOTICE(() => {\n// A function, so that a worker can get the library as text.\nconst library = () => {\n${library}return { $LIBRARY };\n};\nconst { $LIBRARY } = library();\nconst LIBRARY_FOR_WORKER = { type: 'classic', get code() { return `const EEG = ($${library})();`; } };\n${viewer}window.EEG = { $LIBRARY, EegViewer };\n})();\n"
     write("$out/viewer.script.js", whole)?
     write("$out/index.d.ts", read("$js/src/index.d.ts")?)?
     write("$out/viewer.d.ts", read("$js/src/viewer.d.ts")?)?
