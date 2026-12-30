@@ -41,7 +41,7 @@ const clean = await recording.deidentify({ removeNotes: true });        // a Blo
 ```
 bleeg info night.edf
 bleeg csv night.edf o1.csv --channels O1,O2 --from 30 --seconds 10 --low 0.5
-bleeg svg night.edf page.svg --from 30 --average
+bleeg svg night.edf page.svg --from 30 --montage longitudinal
 bleeg clean night.edf shared.edf --remove-notes
 ```
 
@@ -51,12 +51,14 @@ More: [the JavaScript API and the viewer](docs/API.md) · [Blood, the command li
 
 - **Filters run forwards and backwards**, so waves don't shift in time. Because they pass twice, a cutoff halves the signal there; one pass would
   leave 71 %.
-- **The average reference** uses the head electrodes that are chosen. Leave a bad channel out and it no longer counts.
+- **Montages:** as recorded, average reference, linked ears, any electrode as reference, and longitudinal and transverse bipolar, as far as the file has
+  the electrodes. The average counts the head electrodes that are chosen, so leave a bad channel out. A file that was stored as differences can't be
+  turned back into single electrodes.
 - **Head electrodes are found by name** (10-20 and 10-10 places). In a file without any such name, as from BioSemi caps, every voltage counts
   unless it is called ECG, EOG, EMG or the like.
 - **De-identifying** clears patient, staff, equipment and date in the header, and keeps the time of day. Annotations stay unless you remove them.
   Channel names and filter texts always stay, so look at them before you share a file.
-- **Interrupted recordings (EDF+D) are refused**, because their pauses aren't supported yet. Bipolar montages and saving edits aren't there either.
+- **Interrupted recordings (EDF+D) are refused**, because their pauses aren't supported yet.
 
 ## Speed, and next to MNE
 
@@ -73,6 +75,6 @@ Goldberger et al. 2000, PhysioNet), [ODC-BY 1.0](https://opendatacommons.org/lic
 ## Checked against
 
 [pyedflib](https://github.com/holgern/pyedflib), SciPy and MNE on the example and public recordings (16 and 24 bit, 7 to 139 channels, up to 22 hours):
-samples, annotations and filtered signals agree. [How to repeat it](docs/BLOOD.md#tests). The viewer was tried in Chromium only.
+samples, annotations, filtered signals and montages agree. [How to repeat it](docs/BLOOD.md#tests). The viewer was tried in Chromium only.
 
 MIT, see [LICENSE](LICENSE) and [NOTICE](NOTICE).

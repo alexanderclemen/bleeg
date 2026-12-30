@@ -48,7 +48,7 @@ test('a bad file says so and stays said, and a good one still opens after it', a
   const p = await page(new URL('eeg-viewer.html', dist).href);
   await p.click('#try');
   await p.locator('#marks button').first().waitFor();
-  await p.selectOption('#ref', '1');
+  await p.selectOption('#montage', 'average');
   await p.setInputFiles('#pick', fileURLToPath(import.meta.url));
   await p.locator('#say:visible').waitFor();
   await p.waitForTimeout(300);
@@ -56,6 +56,24 @@ test('a bad file says so and stays said, and a good one still opens after it', a
   await p.setInputFiles('#pick', { name: 'good.edf', mimeType: 'application/octet-stream', buffer: recording });
   await p.waitForFunction(() => document.querySelector('eeg-viewer').shadowRoot.getElementById('name').textContent === 'good.edf');
   assert.equal(await p.locator('#say').isVisible(), false);
+  assert.deepEqual(p.faults, []);
+});
+
+test('montages change the lines, and a bipolar one needs both electrodes', async () => {
+  const p = await page(new URL('eeg-viewer.html', dist).href);
+  await p.click('#try');
+  await p.locator('#marks button').first().waitFor();
+  assert.deepEqual(await p.locator('#montage > option').allTextContents(), ['As recorded', 'Average reference', 'Bipolar, longitudinal', 'Bipolar, transverse']);
+  await p.selectOption('#montage', 'longitudinal');
+  await p.waitForTimeout(300);
+  await p.locator('#traces').hover({ position: { x: 500, y: 45 } });
+  assert.match(await p.textContent('#tip'), /^F7-T3 /);
+  await p.getByLabel('EEG F7-Ref').uncheck();
+  await p.waitForTimeout(300);
+  await p.locator('#traces').hover({ position: { x: 501, y: 15 } });
+  assert.match(await p.textContent('#tip'), /^T3-T5 /);
+  await p.selectOption('#montage', 'at Cz');
+  await p.waitForTimeout(300);
   assert.deepEqual(p.faults, []);
 });
 

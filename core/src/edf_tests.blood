@@ -46,10 +46,10 @@ test "damaged headers never trap" (seed: u64, mut random: std.Tape) {
     if (try parse(h, h.len())) is .Ok(r) {
         let body = h.view_of()[r.header..h.len()]
         assert r.notes(body, true).len() <= body.len()
-        let look = Look { low: 1.0, high: 30.0, average: true }
+        let look = Look { low: 1.0, high: 30.0 }
         let (first, n) = r.plan(0.0, 1.0, look)
         let end = std.num.min((first + n) * r.size, body.len())
-        let _ = r.draw(body[first * r.size..end], first, [0], 0.0, 1.0, look, 50, mut out.items.slice_mut(0, stride(50))) catch { e => if e.message().len() > 0 { 0u64 } else { 1 } }
+        let _ = r.draw(body[first * r.size..end], first, Montage { traces: [Trace { plus: 0 }], average: true }, 0.0, 1.0, look, 50, mut out.items.slice_mut(0, stride(50))) catch { e => if e.message().len() > 0 { 0u64 } else { 1 } }
     }
 }
 
@@ -108,7 +108,7 @@ test "the average reference sums to zero" {
     let cols: u64 = 256
     let out: Vec<f32> = Vec.filled(19 * stride(cols), 0.0)
     let who: Vec<u32> = [i.to_u32() for i in 0..19]
-    let used = r.draw(d[r.header..d.len()], 0, who, 5.0, 6.0, Look { average: true }, cols, mut out.items.slice_mut(0, 19 * stride(cols)))?
+    let used = r.draw(d[r.header..d.len()], 0, Montage { average: true, ..plain(who) }, 5.0, 6.0, Look {}, cols, mut out.items.slice_mut(0, 19 * stride(cols)))?
     assert used == 19
     let sum = 0.0
     for c in 0..19 { sum += out[c * stride(cols) + 50].to_f64() }
@@ -140,10 +140,41 @@ test "cleaning removes the person and keeps the samples" {
 test "a window gives its own samples" {
     let d = sample()
     let r = parse(d, d.len())?
-    let v = r.values(d[r.header..d.len()], 0, [2, 20], 1.5, 2.0, Look {})?
+    let v = r.values(d[r.header..d.len()], 0, plain([2, 20]), 1.5, 2.0, Look {})?
     assert v[0].len() == 128
     assert v[1].len() == 0
     assert v[0] == r.samples(d[r.header..d.len()], 0, 2, 384, 512)?
+}
+
+test "montages find their electrodes and subtract them" {
+    let d = sample()
+    let r = parse(d, d.len())?
+    let body = d.view_of()[r.header..r.header + 3 * r.size]
+    let long = r.longitudinal()
+    assert long.len() == 18
+    assert r.trace_name(long[1]) == "F7-T3"
+    assert r.transverse().len() == 18
+    assert r.ears().len() == 0
+    let one = r.values(body, 0, plain([2, 7]), 0.0, 2.0, Look {})?
+    let two = r.values(body, 0, Montage { traces: [long[1]] }, 0.0, 2.0, Look {})?
+    assert two[0][300] == one[0][300] - one[1][300]
+    // Against Cz, Cz itself is flat and the ECG stays as it was.
+    let cz = r.values(body, 0, Montage { refs: [9], ..plain([2, 9, 19]) }, 0.0, 2.0, Look {})?
+    let raw = r.values(body, 0, plain([2, 9, 19]), 0.0, 2.0, Look {})?
+    assert cz[0][300] == raw[0][300] - raw[1][300]
+    assert cz[1][300] == 0.0
+    assert cz[2] == raw[2]
+    assert r.find_trace("fp1-O2") is .Some(Trace { plus: 0, minus: 18 })
+    assert r.find_trace("fp1-nose") is .None
+}
+
+test "short names" {
+    assert short_name("EEG Fp1-Ref") == "Fp1"
+    assert short_name("EEG A1-Ref") == "A1"
+    assert short_name("Fc5.") == "Fc5"
+    assert short_name("FP1-F7") == "FP1-F7"
+    assert short_name("EEG Fpz-Cz") == "Fpz-Cz"
+    assert short_name("EEG horizontal") == "horizontal"
 }
 
 test "names in a picture can't break it" {

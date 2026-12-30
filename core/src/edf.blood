@@ -12,6 +12,7 @@ pub enum Bad {
     NoData
     BadWindow
     BufferTooSmall
+    MixedRates
 }
 
 pub fn Bad.message(b: Bad) -> str {
@@ -23,6 +24,7 @@ pub fn Bad.message(b: Bad) -> str {
         .NoData => "The file has a header but no samples.",
         .BadWindow => "That part of the recording could not be read.",
         .BufferTooSmall => "The buffer for the result is too small.",
+        .MixedRates => "These electrodes have different sample rates, so one can't be subtracted from the other.",
     }
 }
 
@@ -148,17 +150,27 @@ pub fn kind_of(label: str) -> Kind {
     .Scalp
 }
 
-/// The channel with this name, or the head electrode at this place: "O1" also finds "EEG O1-Ref".
+/// The channel with this name, or the electrode at this place: "O1" also finds "EEG O1-Ref".
 pub fn Recording.find(r: Recording, name: str) -> Option<u64> {
     let want = name.trim()
     for i in 0..r.channels.len() {
         if std.text.eq_ignore_ascii_case(r.channels[i].label, want) { return .Some(i) }
     }
     for i in 0..r.channels.len() {
-        if !(r.channels[i].kind is .Scalp) { continue }
-        let s = r.channels[i].label.clone()
-        if std.text.ascii_upper_str(s).starts_with("EEG") { s = s[3..s.len()].trim() }
-        if std.text.eq_ignore_ascii_case(s.split("-")[0].trim(), want) { return .Some(i) }
+        if r.channels[i].kind is .Scalp | .Volts && std.text.eq_ignore_ascii_case(short_name(r.channels[i].label), want) { return .Some(i) }
+    }
+    .None
+}
+
+/// A line by name: a channel, or two electrodes such as "Fp1-F7".
+pub fn Recording.find_trace(r: Recording, name: str) -> Option<Trace> {
+    if r.find(name) is .Some(i) { return .Some(Trace { plus: i.to_u32() }) }
+    let p = name.split("-")
+    if p.len() != 2 { return .None }
+    if r.find(p[0]) is .Some(a) && r.find(p[1]) is .Some(b) {
+        let one = r.channels[a].kind is .Scalp | .Volts
+        let two = r.channels[b].kind is .Scalp | .Volts
+        if one && two { return .Some(Trace { plus: a.to_u32(), minus: b.to_u32() }) }
     }
     .None
 }

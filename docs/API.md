@@ -12,14 +12,16 @@ don't have to fit in memory. `openSample()` gives a made-up one.
 |---|---|
 | `format`, `date`, `time`, `seconds`, `cutShort` | from the header; `cutShort` when the file holds less than it promises |
 | `channels`, `signals` | all channels, and those that aren't annotations: `label`, `unit`, `filters`, `kind`, `rate` |
+| `montages`, `ears` | bipolar lines to give as `channels` (`longitudinal`, `transverse`), and both ear electrodes; empty when the file lacks them |
 | `samples({ channels, from, to, ...filters })` | the samples of a stretch of time, voltages in µV |
 | `lines({ channels, from, to, columns, ...filters })` | the same made ready for painting, at most two numbers per column of pixels |
 | `notes(found?)` | the annotations. Reads the whole file, in pieces; `found` hears of each piece and may return `false` to stop |
 | `toSVG({ channels, from, to, width, row, scale, negativeUp, ...filters })` | a page of traces |
 | `deidentify({ keepDate, removeNotes })` | a cleaned copy as a Blob |
 
-Filters are `low`, `high` and `notch` in Hz (0 is off) and `average: true`. A channel is given as the object itself, its index from 0, or its
-name; `O1` also finds `EEG O1-Ref`. Without `channels` you get every signal. `samples` without `to` reads to the end, which can be a lot.
+Filters are `low`, `high` and `notch` in Hz (0 is off). `reference` is `'average'`, `'ears'`, or one or more electrodes whose mean is subtracted from
+the head electrodes. A channel is given as the object itself, its index from 0, or its name; `O1` also finds `EEG O1-Ref`, and `Fp1-F7` is the
+difference of the two. Without `channels` you get every signal. `samples` without `to` reads to the end, which can be a lot.
 
 Everything that can go wrong with a file throws an `EegError` with a `code` and a `message` that can be shown to people.
 

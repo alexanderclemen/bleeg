@@ -61,7 +61,7 @@ function mount(host, root) {
 
   const say = t => { $('say').textContent = t; $('say').hidden = !t; };
   const num = id => Number($(id).value);
-  const look = () => ({ low: num('low'), high: num('high'), notch: num('notch'), average: $('ref').value === '1' });
+  const look = () => ({ low: num('low'), high: num('high'), notch: num('notch') });
 
   async function show(source, name) {
     const mine = ++turn;
@@ -82,7 +82,7 @@ function mount(host, root) {
       const rates = [...new Set(r.signals.map(c => +c.rate.toFixed(2)))];
       $('facts').textContent = `${r.format}, ${r.signals.length} channels, ${rates.length > 3 ? `${Math.min(...rates)} to ${Math.max(...rates)}` : rates.join(' / ')} Hz, ${clock(rec.total)}, recorded ${r.date} at ${r.time}`;
       if (r.cutShort) say('This file is shorter than its header says. Showing the part that is there.');
-      channels(); marks(); draw();
+      montages(); channels(); marks(); draw();
       host.focus({ preventScroll: true });
       host.dispatchEvent(new CustomEvent('eeg-open', { detail: r }));
       // Annotations can sit anywhere, so the file is read once in the background.
@@ -109,6 +109,30 @@ function mount(host, root) {
       box.append(p);
     }
     $('ticks').replaceChildren(...some.map(n => { const i = document.createElement('i'); i.style.left = `${100 * n.at / rec.total}%`; return i; }));
+  }
+
+  /** Offer the montages that this file has the electrodes for, and keep the last choice when it is still there. */
+  function montages() {
+    const m = $('montage'), was = m.value, { r } = rec, heads = r.signals.filter(c => c.kind === 'scalp');
+    m.replaceChildren(new Option('As recorded', ''));
+    if (heads.length > 1) m.add(new Option('Average reference', 'average'));
+    if (r.ears.length) m.add(new Option('Linked ears', 'ears'));
+    if (r.montages.longitudinal.length) m.add(new Option('Bipolar, longitudinal', 'longitudinal'));
+    if (r.montages.transverse.length) m.add(new Option('Bipolar, transverse', 'transverse'));
+    if (heads.length > 1) {
+      const g = document.createElement('optgroup');
+      g.label = 'Against one electrode';
+      g.append(...heads.map(c => new Option(c.name, `at ${c.name}`)));
+      m.append(g);
+    }
+    m.value = [...m.options].some(o => o.value === was) ? was : '';
+  }
+  /** What the choice means for the engine. A difference needs both of its electrodes ticked. */
+  function montage() {
+    const { r, shown } = rec, v = $('montage').value, ticked = r.signals.filter(c => shown.has(c));
+    const pairs = r.montages[v];
+    if (pairs) return { channels: [...pairs.filter(l => shown.has(l.plus) && shown.has(l.minus)), ...ticked.filter(c => c.kind !== 'scalp')] };
+    return { channels: ticked, reference: v.startsWith('at ') ? r.signals.find(c => c.kind === 'scalp' && c.name === v.slice(3)) : v || undefined };
   }
 
   function channels() {
@@ -139,9 +163,9 @@ function mount(host, root) {
 
   async function paint() {
     const now = rec, win = num('win'), from = now.at, to = from + win, l = look();
-    const chosen = now.r.signals.filter(c => now.shown.has(c));
+    const { channels: chosen, reference } = montage();
     const w = $('body').clientWidth, wide = Math.max(50, w - GUTTER), columns = Math.round(wide);
-    const got = await now.r.lines({ channels: chosen, from, to, columns, ...l });
+    const got = await now.r.lines({ channels: chosen, reference, from, to, columns, ...l });
     if (now !== rec) return;
     const css = getComputedStyle(host), color = n => css.getPropertyValue(n).trim();
     const row = Math.max(ROW, $('body').clientHeight / Math.max(1, chosen.length)), h = Math.max(row * chosen.length, 1);
@@ -185,7 +209,7 @@ function mount(host, root) {
       const y = q => mid - (eeg ? up : 1) * (q - zero) * scale;
       last.lines.push({ line, c });
       g.fillStyle = color('--ink'); g.textAlign = 'left';
-      g.fillText(c.label.replace(/^EEG\s+/i, ''), 10, eeg || row < 30 ? mid : mid - 7, GUTTER - 20);
+      g.fillText((c.plus ? c.label : c.label.replace(/^EEG\s+/i, '')), 10, eeg || row < 30 ? mid : mid - 7, GUTTER - 20);
       if (!eeg && row >= 30 && v.length) { g.fillStyle = color('--soft'); g.fillText(`range ${amount(hi - lo, c.unit)}`, 10, mid + 8, GUTTER - 20); }
       if (!v.length) return;
       g.save(); g.beginPath(); g.rect(GUTTER, 0, wide, h); g.clip();
@@ -203,8 +227,8 @@ function mount(host, root) {
       top.fillText(`${uv} µV`, 20, 21);
     }
     const lone = 'The average reference needs at least two head electrodes on screen, so the traces are as recorded.';
-    if (l.average && !got.electrodes) say(lone); else if ($('say').textContent === lone) say('');
-    $('ref').title = got.electrodes ? `Average of the ${got.electrodes} electrodes shown` : '';
+    if (reference === 'average' && !got.electrodes) say(lone); else if ($('say').textContent === lone) say('');
+    $('montage').title = reference === 'average' && got.electrodes ? `Average of the ${got.electrodes} electrodes shown` : '';
     const real = now.clock === null ? '' : ` (${clock((now.clock + from) % 86400)})`;
     $('where').textContent = `${clock(from)}${real}`;
     $('where').title = 'Time since the start (time of day)';
@@ -216,7 +240,7 @@ function mount(host, root) {
   $('open').onclick = $('again').onclick = again;
   $('pick').onchange = e => { const [file] = e.target.files; e.target.value = ''; if (file) show(file); };
   $('try').onclick = async () => show(await openSample(), 'Made-up example');
-  for (const id of ['sens', 'low', 'high', 'notch', 'up', 'ref']) $(id).onchange = draw;
+  for (const id of ['sens', 'low', 'high', 'notch', 'up', 'montage']) $(id).onchange = draw;
   $('win').onchange = () => go(rec.at);
   $('all').onclick = () => { rec.shown = new Set(rec.r.signals); channels(); draw(); };
   $('back').onclick = () => go(rec.at - num('win'));

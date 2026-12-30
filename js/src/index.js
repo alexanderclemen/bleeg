@@ -18,7 +18,8 @@ export async function openSample() {
 }
 
 const bytesOf = async (blob, a, b) => new Uint8Array(await blob.slice(a, b).arrayBuffer());
-const lookOf = ({ low = 0, high = 0, notch = 0, average = false } = {}) => new Float64Array([low, high, notch, average ? 1 : 0]);
+const lookOf = ({ low = 0, high = 0, notch = 0, reference } = {}) => new Float64Array([low, high, notch, reference === 'average' ? 1 : 0]);
+const NOTHING = 0xffffffff;
 
 export class Recording {
   #engine; #blob; #head; #facts; #held = null; #base = null;
@@ -29,18 +30,32 @@ export class Recording {
     this.channels = facts.channels.map((c, index) => ({ index, ...c }));
     /** The channels that hold signals and not annotations. */
     this.signals = this.channels.filter(c => c.kind !== 'notes');
+    const lines = pairs => pairs.map(([a, b]) => this.#difference(a, b));
+    /** Bipolar montages as lines to give as `channels`; empty when the file doesn't have the electrodes. */
+    this.montages = { longitudinal: lines(facts.longitudinal), transverse: lines(facts.transverse) };
+    /** Both ear or mastoid electrodes, or none. */
+    this.ears = facts.ears.map(i => this.channels[i]);
   }
 
   #records(first, count) { const { header, size } = this.#facts; return bytesOf(this.#blob, header + first * size, header + (first + count) * size); }
-  /** By name, or a head electrode by its place: "O1" also finds "EEG O1-Ref". */
-  #find(name) {
-    const i = this.channels.findIndex(c => c.label.toLowerCase() === name);
-    return i >= 0 ? i : this.channels.findIndex(c => c.kind === 'scalp' && c.label.toLowerCase().replace(/^eeg/, '').split('-')[0].trim() === name);
+  #difference(a, b) { const plus = this.channels[a], minus = this.channels[b]; return { label: `${plus.name}-${minus.name}`, name: `${plus.name}-${minus.name}`, unit: plus.unit, kind: 'bipolar', rate: plus.rate, plus, minus }; }
+  /** A line from what the caller names: a channel or a difference, its index, or its name. */
+  #line(which) {
+    if (typeof which === 'object') return which;
+    if (typeof which === 'string') {
+      const out = new Uint32Array(2);
+      if (this.#engine.call('eeg_find', this.#head, this.#blob.size, new TextEncoder().encode(which), { out })) return out[1] === NOTHING ? this.channels[out[0]] : this.#difference(out[0], out[1]);
+    }
+    return this.channels[which];
   }
-  #pick(channels) {
-    const list = (channels ?? this.signals).map(c => typeof c === 'object' ? c.index : typeof c === 'number' ? c : this.#find(c.trim().toLowerCase()));
-    for (const [k, i] of list.entries()) if (!this.channels[i] || this.channels[i].kind === 'notes') throw new EegError('no-such-channel', `There is no signal called ${channels[k]?.label ?? channels[k]}.`);
-    return new Uint32Array(list);
+  /** The lines to compute, for the caller and for the engine. */
+  #montage({ channels, reference }) {
+    const known = c => { const l = this.#line(c); if (!l || l.kind === 'notes') throw new EegError('no-such-channel', `There is no signal called ${c?.label ?? c}.`); return l; };
+    const lines = (channels ?? this.signals).map(known);
+    const against = reference === 'ears' ? this.ears : !reference || reference === 'average' ? [] : [reference].flat().map(known);
+    if (reference === 'ears' && !against.length) throw new EegError('no-such-channel', 'This recording has no pair of ear electrodes.');
+    if (against.some(c => c.plus)) throw new EegError('no-such-channel', 'A reference has to be single electrodes.');
+    return [lines, new Uint32Array(lines.flatMap(l => l.plus ? [l.plus.index, l.minus.index] : [l.index, NOTHING])), new Uint32Array(against.map(c => c.index))];
   }
   /** The records for a window, with what the filters need around it. The last ones stay in memory. */
   async #load(from, to, look) {
@@ -53,13 +68,13 @@ export class Recording {
   }
 
   /** Samples from one time up to, not including, another; voltages in microvolts. */
-  async samples({ channels, from = 0, to = this.seconds, ...filters } = {}) {
-    const chosen = this.#pick(channels), look = lookOf(filters), end = Math.min(to, this.seconds);
+  async samples({ from = 0, to = this.seconds, ...filters } = {}) {
+    const [lines, chosen, refs] = this.#montage(filters), look = lookOf(filters), end = Math.min(to, this.seconds);
     const { first, part } = await this.#load(from, end, look);
-    const all = this.#engine.sized(Float64Array, 1 << 16, 'eeg_values', this.#head, this.#blob.size, part, first, chosen, from, end, look);
+    const all = this.#engine.sized(Float64Array, 1 << 16, 'eeg_values', this.#head, this.#blob.size, part, first, chosen, refs, from, end, look);
     let at = 0;
-    return [...chosen].map(i => {
-      const { label, unit, rate } = this.channels[i], n = all[at], values = all.slice(at + 1, at + 1 + n);
+    return lines.map(({ label, unit, rate }) => {
+      const n = all[at], values = all.slice(at + 1, at + 1 + n);
       at += n + 1;
       return { label, unit, rate, start: Math.ceil(from * rate - 1e-6) / rate, values };
     });
@@ -67,14 +82,14 @@ export class Recording {
 
   /**
    * Lines ready for painting, at most two numbers per column of pixels: plain samples, or with `pairs` the lowest and
-   * highest value of each column. `electrodes` is how many went into the average reference.
+   * highest value of each column. `electrodes` is how many went into the reference.
    */
-  async lines({ channels, from, to, columns, ...filters }) {
-    const chosen = this.#pick(channels), look = lookOf(filters), stride = 4 + 2 * columns;
-    if (!chosen.length) return { electrodes: 0, lines: [] };
-    const { first, part } = await this.#load(from, to, look), out = new Float32Array(chosen.length * stride);
-    const electrodes = this.#engine.call('eeg_draw', this.#head, this.#blob.size, part, first, chosen, from, to, look, columns, { out });
-    return { electrodes, lines: [...chosen].map((i, k) => { const o = out.subarray(k * stride, (k + 1) * stride); return { channel: this.channels[i], pairs: o[0] === 2, start: o[2], step: o[3], values: o.subarray(4, 4 + o[1]) }; }) };
+  async lines({ from, to, columns, ...filters }) {
+    const [lines, chosen, refs] = this.#montage(filters), look = lookOf(filters), stride = 4 + 2 * columns;
+    if (!lines.length) return { electrodes: 0, lines: [] };
+    const { first, part } = await this.#load(from, to, look), out = new Float32Array(lines.length * stride);
+    const electrodes = this.#engine.call('eeg_draw', this.#head, this.#blob.size, part, first, chosen, refs, from, to, look, columns, { out });
+    return { electrodes, lines: lines.map((channel, k) => { const o = out.subarray(k * stride, (k + 1) * stride); return { channel, pairs: o[0] === 2, start: o[2], step: o[3], values: o.subarray(4, 4 + o[1]) }; }) };
   }
 
   /** Read whole records a few megabytes at a time. */
@@ -100,11 +115,11 @@ export class Recording {
   }
 
   /** A page of traces as SVG text. */
-  async toSVG({ channels, from = 0, to = from + 10, width = 1200, row = 32, scale = 100, negativeUp = true, ...filters } = {}) {
-    const chosen = this.#pick(channels), look = lookOf(filters), end = Math.min(to, this.seconds);
+  async toSVG({ from = 0, to = from + 10, width = 1200, row = 32, scale = 100, negativeUp = true, ...filters } = {}) {
+    const [, chosen, refs] = this.#montage(filters), look = lookOf(filters), end = Math.min(to, this.seconds);
     const { first, part } = await this.#load(from, end, look);
     const notes = (await this.notes()).filter(n => n.at >= from && n.at <= end);
-    return this.#engine.text('eeg_svg', this.#head, this.#blob.size, part, first, chosen, look, new Float64Array([from, end, width, row, scale, negativeUp ? 1 : 0]), new TextEncoder().encode(JSON.stringify(notes)));
+    return this.#engine.text('eeg_svg', this.#head, this.#blob.size, part, first, chosen, refs, look, new Float64Array([from, end, width, row, scale, negativeUp ? 1 : 0]), new TextEncoder().encode(JSON.stringify(notes)));
   }
 
   /** A copy as a Blob without patient, staff, equipment and date in the header. Annotations stay unless `removeNotes`. */

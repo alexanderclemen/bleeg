@@ -6,7 +6,8 @@ machine with four cores of a 2.1 GHz Xeon.
 ## Same numbers
 
 On two recordings bleeg's samples equal MNE's to within rounding, and with the same Butterworth filters they differ by less than 0.0001 µV (50 s of 23
-channels around a seizure, 20 s of 64 channels).
+channels around a seizure, 20 s of 64 channels). References and bipolar montages agree to within rounding too
+([`tests/compare_mne.py`](../tests/compare_mne.py)).
 
 ## Speed
 
@@ -50,11 +51,11 @@ Repeat it with [`bench/compare.py`](../bench/compare.py). EDFbrowser and EEGLAB 
 | Read EDF, EDF+ and BDF | yes | yes | yes | yes |
 | Open interrupted recordings (EDF+D) | no | yes | no | yes |
 | Read other EEG formats | no | 30 readers | no | no |
-| Band-pass, notch, average reference | yes | yes | no | no |
-| Look at traces | in any browser, one 160 KB file | window from Python | no | no |
+| Band-pass, notch | yes | yes | no | no |
+| Average, ear or any other reference; bipolar montages | yes | yes | no | no |
+| Look at traces | in any browser, one 170 KB file | window from Python | no | no |
 | Remove the patient | yes | yes | by hand | yes |
 | Use it without Python | browser, Node, command line | no | no | no |
-| Bipolar and other references | no | yes | no | no |
 | Power spectrum, frequency bands | no | yes | no | no |
 | Epochs, averages, evoked potentials | no | yes | no | no |
 | Artefact removal (ICA) | no | yes | no | no |
@@ -65,10 +66,9 @@ So today bleeg competes with MNE at opening, looking, filtering, converting and 
 
 ## The gaps that matter most
 
-1. **Montages:** bipolar chains and a reference of choice. Nobody reads clinical EEG without them.
-2. **Interrupted EDF+D and BrainVision files**, so that more recordings open at all.
-3. **Spectrum and band power**, the first thing most analyses need.
-4. **Epochs and averages** around annotations.
-5. **A Python package**, so that people can use bleeg next to MNE instead of having to choose.
+1. **Interrupted EDF+D and BrainVision files**, so that more recordings open at all.
+2. **Spectrum and band power**, the first thing most analyses need.
+3. **Epochs and averages** around annotations.
+4. **A Python package**, so that people can use bleeg next to MNE instead of having to choose.
 
 ICA, source localisation and statistics are what MNE is best at. Handing clean data over to it is worth more than rebuilding them.

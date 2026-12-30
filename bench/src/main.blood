@@ -52,7 +52,7 @@ priv fn work(fd: std.os.Fd, size: u64, what: str, look: bleeg.Look) -> f64 needs
     let how = if what == "filter" { look } else { bleeg.Look {} }
     let (first, n) = r.plan(from, to, how)
     let part = std.sys.Fs.read_exact_at(fd, r.header + first * r.size, n * r.size) catch { _ => fail Stop { why: "could not read this file" } }
-    let lines = r.values(part, first, signals(r), from, to, how) catch { e => fail Stop { why: e.message() } }
+    let lines = r.values(part, first, bleeg.plain(signals(r)), from, to, how) catch { e => fail Stop { why: e.message() } }
     let sum = 0.0
     for l in lines { sum += l[l.len() / 2] }
     sum

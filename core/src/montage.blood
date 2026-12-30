@@ -1,0 +1,190 @@
+namespace bleeg
+
+// What is drawn against what. A recording holds each electrode against one reference of the recorder's; any other
+// comparison is a difference of two channels, or of a channel and a mean.
+
+/// Stands for "no second electrode" in a trace.
+pub const NOTHING: u32 = 0xffffffff
+
+/// One line: a channel, or the difference of two.
+@derive(Copy, Eq)
+pub struct Trace {
+    pub plus: u32
+    pub minus: u32 = NOTHING
+}
+
+/// Lines, and what the head electrodes among them are measured against. Differences of two keep their own second
+/// electrode.
+pub struct Montage {
+    pub traces: Vec<Trace>
+    /// The mean of the head electrodes among the lines.
+    pub average: bool = false
+    /// Or the mean of these channels; none leaves the lines as recorded.
+    pub refs: Vec<u32> = []
+}
+
+/// Channels as recorded.
+pub fn plain(channels: Vec<u32>) -> Montage { Montage { traces: [Trace { plus: c } for c in channels] } }
+
+/// The channels as pairs from front to back, in rows from left to right (the "double banana").
+const LONGITUDINAL: [(str, str); 18] = [
+    ("Fp1", "F7"), ("F7", "T7"), ("T7", "P7"), ("P7", "O1"),
+    ("Fp1", "F3"), ("F3", "C3"), ("C3", "P3"), ("P3", "O1"),
+    ("Fz", "Cz"), ("Cz", "Pz"),
+    ("Fp2", "F4"), ("F4", "C4"), ("C4", "P4"), ("P4", "O2"),
+    ("Fp2", "F8"), ("F8", "T8"), ("T8", "P8"), ("P8", "O2"),
+]
+
+/// From left to right, in rows from front to back.
+const TRANSVERSE: [(str, str); 18] = [
+    ("F7", "Fp1"), ("Fp1", "Fp2"), ("Fp2", "F8"),
+    ("F7", "F3"), ("F3", "Fz"), ("Fz", "F4"), ("F4", "F8"),
+    ("T7", "C3"), ("C3", "Cz"), ("Cz", "C4"), ("C4", "T8"),
+    ("P7", "P3"), ("P3", "Pz"), ("Pz", "P4"), ("P4", "P8"),
+    ("P7", "O1"), ("O1", "O2"), ("O2", "P8"),
+]
+
+/// The older names of four places.
+priv fn older(name: str) -> str {
+    match name {
+        "T7" => "T3",
+        "T8" => "T4",
+        "P7" => "T5",
+        "P8" => "T6",
+        _ => name.clone(),
+    }
+}
+
+/// Is this an ear or mastoid electrode?
+priv fn is_ear(name: str) -> bool {
+    match std.text.ascii_upper_str(name.trim()) {
+        "A1" | "A2" | "M1" | "M2" => true,
+        _ => false,
+    }
+}
+
+/// The electrode in a label without what surrounds it: "Fp1" for "EEG Fp1-Ref", "Fc5" for "Fc5.". A pair of
+/// electrodes keeps its whole name.
+pub fn short_name(label: str) -> str {
+    let s = label.trim()
+    if std.text.ascii_upper_str(s).starts_with("EEG ") { s = s[4..s.len()].trim() }
+    let parts = s.split("-")
+    if parts.len() == 2 && !is_site(parts[1]) && !is_ear(parts[1]) && (is_site(parts[0]) || is_ear(parts[0])) { s = parts[0].trim() }
+    let n = s.len()
+    while n > 1 && s.byte(n - 1) == '.' { n -= 1 }
+    s[0..n].clone()
+}
+
+pub fn Recording.trace_name(r: Recording, t: Trace) -> str {
+    if t.minus == NOTHING { return r.channels[t.plus.to_u64()].label.clone() }
+    "${short_name(r.channels[t.plus.to_u64()].label)}-${short_name(r.channels[t.minus.to_u64()].label)}"
+}
+
+pub fn Recording.trace_kind(r: Recording, t: Trace) -> Kind {
+    if t.minus != NOTHING { .Bipolar } else { r.channels[t.plus.to_u64()].kind }
+}
+
+/// A head electrode by either of its names.
+priv fn Recording.electrode(r: Recording, name: str) -> Option<u32> {
+    for want in [name.clone(), older(name)] {
+        if r.find(want) is .Some(i) && r.channels[i].kind is .Scalp { return .Some(i.to_u32()) }
+    }
+    .None
+}
+
+priv fn Recording.chain(r: Recording, pairs: [(str, str)]) -> Vec<Trace> {
+    let out: Vec<Trace> = []
+    for (a, b) in pairs {
+        if r.electrode(a) is .Some(p) && r.electrode(b) is .Some(m) {
+            if r.channels[p.to_u64()].count == r.channels[m.to_u64()].count { out.push(Trace { plus: p, minus: m }) }
+        }
+    }
+    out
+}
+
+/// The longitudinal bipolar montage, as far as the recording has the electrodes. Empty when it has none of the pairs,
+/// as with a recording that was already stored as differences.
+pub fn Recording.longitudinal(r: Recording) -> Vec<Trace> { r.chain(LONGITUDINAL) }
+
+/// The transverse bipolar montage, as far as the recording has the electrodes.
+pub fn Recording.transverse(r: Recording) -> Vec<Trace> { r.chain(TRANSVERSE) }
+
+/// Both ear or mastoid electrodes, to use as a reference; empty unless the recording has a pair of them.
+pub fn Recording.ears(r: Recording) -> Vec<u32> {
+    for (a, b) in [("A1", "A2"), ("M1", "M2")] {
+        // On a cap whose electrodes are numbered A1 to D32, A1 is not an ear.
+        if r.find(a) is .Some(x) && r.find(b) is .Some(y) {
+            if r.channels[x].kind is .Volts && r.channels[y].kind is .Volts && r.channels[x].count == r.channels[y].count { return [x.to_u32(), y.to_u32()] }
+        }
+    }
+    []
+}
+
+/// The loaded samples of every line before filters, and how many electrodes went into the reference.
+pub fn Recording.compared(r: Recording, d: [u8], first: u64, m: Montage) -> (Vec<Vec<f64>>, u64) fails { Bad } {
+    let held = std.num.min(first + d.len() / r.size, r.records)
+    let have: Vec<u32> = []
+    let raw: Vec<Vec<f64>> = []
+    let pairs = false
+    let wanted: Vec<u32> = m.refs.clone()
+    for t in m.traces {
+        wanted.push(t.plus)
+        if t.minus != NOTHING {
+            wanted.push(t.minus)
+            pairs = true
+        }
+    }
+    for c in wanted {
+        if have.contains(c) { continue }
+        if c.to_u64() >= r.channels.len() { fail .BadWindow }
+        let n = r.channels[c.to_u64()].count
+        raw.push(if r.channels[c.to_u64()].kind is .Notes { [] } else { r.samples(d, first, c.to_u64(), first * n, held * n)? })
+        have.push(c)
+    }
+    // Nothing to subtract, and no channel twice: the samples are the lines.
+    if !pairs && !m.average && m.refs.len() == 0 && have.len() == m.traces.len() { return (move raw, 0) }
+
+    let who: Vec<u64> = []
+    if m.refs.len() > 0 {
+        for c in m.refs { who.push(place(have, c)) }
+        for k in who {
+            if raw[k].len() != raw[who[0]].len() { fail .MixedRates }
+        }
+    } else if m.average {
+        // Head electrodes with the rate of the first one take part.
+        for t in m.traces {
+            if t.minus != NOTHING || !(r.channels[t.plus.to_u64()].kind is .Scalp) { continue }
+            let k = place(have, t.plus)
+            if !who.contains(k) && (who.len() == 0 || raw[k].len() == raw[who[0]].len()) { who.push(k) }
+        }
+        if who.len() < 2 { who.clear() }
+    }
+    let mean: Vec<f64> = if who.len() > 0 { Vec.filled(raw[who[0]].len(), 0.0) } else { [] }
+    for k in who {
+        for i in 0..mean.len() { mean[i] += raw[k][i] }
+    }
+    for x in mut mean { x /= who.len().to_f64() }
+
+    let out: Vec<Vec<f64>> = Vec.with_capacity(m.traces.len())
+    for t in m.traces {
+        let x = raw[place(have, t.plus)].clone()
+        if t.minus != NOTHING {
+            let k = place(have, t.minus)
+            if raw[k].len() != x.len() { fail .MixedRates }
+            for i in 0..x.len() { x[i] -= raw[k][i] }
+        } else if who.len() > 0 && r.channels[t.plus.to_u64()].kind is .Scalp {
+            if mean.len() == x.len() {
+                for i in 0..x.len() { x[i] -= mean[i] }
+            } else if m.refs.len() > 0 { fail .MixedRates }
+        }
+        out.push(move x)
+    }
+    (move out, who.len())
+}
+
+priv fn place(have: Vec<u32>, c: u32) -> u64 {
+    for i in 0..have.len() {
+        if have[i] == c { return i }
+    }
+    0
+}

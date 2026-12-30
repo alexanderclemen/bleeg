@@ -8,7 +8,8 @@ each function are the reference.
 | File in `core/src` | |
 |---|---|
 | `edf.blood` | header, samples, annotations: `parse`, `Recording.samples`, `Recording.notes`, `Recording.find` |
-| `trace.blood` | average reference, filters, lines for the screen: `Recording.values`, `Recording.draw` |
+| `montage.blood` | what is measured against what: `Montage`, `Recording.longitudinal`, `Recording.transverse`, `Recording.ears` |
+| `trace.blood` | filters, lines for the screen: `Recording.values`, `Recording.draw` |
 | `picture.blood` | a page as SVG: `Recording.svg` |
 | `clean.blood` | taking the person out: `Recording.clean_header`, `Recording.clean_notes` |
 | `sample.blood` | the made-up example |
@@ -43,5 +44,6 @@ blood test                                   # the library
 node --test js/test/library.test.mjs         # the package in Node
 ```
 
-The viewer's tests need `playwright-core` and a Chromium, and the outside check needs Python; both say how at the top:
-[`js/test/viewer.test.mjs`](../js/test/viewer.test.mjs), [`tests/compare_pyedflib.py`](../tests/compare_pyedflib.py).
+The viewer's tests need `playwright-core` and a Chromium, and the outside checks need Python; they say how at the top:
+[`js/test/viewer.test.mjs`](../js/test/viewer.test.mjs), [`tests/compare_pyedflib.py`](../tests/compare_pyedflib.py),
+[`tests/compare_mne.py`](../tests/compare_mne.py).

@@ -4,8 +4,8 @@ import type { EegViewer } from '../dist/viewer.js';
 
 export async function use(file: File, viewer: EegViewer) {
   const r = await open(file);
-  const s: Samples[] = await r.samples({ channels: ['Cz', 3, r.signals[0]], from: 1, to: 2, low: 0.5, average: true });
-  const { lines } = await r.lines({ from: 0, to: 10, columns: 800, notch: 50 });
+  const s: Samples[] = await r.samples({ channels: ['Cz', 3, r.signals[0]], from: 1, to: 2, low: 0.5, reference: ['A1', 'A2'] });
+  const { lines } = await r.lines({ from: 0, to: 10, columns: 800, channels: r.montages.longitudinal, notch: 50 });
   const clean: Blob = await r.deidentify({ removeNotes: true });
   await r.notes(all => all.length < 10);
   await viewer.open(await openSample());

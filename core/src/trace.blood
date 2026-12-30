@@ -1,6 +1,6 @@
 namespace bleeg
 
-// From samples to a line on the screen: reference, filters, and the lowest and highest value per column of pixels.
+// From samples to a line on the screen: filters, and the lowest and highest value per column of pixels.
 
 @derive(Copy)
 pub struct Look {
@@ -8,8 +8,6 @@ pub struct Look {
     pub low: f64 = 0.0
     pub high: f64 = 0.0
     pub hum: f64 = 0.0
-    /// Subtract the average of the electrodes shown.
-    pub average: bool = false
 }
 
 @derive(Copy)
@@ -139,15 +137,15 @@ pub fn Recording.plan(r: Recording, from: f64, to: f64, look: Look) -> (u64, u64
 /// Numbers per channel in what `draw` writes: four, then two per column.
 pub fn stride(columns: u64) -> u64 { 4 + 2 * columns }
 
-/// Lines for `chosen` channels between two times. Per channel: 1 when plain samples follow or 2 when pairs of lowest
+/// The lines of a montage between two times. Per line: 1 when plain samples follow or 2 when pairs of lowest
 /// and highest value follow, how many numbers, seconds from `from` to the first one, and seconds per step.
-/// Returns how many electrodes went into the average.
-pub fn Recording.draw(r: Recording, d: [u8], first: u64, chosen: [u32], from: f64, to: f64, look: Look, columns: u64, mut out: [f32]) -> u64 fails { Bad } {
+/// Returns how many electrodes went into the reference.
+pub fn Recording.draw(r: Recording, d: [u8], first: u64, m: Montage, from: f64, to: f64, look: Look, columns: u64, mut out: [f32]) -> u64 fails { Bad } {
     if columns == 0 || !(to > from) || !(from >= 0.0) { fail .BadWindow }
-    if out.len() < chosen.len() * stride(columns) { fail .BufferTooSmall }
-    let (lines, used) = r.prepared(d, first, chosen, look)?
-    for k in 0..chosen.len() {
-        let c = chosen[k].to_u64()
+    if out.len() < m.traces.len() * stride(columns) { fail .BufferTooSmall }
+    let (lines, used) = r.prepared(d, first, m, look)?
+    for k in 0..m.traces.len() {
+        let c = m.traces[k].plus.to_u64()
         let rate = r.rate(c)
         let at = k * stride(columns)
         line(lines[k], rate, from - first.to_f64() * r.span, to - from, columns, mut out[at..at + stride(columns)])
@@ -155,27 +153,20 @@ pub fn Recording.draw(r: Recording, d: [u8], first: u64, chosen: [u32], from: f6
     used
 }
 
-/// All loaded samples of the chosen channels with reference and filters applied, and how many electrodes went into
-/// the average. Annotation channels come back empty.
-priv fn Recording.prepared(r: Recording, d: [u8], first: u64, chosen: [u32], look: Look) -> (Vec<Vec<f64>>, u64) fails { Bad } {
+/// All loaded samples of a montage's lines with reference and filters applied, and how many electrodes went into the
+/// reference. Annotation channels come back empty.
+priv fn Recording.prepared(r: Recording, d: [u8], first: u64, m: Montage, look: Look) -> (Vec<Vec<f64>>, u64) fails { Bad } {
     if d.len() < r.size { fail .BadWindow }
-    let held = d.len() / r.size
-    let lines: Vec<Vec<f64>> = Vec.with_capacity(chosen.len())
-    for c in chosen {
-        if c.to_u64() >= r.channels.len() { fail .BadWindow }
-        let n = r.channels[c.to_u64()].count
-        lines.push(if r.channels[c.to_u64()].kind is .Notes { [] } else { r.samples(d, first, c.to_u64(), first * n, std.num.min(first + held, r.records) * n)? })
-    }
-    let used = if look.average { r.rereference(chosen, mut lines) } else { 0 }
+    let (lines, used) = r.compared(d, first, m)?
     // Voltages of one rate go through the filters together.
     let left: Vec<u64> = []
-    for k in 0..chosen.len() {
-        if r.channels[chosen[k].to_u64()].kind is .Scalp | .Bipolar | .Volts { left.push(k) }
+    for k in 0..m.traces.len() {
+        if r.channels[m.traces[k].plus.to_u64()].kind is .Scalp | .Bipolar | .Volts { left.push(k) }
     }
     while left.len() > 0 {
-        let c = chosen[left[0]].to_u64()
-        let now = left.filter { k => r.channels[chosen[k].to_u64()].count == r.channels[c].count }
-        left = left.filter { k => r.channels[chosen[k].to_u64()].count != r.channels[c].count }
+        let c = m.traces[left[0]].plus.to_u64()
+        let now = left.filter { k => r.channels[m.traces[k].plus.to_u64()].count == r.channels[c].count }
+        left = left.filter { k => r.channels[m.traces[k].plus.to_u64()].count != r.channels[c].count }
         filter(mut lines, now, r.rate(c), look)
     }
     (move lines, used)
@@ -187,13 +178,13 @@ pub fn Recording.sample_at(r: Recording, c: u64, t: f64) -> u64 {
     std.num.min((t * r.rate(c) - 0.000001).ceil().to_u64(), r.records * r.channels[c].count)
 }
 
-/// The samples of the chosen channels from one time up to, not including, another, with reference and filters applied.
-pub fn Recording.values(r: Recording, d: [u8], first: u64, chosen: [u32], from: f64, to: f64, look: Look) -> Vec<Vec<f64>> fails { Bad } {
+/// The samples of a montage's lines from one time up to, not including, another, with reference and filters applied.
+pub fn Recording.values(r: Recording, d: [u8], first: u64, m: Montage, from: f64, to: f64, look: Look) -> Vec<Vec<f64>> fails { Bad } {
     if !(to > from) || !(from >= 0.0) { fail .BadWindow }
-    let (lines, _) = r.prepared(d, first, chosen, look)?
+    let (lines, _) = r.prepared(d, first, m, look)?
     let out: Vec<Vec<f64>> = []
-    for k in 0..chosen.len() {
-        let c = chosen[k].to_u64()
+    for k in 0..m.traces.len() {
+        let c = m.traces[k].plus.to_u64()
         let skip = first * r.channels[c].count
         let a = r.sample_at(c, from)
         let b = r.sample_at(c, to)
@@ -209,25 +200,6 @@ pub fn Recording.values(r: Recording, d: [u8], first: u64, chosen: [u32], from: 
 
 /// The longest header that `parse` accepts: 8192 channels.
 pub const MOST_HEADER: u64 = 256 * 8193
-
-/// Subtract the average electrode. Only electrodes with the rate of the first one take part.
-priv fn Recording.rereference(r: Recording, chosen: [u32], mut lines: Vec<Vec<f64>>) -> u64 {
-    let who: Vec<u64> = []
-    for k in 0..chosen.len() {
-        if r.channels[chosen[k].to_u64()].kind is .Scalp && lines[k].len() > 0 && (who.len() == 0 || lines[k].len() == lines[who[0]].len()) { who.push(k) }
-    }
-    if who.len() < 2 { return 0 }
-    let n = lines[who[0]].len()
-    let sum: Vec<f64> = Vec.filled(n, 0.0)
-    for k in who {
-        for i in 0..n { sum[i] += lines[k][i] }
-    }
-    let by = who.len().to_f64()
-    for k in who {
-        for i in 0..n { lines[k][i] -= sum[i] / by }
-    }
-    who.len()
-}
 
 priv fn line(x: Vec<f64>, rate: f64, skip: f64, length: f64, columns: u64, mut out: [f32]) {
     for i in 0..4 { out[i] = 0.0 }

@@ -34,8 +34,20 @@ test('filters and reference reach the samples', async () => {
   // The example's 10 Hz waves with closed eyes, without its slow drift.
   const raw = await r.samples({ ...window, low: 5 }), slow = await r.samples({ ...window, low: 5, high: 5 });
   assert.ok(spread(slow[17].values) < spread(raw[17].values) / 2);
-  const flat = await r.samples({ ...window, average: true });
+  const flat = await r.samples({ ...window, reference: 'average' });
   assert.ok(Math.abs(flat.reduce((s, c) => s + c.values[100], 0)) < 1e-9);
+});
+
+test('montages and references', async () => {
+  const r = await openSample(), at = { from: 10, to: 12 }, one = async (channel, how) => (await r.samples({ channels: [channel], ...at, ...how }))[0].values;
+  assert.equal(r.montages.longitudinal.length, 18);
+  assert.equal(r.montages.longitudinal[1].label, 'F7-T3');
+  const [f7, t3, cz] = await Promise.all(['F7', 'T3', 'Cz'].map(c => one(c)));
+  assert.deepEqual(await one('F7-T3'), f7.map((x, i) => x - t3[i]));
+  assert.deepEqual(await one(r.montages.longitudinal[1]), await one('F7-T3'));
+  assert.deepEqual(await one('F7', { reference: 'Cz' }), f7.map((x, i) => x - cz[i]));
+  assert.deepEqual(await one('F7', { reference: ['T3', 9] }), f7.map((x, i) => x - (t3[i] + cz[i]) / 2));
+  await assert.rejects(one('F7', { reference: 'ears' }), { code: 'no-such-channel' });
 });
 
 test('lines hold plain samples or the lowest and highest of each column', async () => {

@@ -13,8 +13,10 @@ Read, convert, draw and clean EEG recordings (EDF, EDF+, BDF). Not for diagnosis
 
 Options for csv and svg:
   --from S, --seconds S        part of the recording; svg shows 10 seconds, csv takes everything
-  --channels A,B               by name, or by number from 1
-  --low HZ, --high HZ, --notch HZ, --average
+  --channels A,B               by name, by number from 1, or as a difference: Fp1-F7
+  --montage NAME               longitudinal or transverse, instead of --channels
+  --reference WHAT             average, ears, or electrodes joined by a plus: Cz, A1+A2
+  --low HZ, --high HZ, --notch HZ
 Options for svg:
   --scale UV                   microvolts per row (100)
   --width PX, --row PX, --positive-up
@@ -63,6 +65,8 @@ struct Options {
     from: f64 = 0.0
     seconds: f64 = 0.0
     channels: str = ""
+    montage: str = ""
+    reference: str = ""
     look: bleeg.Look = bleeg.Look {}
     scale: f64 = 100.0
     width: u64 = 1200
@@ -90,8 +94,6 @@ priv fn options(cmd: str, a: Vec<str>, from: u64) -> Options fails { Wrong } {
             o.keep_date = true
         } else if clean && k == "--remove-notes" {
             o.remove_notes = true
-        } else if !clean && k == "--average" {
-            o.look.average = true
         } else if svg && k == "--positive-up" {
             o.positive = true
         } else {
@@ -112,9 +114,13 @@ priv fn options(cmd: str, a: Vec<str>, from: u64) -> Options fails { Wrong } {
                 o.width = number(a, i)?.to_u64()
             } else if svg && k == "--row" {
                 o.row = number(a, i)?.to_u64()
-            } else if !clean && k == "--channels" {
-                if i >= a.len() { fail Wrong { why: "--channels needs names" } }
-                o.channels = a[i].clone()
+            } else if !clean && (k == "--channels" || k == "--montage" || k == "--reference") {
+                if i >= a.len() { fail Wrong { why: "$k needs a name" } }
+                if k == "--channels" {
+                    o.channels = a[i].clone()
+                } else if k == "--montage" {
+                    o.montage = a[i].clone()
+                } else { o.reference = a[i].clone() }
             } else { fail Wrong { why: "$cmd doesn't know $k" } }
         }
         i += 1
@@ -122,26 +128,50 @@ priv fn options(cmd: str, a: Vec<str>, from: u64) -> Options fails { Wrong } {
     o
 }
 
-/// Channels by name or number. Without a choice: every signal.
-priv fn choose(r: bleeg.Recording, names: str) -> Vec<u32> fails { Wrong } {
-    let out: Vec<u32> = []
-    if names.len() == 0 {
+/// Lines by name, number or montage. Without a choice: every signal.
+priv fn choose(r: bleeg.Recording, o: Options) -> Vec<bleeg.Trace> fails { Wrong } {
+    if o.montage.len() > 0 {
+        if o.channels.len() > 0 { fail Wrong { why: "choose either --channels or --montage" } }
+        let list = match o.montage {
+            "longitudinal" => r.longitudinal(),
+            "transverse" => r.transverse(),
+            _ => fail Wrong { why: "no montage called ${o.montage}; there are longitudinal and transverse" },
+        }
+        if list.len() == 0 { fail Wrong { why: "this file doesn't have the single electrodes that the montage needs" } }
+        return list
+    }
+    let out: Vec<bleeg.Trace> = []
+    if o.channels.len() == 0 {
         for i in 0..r.channels.len() {
-            if !(r.channels[i].kind is .Notes) { out.push(i.to_u32()) }
+            if !(r.channels[i].kind is .Notes) { out.push(bleeg.Trace { plus: i.to_u32() }) }
         }
         return out
     }
-    for name in names.split(",") {
+    for name in o.channels.split(",") {
         let want = name.trim()
-        let hit = r.find(want) ?? r.channels.len()
-        if hit == r.channels.len() {
-            let n = std.num.parse_u64(want) ?? 0
-            if n >= 1 && n <= r.channels.len() { hit = n - 1 }
+        if r.find_trace(want) is .Some(t) && !(r.trace_kind(t) is .Notes) {
+            out.push(t)
+            continue
         }
-        if hit == r.channels.len() || r.channels[hit].kind is .Notes { fail Wrong { why: "no channel called $want" } }
-        out.push(hit.to_u32())
+        let n = std.num.parse_u64(want) ?? 0
+        if n < 1 || n > r.channels.len() || r.channels[n - 1].kind is .Notes { fail Wrong { why: "no channel called $want" } }
+        out.push(bleeg.Trace { plus: (n - 1).to_u32() })
     }
     out
+}
+
+priv fn montage(r: bleeg.Recording, o: Options) -> bleeg.Montage fails { Wrong } {
+    let traces = choose(r, o)?
+    let refs: Vec<u32> = []
+    if o.reference == "ears" {
+        refs = r.ears()
+        if refs.len() == 0 { fail Wrong { why: "this file has no pair of ear electrodes" } }
+    } else if o.reference.len() > 0 && o.reference != "average" {
+        for name in o.reference.split("+") {
+            if r.find(name) is .Some(i) && r.channels[i].kind is .Scalp | .Volts { refs.push(i.to_u32()) } else { fail Wrong { why: "no electrode called $name" } }
+        }
+    }
+    bleeg.Montage { traces: move traces, average: o.reference == "average", refs: move refs }
 }
 
 priv fn kind(k: bleeg.Kind) -> str {
@@ -172,13 +202,14 @@ priv fn cell(s: str) -> str {
     if t.contains(",") || t.contains("\"") { "\"${t.replace("\"", "\"\"")}\"" } else { t }
 }
 
-priv fn table(r: bleeg.Recording, chosen: Vec<u32>, lines: Vec<Vec<f64>>, from: f64) -> Vec<u8> fails { Wrong } {
-    let c0 = chosen[0].to_u64()
-    let o = std.bytes.Bytes.with_capacity(lines[0].len() * chosen.len() * 12)
+priv fn table(r: bleeg.Recording, m: bleeg.Montage, lines: Vec<Vec<f64>>, from: f64) -> Vec<u8> fails { Wrong } {
+    let c0 = m.traces[0].plus.to_u64()
+    let o = std.bytes.Bytes.with_capacity(lines[0].len() * m.traces.len() * 12)
     o.push_str("seconds")
-    for c in chosen {
-        if r.channels[c.to_u64()].count != r.channels[c0].count { fail Wrong { why: "these channels have different sample rates; choose some of one rate with --channels" } }
-        o.push_str(",${cell("${r.channels[c.to_u64()].label} (${r.channels[c.to_u64()].unit})")}")
+    for t in m.traces {
+        let c = t.plus.to_u64()
+        if r.channels[c].count != r.channels[c0].count { fail Wrong { why: "these channels have different sample rates; choose some of one rate with --channels" } }
+        o.push_str(",${cell("${r.trace_name(t)} (${r.channels[c].unit})")}")
     }
     o.push_str("\n")
     let start = r.sample_at(c0, from)
@@ -223,20 +254,20 @@ priv fn run(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
         save(a[2], move d)?
         return
     }
-    let chosen = choose(r, o.channels)?
-    if chosen.len() == 0 { fail Wrong { why: "this file has no signals" } }
+    let m = montage(r, o)?
+    if m.traces.len() == 0 { fail Wrong { why: "this file has no signals" } }
     if o.from >= r.seconds() { fail Wrong { why: "the recording is only ${bleeg.clock(r.seconds())} long" } }
     let long = if o.seconds > 0.0 { o.seconds } else if cmd == "svg" { 10.0 } else { r.seconds() }
     let to = std.f64.min(o.from + long, r.seconds())
     let (first, n) = r.plan(o.from, to, o.look)
     if cmd == "csv" {
         let part = piece(a[1], r.header + first * r.size, n * r.size)?
-        let lines = r.values(part, first, chosen, o.from, to, o.look) catch { e => fail wrong(e) }
-        save(a[2], table(r, chosen, lines, o.from)?)?
+        let lines = r.values(part, first, m, o.from, to, o.look) catch { e => fail wrong(e) }
+        save(a[2], table(r, m, lines, o.from)?)?
         return
     }
     let part = d[r.header + first * r.size..r.header + (first + n) * r.size]
     let page = bleeg.Page { from: o.from, to: to, width: o.width, row: o.row, scale: o.scale, negative_up: !o.positive }
-    let s = r.svg(part, first, chosen, o.look, page, r.notes(d[r.header..end], false)) catch { e => fail wrong(e) }
+    let s = r.svg(part, first, m, o.look, page, r.notes(d[r.header..end], false)) catch { e => fail wrong(e) }
     save(a[2], std.bytes.of_str(s))?
 }
