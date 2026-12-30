@@ -29,6 +29,10 @@ build/bleeg bands S001R02.edf closed.csv --channels O1,Oz,O2
 Alpha power at Oz is 233 µV² with open eyes and 2885 µV² with closed eyes. [More examples with their numbers](examples/README.md) show a night by sleep
 stage, an averaged response to tones, and taking blinks out.
 
+[![What the brain does within 100 ms of a wrong press, mean of 27 people](examples/gallery/figures/errors.png)](examples/gallery/README.md)
+
+*A wrong press and a right one. [Nine worked examples](examples/gallery/README.md) over groups of people (and mice) go from ageing to seizures.*
+
 **In JavaScript**, with the folder [`js/dist`](js/dist), in the browser or Node 20 and later:
 
 ```js
@@ -65,6 +69,8 @@ al. 2000, PhysioNet), [ODC-BY 1.0](https://opendatacommons.org/licenses/by/1-0/)
 - **Filters run forwards and backwards**, so waves don't shift in time. A cutoff therefore halves the signal; one pass would leave 71 %.
 - **The average reference is the mean of all head electrodes of the recording**, whichever ones you show. In the viewer it is the mean of the ticked ones, so
   untick a bad channel there. Elsewhere name the electrodes to use, joined by a plus.
+- **Head electrodes are recognised by name:** the 10-20, 10-10 and 10-5 systems, and caps numbered A1 to D32 (BioSemi) or E1 to E128 (EGI). Without a unit,
+  such a channel is taken to be in µV. `bleeg info` shows what each channel was taken for.
 - **Interrupted recordings** (EDF+D, breaks in BrainVision) are read with their pauses. All times count recorded signal only. No filter, spectrum
   segment or epoch runs across a pause.
 - **De-identifying** (EDF and BDF only) clears patient, staff, equipment and date in the header, keeps the time of day, and drops anything behind the last record. Annotations stay unless you remove
