@@ -1,0 +1,118 @@
+namespace bleeg_cli
+
+// Tables of power: per frequency, and per band.
+
+/// Samples of a montage's lines, loading only the records that they need.
+fn values(path: str, r: bleeg.Recording, m: bleeg.Montage, from: f64, to: f64, look: bleeg.Look) -> Vec<Vec<f64>> needs { std.sys.Fs } fails { Wrong } {
+    let (first, n) = r.plan(from, to, look)
+    let part = piece(path, r.header + first * r.size, n * r.size)?
+    r.values(part, first, m, from, to, look) catch { e => fail wrong(e) }
+}
+
+/// The annotations of a file, or of the one named by --notes, counted from this recording's start.
+fn annotations(path: str) -> Vec<bleeg.Note> needs { std.sys.Fs } fails { Wrong } {
+    let size = (std.sys.Fs.stat(path) catch { _ => fail Wrong { why: "could not read $path" } }).len
+    let d = piece(path, 0, size)?
+    let r = bleeg.parse(d, size) catch { e => fail wrong(e) }
+    r.notes(d[r.header..r.header + r.records * r.size], false)
+}
+
+/// One spectrum per line, over all these stretches of time together.
+priv fn spectra(path: str, r: bleeg.Recording, m: bleeg.Montage, o: Options, spans: Vec<(f64, f64)>) -> Vec<bleeg.Spectrum> needs { std.sys.Fs } fails { Wrong } {
+    let c = m.traces[0].plus.to_u64()
+    for t in m.traces {
+        if r.channels[t.plus.to_u64()].count != r.channels[c].count { fail Wrong { why: "these channels have different sample rates; choose some of one rate with --channels" } }
+    }
+    let rate = r.rate(c)
+    let n = bleeg.segment(rate, o.segment)
+    let out: Vec<bleeg.Spectrum> = [bleeg.welch([], rate, n) for _ in m.traces]
+    for (from, to) in spans {
+        for (a, b) in bleeg.pieces(from, to, rate, n) {
+            let lines = values(path, r, m, a, b, o.look)?
+            for k in 0..lines.len() { out[k].add(bleeg.welch(lines[k], rate, n)) }
+        }
+    }
+    out
+}
+
+struct Part {
+    during: str
+    from: f64
+    to: f64
+    spans: Vec<(f64, f64)>
+}
+
+/// The stretches of time that the options ask for, each of which gets its own row.
+priv fn parts(path: str, r: bleeg.Recording, o: Options) -> Vec<Part> needs { std.sys.Fs } fails { Wrong } {
+    let end = if o.seconds > 0.0 { std.f64.min(o.from + o.seconds, r.seconds()) } else { r.seconds() }
+    if o.each_note || o.during.len() > 0 {
+        if o.every > 0.0 { fail Wrong { why: "choose either --every or annotations" } }
+        let notes = annotations(if o.notes.len() > 0 { o.notes } else { path })?
+        let out: Vec<Part> = []
+        let chosen: Vec<str> = if o.each_note { bleeg.texts(notes) } else { Vec.filled(1, o.during.clone()) }
+        for t in chosen {
+            let spans: Vec<(f64, f64)> = []
+            for (a, b) in bleeg.stretches(notes, t, r.seconds()) {
+                let x = std.f64.max(a, o.from)
+                let y = std.f64.min(b, end)
+                if y > x { spans.push((x, y)) }
+            }
+            if spans.len() > 0 { out.push(Part { during: t.clone(), from: spans[0].0, to: spans[spans.len() - 1].1, spans: spans.clone() }) }
+        }
+        if out.len() == 0 { fail Wrong { why: if o.each_note { "there are no annotations in this part" } else { "no annotation says ${o.during}; see them with: bleeg notes" } } }
+        return out
+    }
+    if o.every <= 0.0 { return [Part { during: "", from: o.from, to: end, spans: [(o.from, end)] }] }
+    if (end - o.from) / o.every > 1000000.0 { fail Wrong { why: "--every is too short" } }
+    let out: Vec<Part> = []
+    let k = 0.0
+    while o.from + (k + 1.0) * o.every <= end + 0.000001 {
+        let a = o.from + k * o.every
+        out.push(Part { during: "", from: a, to: a + o.every, spans: [(a, a + o.every)] })
+        k += 1.0
+    }
+    out
+}
+
+fn spectrum(path: str, r: bleeg.Recording, m: bleeg.Montage, o: Options) -> Vec<u8> needs { std.sys.Fs } fails { Wrong } {
+    let p = parts(path, r, o)?
+    let s = spectra(path, r, m, o, p[0].spans)?
+    if s[0].segments == 0 { fail Wrong { why: "no stretch is as long as one segment; shorten it with --segment" } }
+    let out = std.bytes.Bytes.new()
+    out.push_str("Hz")
+    for t in m.traces { out.push_str(",${cell(r.trace_name(t))}") }
+    out.push_str("\n")
+    for k in 0..s[0].power.len() {
+        out.push_str("${k.to_f64() * s[0].step}")
+        for x in s { out.push_str(",${x.power[k]}") }
+        out.push_str("\n")
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+fn bands(path: str, r: bleeg.Recording, m: bleeg.Montage, o: Options) -> Vec<u8> needs { std.sys.Fs } fails { Wrong } {
+    let out = std.bytes.Bytes.new()
+    out.push_str("during,from,to,channel,segments")
+    for (name, _, _) in bleeg.BANDS { out.push_str(",$name (µV²)") }
+    for (name, _, _) in bleeg.BANDS { out.push_str(",$name (%)") }
+    out.push_str("\n")
+    let any = false
+    for p in parts(path, r, o)? {
+        let s = spectra(path, r, m, o, p.spans)?
+        for k in 0..s.len() {
+            // A stretch shorter than one segment has no spectrum, and an empty row says so.
+            out.push_str("${cell(p.during)},${p.from},${p.to},${cell(r.trace_name(m.traces[k]))},${s[k].segments}")
+            if s[k].segments == 0 {
+                out.push_str(",,,,,,,,,,\n")
+                continue
+            }
+            any = true
+            let all = s[k].band(bleeg.BANDS[0].1, bleeg.BANDS[bleeg.BANDS.len() - 1].2)
+            for (_, low, high) in bleeg.BANDS { out.push_str(",${s[k].band(low, high)}") }
+            for (_, low, high) in bleeg.BANDS { out.push_str(",${if all > 0.0 { 100.0 * s[k].band(low, high) / all } else { 0.0 }}") }
+            out.push_str("\n")
+        }
+    }
+    if !any { fail Wrong { why: "no stretch is as long as one segment; shorten it with --segment" } }
+    std.bytes.Bytes.into_vec(move out)
+}

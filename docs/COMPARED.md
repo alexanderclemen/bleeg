@@ -7,6 +7,7 @@ machine with four cores of a 2.1 GHz Xeon.
 
 On two recordings bleeg's samples equal MNE's to within rounding, and with the same Butterworth filters they differ by less than 0.0001 µV (50 s of 23
 channels around a seizure, 20 s of 64 channels). References and bipolar montages agree to within rounding too
+and so do power spectra after Welch
 ([`tests/compare_mne.py`](../tests/compare_mne.py)).
 
 ## Speed
@@ -56,19 +57,18 @@ Repeat it with [`bench/compare.py`](../bench/compare.py). EDFbrowser and EEGLAB 
 | Look at traces | in any browser, one 170 KB file | window from Python | no | no |
 | Remove the patient | yes | yes | by hand | yes |
 | Use it without Python | browser, Node, command line | no | no | no |
-| Power spectrum, frequency bands | no | yes | no | no |
+| Power spectrum, frequency bands | yes | yes | no | no |
 | Epochs, averages, evoked potentials | no | yes | no | no |
 | Artefact removal (ICA) | no | yes | no | no |
 | Source localisation, statistics | no | yes | no | no |
 | Years of use in published research | no | yes | yes | some |
 
-So today bleeg competes with MNE at opening, looking, filtering, converting and cleaning files. It doesn't compete at analysis.
+So today bleeg competes with MNE at opening, looking, filtering, converting and cleaning files. Of analysis it has spectra and band power.
 
 ## The gaps that matter most
 
 1. **Interrupted EDF+D and BrainVision files**, so that more recordings open at all.
-2. **Spectrum and band power**, the first thing most analyses need.
-3. **Epochs and averages** around annotations.
-4. **A Python package**, so that people can use bleeg next to MNE instead of having to choose.
+2. **Epochs and averages** around annotations.
+3. **A Python package**, so that people can use bleeg next to MNE instead of having to choose.
 
 ICA, source localisation and statistics are what MNE is best at. Handing clean data over to it is worth more than rebuilding them.

@@ -77,6 +77,22 @@ test('montages change the lines, and a bipolar one needs both electrodes', async
   assert.deepEqual(p.faults, []);
 });
 
+test('the spectrum window shows bands while an annotation holds', async () => {
+  const p = await page(new URL('eeg-viewer.html', dist).href);
+  await p.click('#try');
+  await p.locator('#marks button').nth(2).waitFor();
+  await p.click('#analyse');
+  await p.selectOption('#over', 'at Eyes closed');
+  await p.waitForFunction(() => /averaged: 21/.test(document.querySelector('eeg-viewer').shadowRoot.getElementById('labsay').textContent));
+  assert.equal(await p.locator('#bands tbody tr').count(), 19);
+  await p.getByRole('button', { name: 'EEG O1-Ref' }).click();
+  await p.locator('#plot').hover({ position: { x: 216, y: 100 } });
+  assert.match(await p.textContent('#point'), /^EEG O1-Ref {2}10 Hz {2}\d+\.\d dB$/);
+  await p.click('#shut');
+  assert.equal(await p.locator('#lab').isVisible(), false);
+  assert.deepEqual(p.faults, []);
+});
+
 test('the element loads its src and can be driven from the page', async () => {
   const p = await page(`${base}/element`);
   await p.locator('#marks button').nth(2).waitFor();

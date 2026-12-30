@@ -8,6 +8,7 @@
   <label>Mains filter<select id="notch"><option value="0">Off<option value="50" selected>50 Hz<option value="60">60 Hz</select></label>
   <label>Montage<select id="montage"></select></label>
   <label>Up means<select id="up"><option value="-1" selected>Negative<option value="1">Positive</select></label>
+  <button id="analyse">Spectrum</button>
   <button id="again">Open file</button>
 </header>
 <div id="say" role="status" hidden></div>
@@ -30,3 +31,9 @@
   <div id="bar" role="slider" tabindex="0" aria-label="Position in the recording"><div id="thumb"></div><div id="ticks"></div></div>
 </footer>
 <div id="tip" hidden></div>
+<dialog id="lab" aria-labelledby="labname">
+  <div class="labhead"><h1 id="labname">Power spectrum</h1><label>Over<select id="over"></select></label><button id="shut">Close</button></div>
+  <div class="labplot"><canvas id="plot" role="img" aria-label="Power per frequency, one line per channel; the table below has the numbers"></canvas></div>
+  <div class="labnote"><span id="point"></span><span id="labsay" role="status"></span></div>
+  <div class="labtable"><table id="bands"></table></div>
+</dialog>

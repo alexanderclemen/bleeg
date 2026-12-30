@@ -1,4 +1,4 @@
-"""Check references and montages against MNE.
+"""Check references, montages and spectra against MNE.
 
     pip install mne
     python3 tests/compare_mne.py build/bleeg FILE     a recording with single electrodes, such as S001R04.edf from
@@ -38,4 +38,15 @@ check("against Cz", ["--reference", "Cz"], lambda _: raw.copy().set_eeg_referenc
 check("against T9 and T10", ["--reference", "T9+T10"], lambda _: raw.copy().set_eeg_reference(["T9", "T10"]))
 check("longitudinal montage", ["--montage", "longitudinal"], bipolar)
 check("transverse montage", ["--montage", "transverse"], bipolar)
-sys.exit(bad > 0)
+
+# Spectra: the same segments, window and overlap in both.
+with tempfile.TemporaryDirectory() as tmp:
+    out = os.path.join(tmp, "out.csv")
+    subprocess.run([tool, "spectrum", path, out], check=True)
+    got = np.loadtxt(out, delimiter=",", skiprows=1)
+n = 2 * (len(got) - 1)
+want = raw.compute_psd(method="welch", n_fft=n, n_per_seg=n, n_overlap=n // 2, window="hamming", picks="all").get_data() * 1e12
+worst = np.abs(got[:, 1:].T / want - 1)[:, 1:].max()
+bad += worst > 1e-6
+print(f"{'ok ' if worst <= 1e-6 else 'BAD'} spectrum: {want.shape[0]} lines, {want.shape[1]} frequencies, largest difference {100 * worst:.0e} %")
+sys.exit(int(bad > 0))

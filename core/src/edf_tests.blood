@@ -182,3 +182,29 @@ test "names in a picture can't break it" {
     assert clock(3725.5) == "1:02:05.50"
     assert px(-0.26) == "-0.3"
 }
+
+test "a sine has its power at its own frequency" {
+    // 640 = 2^7 * 5 points, and 10 µV at 10 Hz hold 50 µV².
+    let x: Vec<f64> = [10.0 * v for v in wave(10.0, 160.0, 4000)]
+    let n = segment(160.0, 4.0)
+    assert n == 640
+    let s = welch(x, 160.0, n)
+    assert s.segments == 11
+    assert s.step == 0.25
+    let alpha = s.band(8.0, 13.0)
+    assert alpha > 49.9 && alpha < 50.1
+    assert s.band(13.0, 30.0) < 0.01
+    assert welch(x[0..600], 160.0, n).segments == 0
+}
+
+test "segments have small factors" {
+    assert segment(256.0, 4.0) == 1024
+    assert segment(173.61, 4.0) == 648
+    assert segment(0.1, 1.0) == 2
+}
+
+test "annotations hold until the next one or for as long as they say" {
+    let notes: Vec<Note> = [Note { at: 0.5, lasts: 0.0, text: "open" }, Note { at: 30.0, lasts: 0.0, text: "closed" }, Note { at: 75.0, lasts: 5.0, text: "open" }]
+    assert stretches(notes, "open", 120.0) == [(0.5, 30.0), (75.0, 80.0)]
+    assert stretches(notes, "closed", 60.0) == [(30.0, 60.0)]
+}

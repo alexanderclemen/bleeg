@@ -5,7 +5,7 @@ namespace bleeg_tools
 
 struct Wrong { why: str }
 
-const LIBRARY: str = "load, open, openSample, Recording, EegError"
+const LIBRARY: str = "load, open, openSample, Recording, EegError, BANDS"
 const NOTICE: str = "/*! bleeg, MIT. Not for diagnosis. Contains Blood's standard library (MIT, Anomaly) and lines from 3Bloodicom (MIT, ThreeB); see NOTICE. */\n"
 
 pub fn main() -> u8 {
@@ -53,12 +53,12 @@ priv fn pack(js: str, engine: str) needs { std.sys.Fs, std.sys.Stdio } fails { W
     let packed = std.enc.base64_str(std.compress.deflate.deflate_level(wasm, 9), .Standard)
     let page = quoted("<style>${read("$js/src/page/viewer.css")?}</style>${read("$js/src/page/viewer.html")?}")
     let library = "const ENGINE = '$packed';\n${inner(read("$js/src/engine.js")?)}${inner(read("$js/src/index.js")?)}"
-    let viewer = "const PAGE = $page;\n${inner(read("$js/src/viewer.js")?)}"
+    let viewer = "const PAGE = $page;\n${inner(read("$js/src/viewer.js")?)}${inner(read("$js/src/lab.js")?)}"
     let out = "$js/dist"
     std.sys.Fs.make_dir_all(out) catch { _ => fail Wrong { why: "could not make $out" } }
     write("$out/index.js", "$NOTICE${library}export { $LIBRARY };\n")?
     write("$out/index.script.js", "${NOTICE}window.EEG = (() => {\n${library}return { $LIBRARY };\n})();\n")?
-    write("$out/viewer.js", "${NOTICE}import { open, openSample, Recording, EegError } from './index.js';\n${viewer}export { EegViewer };\n")?
+    write("$out/viewer.js", "${NOTICE}import { open, openSample, Recording, EegError, BANDS } from './index.js';\n${viewer}export { EegViewer };\n")?
     let whole = "$NOTICE(() => {\n$library${viewer}window.EEG = { $LIBRARY, EegViewer };\n})();\n"
     write("$out/viewer.script.js", whole)?
     write("$out/index.d.ts", read("$js/src/index.d.ts")?)?

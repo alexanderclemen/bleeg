@@ -10,6 +10,7 @@ each function are the reference.
 | `edf.blood` | header, samples, annotations: `parse`, `Recording.samples`, `Recording.notes`, `Recording.find` |
 | `montage.blood` | what is measured against what: `Montage`, `Recording.longitudinal`, `Recording.transverse`, `Recording.ears` |
 | `trace.blood` | filters, lines for the screen: `Recording.values`, `Recording.draw` |
+| `spectrum.blood` | power per frequency: `welch`, `Spectrum.band`, `stretches` |
 | `picture.blood` | a page as SVG: `Recording.svg` |
 | `clean.blood` | taking the person out: `Recording.clean_header`, `Recording.clean_notes` |
 | `sample.blood` | the made-up example |
@@ -21,6 +22,10 @@ What isn't Blood: `js/src` loads pieces of the file, paints on a canvas and hand
 ## The command line
 
 `bleeg` alone lists every command and option. `csv` needs channels of one sample rate; choose them with `--channels`.
+
+`spectrum` and `bands` cut the signal into segments of four seconds that overlap by half, take away each one's mean, weight it with a Hamming window and
+average the powers. Bands are delta 1 to 4, theta 4 to 8, alpha 8 to 13, beta 13 to 30 and gamma 30 to 45 Hz; the shares are of 1 to 45 Hz.
+`bleeg bands night.edf stages.csv --each-note --notes scoring.edf` gives one row per sleep stage and channel.
 
 ## Building
 

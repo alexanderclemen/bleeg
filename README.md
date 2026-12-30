@@ -2,7 +2,7 @@
 
 **Bleeg is blood and EEG: an EEG library and viewer, written in [Blood](https://github.com/anomalyco/blood).**
 
-Read, show, filter, convert and de-identify EEG recordings (EDF, EDF+ and BDF) in the browser, in Node, from the command line and from
+Read, show, filter, analyse, convert and de-identify EEG recordings (EDF, EDF+ and BDF) in the browser, in Node, from the command line and from
 Blood. No dependencies. The reading, filters and drawing data are Blood; a thin layer of JavaScript connects them to the page. The project is
 laid out like [3Bloodicom](https://github.com/threebdev/3Bloodicom), which does this for DICOM.
 
@@ -32,6 +32,7 @@ import { open } from './dist/index.js';
 const recording = await open(file);                                    // a File, Blob or bytes
 recording.signals;                                                      // names, units, sample rates
 const [o1] = await recording.samples({ channels: ['O1'], from: 30, to: 40, low: 0.5, high: 40, notch: 50 });
+const [power] = await recording.spectrum({ channels: ['O1'], during: 'Eyes closed' });   // power.bands.alpha
 const notes = await recording.notes();                                  // [{ at: 30, lasts: 0, text: 'Eyes closed' }]
 const clean = await recording.deidentify({ removeNotes: true });        // a Blob without the person
 ```
@@ -42,6 +43,7 @@ const clean = await recording.deidentify({ removeNotes: true });        // a Blo
 bleeg info night.edf
 bleeg csv night.edf o1.csv --channels O1,O2 --from 30 --seconds 10 --low 0.5
 bleeg svg night.edf page.svg --from 30 --montage longitudinal
+bleeg bands night.edf stages.csv --each-note --notes scoring.edf
 bleeg clean night.edf shared.edf --remove-notes
 ```
 
@@ -65,7 +67,7 @@ More: [the JavaScript API and the viewer](docs/API.md) · [Blood, the command li
 ![Time for four jobs on a one-hour recording: bleeg next to MNE, pyedflib and edfio](docs/speed.svg)
 
 Three to six times as fast as MNE with the same filters, no faster at loading a long file, and ready in 17 ms where MNE needs a second to start.
-bleeg has no epochs, spectra or ICA; for analysis, MNE does far more. [All numbers, what each tool can do, and what is missing](docs/COMPARED.md).
+bleeg has power spectra and band power, but no epochs or ICA; for analysis, MNE does far more. [All numbers, what each tool can do, and what is missing](docs/COMPARED.md).
 
 ![The start of a seizure in the viewer](docs/seizure.png)
 

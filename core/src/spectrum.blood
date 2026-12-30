@@ -1,0 +1,218 @@
+namespace bleeg
+
+// Power per frequency after Welch: the signal is cut into segments that overlap by half, each is freed of its mean,
+// weighted with a Hamming window and transformed, and the powers are averaged.
+
+/// Mean power of one line. `power[k]` belongs to k * step Hz and is in µV² per Hz.
+pub struct Spectrum {
+    pub step: f64
+    pub power: Vec<f64>
+    /// How many segments went in; 0 when the signal was shorter than one.
+    pub segments: u64
+}
+
+pub const BANDS: [(str, f64, f64); 5] = [("delta", 1.0, 4.0), ("theta", 4.0, 8.0), ("alpha", 8.0, 13.0), ("beta", 13.0, 30.0), ("gamma", 30.0, 45.0)]
+
+/// Power between two frequencies in µV², the lower one included and the upper one not.
+pub fn Spectrum.band(s: Spectrum, low: f64, high: f64) -> f64 {
+    let sum = 0.0
+    for k in 0..s.power.len() {
+        let hz = k.to_f64() * s.step
+        if hz >= low - 0.000001 && hz < high - 0.000001 { sum += s.power[k] }
+    }
+    sum * s.step
+}
+
+/// Take in another spectrum of the same line, each weighted by its segments.
+pub fn Spectrum.add(mut s: Spectrum, more: Spectrum) {
+    if more.segments == 0 { return }
+    if s.segments == 0 {
+        s = Spectrum { step: more.step, power: more.power.clone(), segments: more.segments }
+        return
+    }
+    let a = s.segments.to_f64()
+    let b = more.segments.to_f64()
+    for k in 0..s.power.len() { s.power[k] = (s.power[k] * a + more.power[k] * b) / (a + b) }
+    s.segments += more.segments
+}
+
+/// Samples in a segment of about this many seconds: the next even number downwards that has no prime factor above 5.
+pub fn segment(rate: f64, seconds: f64) -> u64 {
+    let n = std.num.min((rate * seconds + 0.000001).floor().to_u64(), 1048576)
+    n -= n % 2
+    while n > 2 {
+        let m = n
+        for p in [2u64, 3, 5] {
+            while m % p == 0 { m /= p }
+        }
+        if m == 1 { return n }
+        n -= 2
+    }
+    2
+}
+
+/// cos and -sin of all n-th parts of a turn.
+struct Turns {
+    re: Vec<f64>
+    im: Vec<f64>
+}
+
+priv fn turns(n: u64) -> Turns {
+    let t = Turns { re: Vec.with_capacity(n), im: Vec.with_capacity(n) }
+    for k in 0..n {
+        let (s, c) = (std.f64.TAU * k.to_f64() / n.to_f64()).sin_cos()
+        t.re.push(c)
+        t.im.push(0.0 - s)
+    }
+    t
+}
+
+/// One stage of the transform after Stockham, for `LANES` signals side by side: `done` points are joined already,
+/// `p` such parts are joined now. `x` goes in, `y` comes out.
+@overflow(wrap)
+priv fn stage(xr: [f64], xi: [f64], mut yr: [f64], mut yi: [f64], n: u64, p: u64, done: u64, t: Turns) {
+    let apart = n / p
+    let skip = n / (done * p)
+    for j in 0..apart {
+        let k = j % done
+        let to = (j / done) * done * p + k
+        if p == 2 {
+            let c = std.simd.f64x4.splat(t.re[k * skip])
+            let s = std.simd.f64x4.splat(t.im[k * skip])
+            let ar = std.simd.f64x4.load_slice(xr, j * LANES)
+            let ai = std.simd.f64x4.load_slice(xi, j * LANES)
+            let br = std.simd.f64x4.load_slice(xr, (j + apart) * LANES)
+            let bi = std.simd.f64x4.load_slice(xi, (j + apart) * LANES)
+            let wr = br * c - bi * s
+            let wi = br * s + bi * c
+            std.simd.f64x4.store_slice(ar + wr, mut yr, to * LANES)
+            std.simd.f64x4.store_slice(ai + wi, mut yi, to * LANES)
+            std.simd.f64x4.store_slice(ar - wr, mut yr, (to + done) * LANES)
+            std.simd.f64x4.store_slice(ai - wi, mut yi, (to + done) * LANES)
+            continue
+        }
+        for q in 0..p {
+            let sr = std.simd.f64x4.splat(0.0)
+            let si = std.simd.f64x4.splat(0.0)
+            for r in 0..p {
+                // The twiddle of part r, and its place in the small transform of p points, in one turn.
+                let w = (r * k * skip + r * q * apart) % n
+                let c = std.simd.f64x4.splat(t.re[w])
+                let s = std.simd.f64x4.splat(t.im[w])
+                let br = std.simd.f64x4.load_slice(xr, (j + r * apart) * LANES)
+                let bi = std.simd.f64x4.load_slice(xi, (j + r * apart) * LANES)
+                sr = sr + br * c - bi * s
+                si = si + br * s + bi * c
+            }
+            std.simd.f64x4.store_slice(sr, mut yr, (to + q * done) * LANES)
+            std.simd.f64x4.store_slice(si, mut yi, (to + q * done) * LANES)
+        }
+    }
+}
+
+/// The spectrum of samples in µV. `n` comes from `segment`.
+pub fn welch(x: [f64], rate: f64, n: u64) -> Spectrum {
+    let bins = n / 2 + 1
+    let hop = n / 2
+    let count = if x.len() >= n { (x.len() - n) / hop + 1 } else { 0 }
+    let out = Spectrum { step: rate / n.to_f64(), power: Vec.filled(bins, 0.0), segments: count }
+    if count == 0 { return out }
+    let t = turns(n)
+    let window: Vec<f64> = [0.54 - 0.46 * c for c in t.re]
+    let energy = 0.0
+    for w in window { energy += w * w }
+    let factors: Vec<u64> = []
+    let left = n
+    for p in [5u64, 3, 2] {
+        while left % p == 0 {
+            factors.push(p)
+            left /= p
+        }
+    }
+    let size = n * LANES
+    let ar: Vec<f64> = Vec.filled(size, 0.0)
+    let ai: Vec<f64> = Vec.filled(size, 0.0)
+    let br: Vec<f64> = Vec.filled(size, 0.0)
+    let bi: Vec<f64> = Vec.filled(size, 0.0)
+    // Two segments travel as the two halves of one complex signal. Their powers add up to half of what the transform
+    // holds at k and n - k together, and only the sum is needed.
+    let g: u64 = 0
+    while g < count {
+        for l in 0..2 * LANES {
+            let lane = l / 2
+            let start = (g + l) * hop
+            let mean = 0.0
+            if g + l < count {
+                for v in x[start..start + n] { mean += v }
+                mean /= n.to_f64()
+            }
+            for i in 0..n {
+                let v = if g + l < count { (x[start + i] - mean) * window[i] } else { 0.0 }
+                if l % 2 == 0 { ar[i * LANES + lane] = v } else { ai[i * LANES + lane] = v }
+            }
+        }
+        let done: u64 = 1
+        for p in factors {
+            stage(ar, ai, mut br.items.slice_mut(0, size), mut bi.items.slice_mut(0, size), n, p, done, t)
+            std.mem.swap(mut ar, mut br)
+            std.mem.swap(mut ai, mut bi)
+            done *= p
+        }
+        for k in 0..bins {
+            let m = (n - k) % n
+            let sum = 0.0
+            for l in 0..LANES {
+                sum += ar[k * LANES + l] * ar[k * LANES + l] + ai[k * LANES + l] * ai[k * LANES + l]
+                sum += ar[m * LANES + l] * ar[m * LANES + l] + ai[m * LANES + l] * ai[m * LANES + l]
+            }
+            out.power[k] += sum / 2.0
+        }
+        g += 2 * LANES
+    }
+    // Frequencies below 0 mirror those above, so all but the two ends count twice.
+    for k in 0..bins { out.power[k] *= (if k == 0 || k == n / 2 { 1.0 } else { 2.0 }) / (rate * energy * count.to_f64()) }
+    out
+}
+
+/// When an annotation holds: for its own duration, or without one until the next annotation or the recording's end.
+pub fn stretches(notes: Vec<Note>, text: str, end: f64) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    for n in notes {
+        if n.text != text { continue }
+        let until = end
+        if n.lasts > 0.0 {
+            until = n.at + n.lasts
+        } else {
+            for o in notes {
+                if o.at > n.at { until = std.f64.min(until, o.at) }
+            }
+        }
+        let a = std.f64.max(n.at, 0.0)
+        let b = std.f64.min(until, end)
+        if b > a { out.push((a, b)) }
+    }
+    out
+}
+
+/// The texts of the annotations, each once, in the order they first appear.
+pub fn texts(notes: Vec<Note>) -> Vec<str> {
+    let out: Vec<str> = []
+    for n in notes {
+        if n.text.len() > 0 && !out.contains(n.text) { out.push(n.text.clone()) }
+    }
+    out
+}
+
+/// Seconds of signal that `spectrum` readers load at a time, as whole half segments: pieces share half a segment, so
+/// that together they hold the same segments as the whole would.
+pub fn pieces(from: f64, to: f64, rate: f64, n: u64) -> Vec<(f64, f64)> {
+    let hop = (n / 2).to_f64() / rate
+    let step = hop * std.f64.max((300.0 / hop).floor(), 1.0)
+    let out: Vec<(f64, f64)> = []
+    let a = from
+    while a + 2.0 * hop <= to + 0.000001 {
+        out.push((a, std.f64.min(a + step + hop, to)))
+        a += step
+    }
+    out
+}

@@ -16,6 +16,8 @@ don't have to fit in memory. `openSample()` gives a made-up one.
 | `samples({ channels, from, to, ...filters })` | the samples of a stretch of time, voltages in µV |
 | `lines({ channels, from, to, columns, ...filters })` | the same made ready for painting, at most two numbers per column of pixels |
 | `notes(found?)` | the annotations. Reads the whole file, in pieces; `found` hears of each piece and may return `false` to stop |
+| `spectrum({ channels, from, to, during, notes, segment, ...filters })` | power per frequency (Welch) in µV²/Hz, and `bands` in µV²; `during` keeps to the time while an annotation holds |
+| `stretches(text, notes?)` | when the annotations with this text hold, as pairs of start and end |
 | `toSVG({ channels, from, to, width, row, scale, negativeUp, ...filters })` | a page of traces |
 | `deidentify({ keepDate, removeNotes })` | a cleaned copy as a Blob |
 

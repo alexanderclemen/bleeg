@@ -9,14 +9,22 @@ Read, convert, draw and clean EEG recordings (EDF, EDF+, BDF). Not for diagnosis
   svg FILE OUT [options]       a page of traces as a picture
   clean FILE OUT [--keep-date] [--remove-notes]
                                remove patient, staff, equipment and date from the header
+  spectrum FILE OUT [options]  power per frequency, in microvolts squared per Hz
+  bands FILE OUT [options]     power in delta, theta, alpha, beta and gamma, and the share of each
   sample OUT                   write a made-up example recording
 
-Options for csv and svg:
+Options for everything that writes a table or a picture:
   --from S, --seconds S        part of the recording; svg shows 10 seconds, csv takes everything
   --channels A,B               by name, by number from 1, or as a difference: Fp1-F7
   --montage NAME               longitudinal or transverse, instead of --channels
   --reference WHAT             average, ears, or electrodes joined by a plus: Cz, A1+A2
   --low HZ, --high HZ, --notch HZ
+Options for spectrum and bands:
+  --segment S                  length of the pieces that are averaged (4)
+  --during TEXT                only while this annotation holds: for its own length, or until the next one
+  --each-note                  bands: every annotation text by itself
+  --every S                    bands: one row per so many seconds
+  --notes FILE                 annotations from another file, such as a sleep scoring
 Options for svg:
   --scale UV                   microvolts per row (100)
   --width PX, --row PX, --positive-up
@@ -44,14 +52,14 @@ pub fn main() -> u8 {
 
 priv fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(s) catch { _ => {} } }
 
-priv fn wrong(b: bleeg.Bad) -> Wrong { Wrong { why: b.message() } }
+fn wrong(b: bleeg.Bad) -> Wrong { Wrong { why: b.message() } }
 
-priv fn save(path: str, move body: Vec<u8>) needs { std.sys.Fs } fails { Wrong } {
+fn save(path: str, move body: Vec<u8>) needs { std.sys.Fs } fails { Wrong } {
     std.sys.Fs.write(path, body) catch { _ => fail Wrong { why: "could not write $path" } }
 }
 
 /// Part of a file, so that long recordings don't have to be read whole.
-priv fn piece(path: str, at: u64, len: u64) -> Vec<u8> needs { std.sys.Fs } fails { Wrong } {
+fn piece(path: str, at: u64, len: u64) -> Vec<u8> needs { std.sys.Fs } fails { Wrong } {
     let fd = std.sys.Fs.open(path, .Read) catch { _ => fail Wrong { why: "could not read this file" } }
     let got = try std.sys.Fs.read_exact_at(fd, at, len)
     std.sys.Fs.close(move fd) catch { _ => fail Wrong { why: "could not close this file" } }
@@ -74,6 +82,11 @@ struct Options {
     positive: bool = false
     keep_date: bool = false
     remove_notes: bool = false
+    segment: f64 = 4.0
+    during: str = ""
+    each_note: bool = false
+    every: f64 = 0.0
+    notes: str = ""
 }
 
 priv fn number(a: Vec<str>, i: u64) -> f64 fails { Wrong } {
@@ -88,6 +101,8 @@ priv fn options(cmd: str, a: Vec<str>, from: u64) -> Options fails { Wrong } {
     let i = from
     let clean = cmd == "clean"
     let svg = cmd == "svg"
+    let bands = cmd == "bands"
+    let power = bands || cmd == "spectrum"
     while i < a.len() {
         let k = a[i].clone()
         if clean && k == "--keep-date" {
@@ -96,6 +111,8 @@ priv fn options(cmd: str, a: Vec<str>, from: u64) -> Options fails { Wrong } {
             o.remove_notes = true
         } else if svg && k == "--positive-up" {
             o.positive = true
+        } else if bands && k == "--each-note" {
+            o.each_note = true
         } else {
             i += 1
             if !clean && k == "--from" {
@@ -108,6 +125,13 @@ priv fn options(cmd: str, a: Vec<str>, from: u64) -> Options fails { Wrong } {
                 o.look.high = number(a, i)?
             } else if !clean && k == "--notch" {
                 o.look.hum = number(a, i)?
+            } else if power && k == "--segment" {
+                o.segment = number(a, i)?
+            } else if bands && k == "--every" {
+                o.every = number(a, i)?
+            } else if power && (k == "--during" || k == "--notes") {
+                if i >= a.len() { fail Wrong { why: "$k needs a value" } }
+                if k == "--during" { o.during = a[i].clone() } else { o.notes = a[i].clone() }
             } else if svg && k == "--scale" {
                 o.scale = number(a, i)?
             } else if svg && k == "--width" {
@@ -128,8 +152,8 @@ priv fn options(cmd: str, a: Vec<str>, from: u64) -> Options fails { Wrong } {
     o
 }
 
-/// Lines by name, number or montage. Without a choice: every signal.
-priv fn choose(r: bleeg.Recording, o: Options) -> Vec<bleeg.Trace> fails { Wrong } {
+/// Lines by name, number or montage. Without a choice: every signal, or for an analysis every voltage.
+priv fn choose(r: bleeg.Recording, o: Options, volts: bool) -> Vec<bleeg.Trace> fails { Wrong } {
     if o.montage.len() > 0 {
         if o.channels.len() > 0 { fail Wrong { why: "choose either --channels or --montage" } }
         let list = match o.montage {
@@ -143,7 +167,7 @@ priv fn choose(r: bleeg.Recording, o: Options) -> Vec<bleeg.Trace> fails { Wrong
     let out: Vec<bleeg.Trace> = []
     if o.channels.len() == 0 {
         for i in 0..r.channels.len() {
-            if !(r.channels[i].kind is .Notes) { out.push(bleeg.Trace { plus: i.to_u32() }) }
+            if !(r.channels[i].kind is .Notes) && !(volts && r.channels[i].kind is .Other) { out.push(bleeg.Trace { plus: i.to_u32() }) }
         }
         return out
     }
@@ -160,8 +184,8 @@ priv fn choose(r: bleeg.Recording, o: Options) -> Vec<bleeg.Trace> fails { Wrong
     out
 }
 
-priv fn montage(r: bleeg.Recording, o: Options) -> bleeg.Montage fails { Wrong } {
-    let traces = choose(r, o)?
+priv fn montage(r: bleeg.Recording, o: Options, volts: bool) -> bleeg.Montage fails { Wrong } {
+    let traces = choose(r, o, volts)?
     let refs: Vec<u32> = []
     if o.reference == "ears" {
         refs = r.ears()
@@ -197,7 +221,7 @@ priv fn info(r: bleeg.Recording) needs { std.sys.Stdio } {
 }
 
 /// A field of a table: quoted when it has to be, and never read as a formula by a spreadsheet.
-priv fn cell(s: str) -> str {
+fn cell(s: str) -> str {
     let t = if s.starts_with("=") || s.starts_with("+") || s.starts_with("-") || s.starts_with("@") { "'$s" } else { s.clone() }
     if t.contains(",") || t.contains("\"") { "\"${t.replace("\"", "\"\"")}\"" } else { t }
 }
@@ -227,12 +251,13 @@ priv fn run(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
         save(a[1], bleeg.sample())?
         return
     }
-    let writes = cmd == "csv" || cmd == "svg" || cmd == "clean"
+    let power = cmd == "spectrum" || cmd == "bands"
+    let writes = cmd == "csv" || cmd == "svg" || cmd == "clean" || power
     if !writes && cmd != "info" && cmd != "notes" { fail Wrong { why: "no command called $cmd" } }
     if writes && a.len() < 3 { fail Wrong { why: "$cmd needs a name for the result" } }
     if writes && a[1] == a[2] { fail Wrong { why: "the result can't replace the recording itself" } }
     let size = (std.sys.Fs.stat(a[1]) catch { _ => fail Wrong { why: "could not read this file" } }).len
-    let d = piece(a[1], 0, if cmd == "csv" || cmd == "info" { std.num.min(size, bleeg.MOST_HEADER) } else { size })?
+    let d = piece(a[1], 0, if cmd == "csv" || cmd == "info" || power { std.num.min(size, bleeg.MOST_HEADER) } else { size })?
     let r = bleeg.parse(d, size) catch { e => fail wrong(e) }
     let end = r.header + r.records * r.size
     if cmd == "info" {
@@ -254,9 +279,13 @@ priv fn run(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
         save(a[2], move d)?
         return
     }
-    let m = montage(r, o)?
+    let m = montage(r, o, power)?
     if m.traces.len() == 0 { fail Wrong { why: "this file has no signals" } }
     if o.from >= r.seconds() { fail Wrong { why: "the recording is only ${bleeg.clock(r.seconds())} long" } }
+    if power {
+        save(a[2], if cmd == "bands" { bands(a[1], r, m, o)? } else { spectrum(a[1], r, m, o)? })?
+        return
+    }
     let long = if o.seconds > 0.0 { o.seconds } else if cmd == "svg" { 10.0 } else { r.seconds() }
     let to = std.f64.min(o.from + long, r.seconds())
     let (first, n) = r.plan(o.from, to, o.look)

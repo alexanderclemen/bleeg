@@ -1,6 +1,6 @@
 /*! bleeg, MIT. Not for diagnosis. Contains Blood's standard library (MIT, Anomaly) and lines from 3Bloodicom (MIT, ThreeB); see NOTICE. */
-import { open, openSample, Recording, EegError } from './index.js';
-const PAGE = "<style>:host { --paper: #fcfcfa; --side: #f3f3ef; --ink: #1b1e23; --soft: #5d636d; --line: #d9d9d3; --grid: #e6e6e0; --mark: #b3401f; --on: #1b1e23; color-scheme: light; }\n@media (prefers-color-scheme: dark) { :host { --paper: #16181b; --side: #1e2125; --ink: #e4e6e8; --soft: #9aa1aa; --line: #34383e; --grid: #272b30; --mark: #f0906c; --on: #e4e6e8; color-scheme: dark; } }\n* { box-sizing: border-box; }\n[hidden] { display: none !important; }\n:host { display: flex; flex-direction: column; min-height: 320px; container-type: inline-size; overflow: hidden; font: 14px/1.4 system-ui, sans-serif; text-align: left; color: var(--ink); background: var(--paper); }\nbutton, select { font: inherit; color: inherit; background: var(--paper); border: 1px solid var(--line); border-radius: 6px; padding: 5px 9px; min-height: 32px; }\nbutton { cursor: pointer; }\nbutton:hover, select:hover { border-color: var(--soft); }\nbutton.main { background: var(--on); color: var(--paper); border-color: var(--on); }\n:focus-visible, :host(:focus-visible) { outline: 2px solid var(--mark); outline-offset: 1px; }\nheader { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: end; padding: 10px 14px; background: var(--side); border-bottom: 1px solid var(--line); }\nheader label { display: grid; gap: 2px; font-size: 12px; color: var(--soft); }\nheader label select { font-size: 14px; color: var(--ink); }\n#name { font-weight: 600; overflow-wrap: anywhere; }\n#facts { color: var(--soft); font-size: 12px; font-variant-numeric: tabular-nums; }\n#file { flex: 1 1 180px; min-width: 0; }\n#say { padding: 8px 14px; border-bottom: 1px solid var(--line); color: var(--mark); }\nmain { flex: 1; display: flex; min-height: 0; }\n#left { flex: 1; min-width: 0; display: flex; flex-direction: column; }\n#body { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; position: relative; }\ncanvas { display: block; }\naside { width: 230px; border-left: 1px solid var(--line); background: var(--side); display: flex; flex-direction: column; min-height: 0; }\naside section { display: flex; flex-direction: column; min-height: 0; flex: 1 1 50%; padding: 10px 0 0 14px; }\naside section + section { border-top: 1px solid var(--line); }\nh2 { font-size: 13px; margin: 0 0 6px; display: flex; justify-content: space-between; align-items: center; padding-right: 14px; }\nh2 button { font-size: 12px; font-weight: 400; min-height: 26px; padding: 2px 8px; }\n.list { overflow-y: auto; min-height: 0; padding: 0 14px 10px 0; }\n#marks button { display: flex; gap: 8px; width: 100%; text-align: left; border: 0; background: none; padding: 4px; min-height: 28px; border-radius: 4px; overflow-wrap: anywhere; }\n#marks button:hover { background: var(--paper); }\n#marks time { color: var(--soft); font-variant-numeric: tabular-nums; flex: none; }\n#channels label { display: flex; gap: 8px; padding: 3px 4px; align-items: baseline; }\n.none { color: var(--soft); font-size: 13px; }\nfooter { display: flex; gap: 8px; align-items: center; padding: 8px 14px; border-top: 1px solid var(--line); background: var(--side); }\n#where { font-variant-numeric: tabular-nums; min-width: 9.5em; }\n#bar { flex: 1; height: 32px; position: relative; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); cursor: pointer; touch-action: none; overflow: hidden; }\n#thumb { position: absolute; top: 0; bottom: 0; background: var(--soft); opacity: .35; min-width: 4px; }\n#ticks i { position: absolute; bottom: 0; height: 40%; width: 1px; background: var(--mark); }\n#tip { position: fixed; pointer-events: none; background: var(--ink); color: var(--paper); border-radius: 5px; padding: 3px 8px; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; z-index: 2; }\n#start { flex: 1; display: grid; place-content: center; justify-items: center; text-align: center; gap: 14px; padding: 24px; }\n#start h1 { font-size: 26px; margin: 0; }\n#start p { margin: 0; max-width: 46ch; color: var(--soft); }\n#start div { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; }\n:host(.drop) { outline: 3px solid var(--mark); outline-offset: -3px; }\n@container (max-width: 760px) { aside { display: none; } }\n<\/style><input id=\"pick\" type=\"file\" accept=\".edf,.bdf,.rec,.EDF,.BDF,.REC\" hidden>\n<header id=\"top\" hidden>\n  <div id=\"file\"><div id=\"name\"><\/div><div id=\"facts\"><\/div><\/div>\n  <label>Seconds shown<select id=\"win\"><option>2<option>5<option selected>10<option>15<option>20<option>30<option>60<\/select><\/label>\n  <label>Sensitivity<select id=\"sens\"><\/select><\/label>\n  <label>Low cut<select id=\"low\"><option value=\"0\">Off<option value=\"0.3\">0.3 Hz<option value=\"0.5\" selected>0.5 Hz<option value=\"1\">1 Hz<option value=\"5\">5 Hz<\/select><\/label>\n  <label>High cut<select id=\"high\"><option value=\"0\">Off<option value=\"15\">15 Hz<option value=\"30\">30 Hz<option value=\"40\">40 Hz<option value=\"70\" selected>70 Hz<\/select><\/label>\n  <label>Mains filter<select id=\"notch\"><option value=\"0\">Off<option value=\"50\" selected>50 Hz<option value=\"60\">60 Hz<\/select><\/label>\n  <label>Montage<select id=\"montage\"><\/select><\/label>\n  <label>Up means<select id=\"up\"><option value=\"-1\" selected>Negative<option value=\"1\">Positive<\/select><\/label>\n  <button id=\"again\">Open file<\/button>\n<\/header>\n<div id=\"say\" role=\"status\" hidden><\/div>\n<div id=\"start\">\n  <h1>EEG viewer<\/h1>\n  <p>Open an EDF, EDF+ or BDF recording, or drop one here. It is read on this computer and sent nowhere.<\/p>\n  <div><button class=\"main\" id=\"open\">Open a recording<\/button><button id=\"try\">Try a made-up example<\/button><\/div>\n  <p>For looking at data, not for diagnosis.<\/p>\n<\/div>\n<main id=\"view\" hidden>\n  <div id=\"left\"><canvas id=\"axis\"><\/canvas><div id=\"body\" tabindex=\"0\" aria-label=\"EEG traces\"><canvas id=\"traces\"><\/canvas><\/div><\/div>\n  <aside>\n    <section><h2>Annotations<\/h2><div class=\"list\" id=\"marks\"><\/div><\/section>\n    <section><h2>Channels <button id=\"all\">Show all<\/button><\/h2><div class=\"list\" id=\"channels\"><\/div><\/section>\n  <\/aside>\n<\/main>\n<footer id=\"foot\" hidden>\n  <button id=\"back\" title=\"Page Up\">Back<\/button><button id=\"next\" title=\"Page Down\">Next<\/button>\n  <span id=\"where\"><\/span>\n  <div id=\"bar\" role=\"slider\" tabindex=\"0\" aria-label=\"Position in the recording\"><div id=\"thumb\"><\/div><div id=\"ticks\"><\/div><\/div>\n<\/footer>\n<div id=\"tip\" hidden><\/div>\n";
+import { open, openSample, Recording, EegError, BANDS } from './index.js';
+const PAGE = "<style>:host { --paper: #fcfcfa; --side: #f3f3ef; --ink: #1b1e23; --soft: #5d636d; --line: #d9d9d3; --grid: #e6e6e0; --mark: #b3401f; --on: #1b1e23; color-scheme: light; }\n@media (prefers-color-scheme: dark) { :host { --paper: #16181b; --side: #1e2125; --ink: #e4e6e8; --soft: #9aa1aa; --line: #34383e; --grid: #272b30; --mark: #f0906c; --on: #e4e6e8; color-scheme: dark; } }\n* { box-sizing: border-box; }\n[hidden] { display: none !important; }\n:host { display: flex; flex-direction: column; min-height: 320px; container-type: inline-size; overflow: hidden; font: 14px/1.4 system-ui, sans-serif; text-align: left; color: var(--ink); background: var(--paper); }\nbutton, select { font: inherit; color: inherit; background: var(--paper); border: 1px solid var(--line); border-radius: 6px; padding: 5px 9px; min-height: 32px; }\nbutton { cursor: pointer; }\nbutton:hover, select:hover { border-color: var(--soft); }\nbutton.main { background: var(--on); color: var(--paper); border-color: var(--on); }\n:focus-visible, :host(:focus-visible) { outline: 2px solid var(--mark); outline-offset: 1px; }\nheader { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: end; padding: 10px 14px; background: var(--side); border-bottom: 1px solid var(--line); }\nheader label { display: grid; gap: 2px; font-size: 12px; color: var(--soft); }\nheader label select { font-size: 14px; color: var(--ink); }\n#name { font-weight: 600; overflow-wrap: anywhere; }\n#facts { color: var(--soft); font-size: 12px; font-variant-numeric: tabular-nums; }\n#file { flex: 1 1 180px; min-width: 0; }\n#say { padding: 8px 14px; border-bottom: 1px solid var(--line); color: var(--mark); }\nmain { flex: 1; display: flex; min-height: 0; }\n#left { flex: 1; min-width: 0; display: flex; flex-direction: column; }\n#body { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; position: relative; }\ncanvas { display: block; }\naside { width: 230px; border-left: 1px solid var(--line); background: var(--side); display: flex; flex-direction: column; min-height: 0; }\naside section { display: flex; flex-direction: column; min-height: 0; flex: 1 1 50%; padding: 10px 0 0 14px; }\naside section + section { border-top: 1px solid var(--line); }\nh2 { font-size: 13px; margin: 0 0 6px; display: flex; justify-content: space-between; align-items: center; padding-right: 14px; }\nh2 button { font-size: 12px; font-weight: 400; min-height: 26px; padding: 2px 8px; }\n.list { overflow-y: auto; min-height: 0; padding: 0 14px 10px 0; }\n#marks button { display: flex; gap: 8px; width: 100%; text-align: left; border: 0; background: none; padding: 4px; min-height: 28px; border-radius: 4px; overflow-wrap: anywhere; }\n#marks button:hover { background: var(--paper); }\n#marks time { color: var(--soft); font-variant-numeric: tabular-nums; flex: none; }\n#channels label { display: flex; gap: 8px; padding: 3px 4px; align-items: baseline; }\n.none { color: var(--soft); font-size: 13px; }\nfooter { display: flex; gap: 8px; align-items: center; padding: 8px 14px; border-top: 1px solid var(--line); background: var(--side); }\n#where { font-variant-numeric: tabular-nums; min-width: 9.5em; }\n#bar { flex: 1; height: 32px; position: relative; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); cursor: pointer; touch-action: none; overflow: hidden; }\n#thumb { position: absolute; top: 0; bottom: 0; background: var(--soft); opacity: .35; min-width: 4px; }\n#ticks i { position: absolute; bottom: 0; height: 40%; width: 1px; background: var(--mark); }\n#tip { position: fixed; pointer-events: none; background: var(--ink); color: var(--paper); border-radius: 5px; padding: 3px 8px; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; z-index: 2; }\n#start { flex: 1; display: grid; place-content: center; justify-items: center; text-align: center; gap: 14px; padding: 24px; }\n#start h1 { font-size: 26px; margin: 0; }\n#start p { margin: 0; max-width: 46ch; color: var(--soft); }\n#start div { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; }\n:host(.drop) { outline: 3px solid var(--mark); outline-offset: -3px; }\n@container (max-width: 760px) { aside { display: none; } }\ndialog { width: min(860px, 94vw); height: min(760px, 92vh); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; background: var(--paper); color: var(--ink); }\ndialog[open] { display: flex; flex-direction: column; gap: 10px; }\ndialog::backdrop { background: rgb(0 0 0 / .45); }\n.labhead { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: end; }\n.labhead h1 { flex: 1; font-size: 18px; margin: 0; }\n.labhead label { display: grid; gap: 2px; font-size: 12px; color: var(--soft); }\n.labhead select { font-size: 14px; color: var(--ink); max-width: 300px; }\n.labplot { flex: none; min-width: 0; }\n.labnote { display: grid; gap: 2px; font-size: 12px; color: var(--soft); font-variant-numeric: tabular-nums; }\n#point { color: var(--mark); font-weight: 600; min-height: 1.4em; }\n.labtable { overflow: auto; min-height: 0; }\ntable { border-collapse: separate; border-spacing: 2px; width: 100%; font-variant-numeric: tabular-nums; }\nth { font-size: 12px; font-weight: 400; color: var(--soft); text-align: right; }\nth:first-child { text-align: left; }\nthead th { position: sticky; top: 0; background: var(--paper); padding: 4px 8px; }\ntd { text-align: right; padding: 3px 8px; border-radius: 3px; background: color-mix(in srgb, var(--mark) var(--much, 0%), var(--paper)); }\ntbody button { border: 0; background: none; min-height: 26px; padding: 2px 6px; font-size: 14px; color: var(--ink); }\ntr.on button { color: var(--mark); font-weight: 600; }\n<\/style><input id=\"pick\" type=\"file\" accept=\".edf,.bdf,.rec,.EDF,.BDF,.REC\" hidden>\n<header id=\"top\" hidden>\n  <div id=\"file\"><div id=\"name\"><\/div><div id=\"facts\"><\/div><\/div>\n  <label>Seconds shown<select id=\"win\"><option>2<option>5<option selected>10<option>15<option>20<option>30<option>60<\/select><\/label>\n  <label>Sensitivity<select id=\"sens\"><\/select><\/label>\n  <label>Low cut<select id=\"low\"><option value=\"0\">Off<option value=\"0.3\">0.3 Hz<option value=\"0.5\" selected>0.5 Hz<option value=\"1\">1 Hz<option value=\"5\">5 Hz<\/select><\/label>\n  <label>High cut<select id=\"high\"><option value=\"0\">Off<option value=\"15\">15 Hz<option value=\"30\">30 Hz<option value=\"40\">40 Hz<option value=\"70\" selected>70 Hz<\/select><\/label>\n  <label>Mains filter<select id=\"notch\"><option value=\"0\">Off<option value=\"50\" selected>50 Hz<option value=\"60\">60 Hz<\/select><\/label>\n  <label>Montage<select id=\"montage\"><\/select><\/label>\n  <label>Up means<select id=\"up\"><option value=\"-1\" selected>Negative<option value=\"1\">Positive<\/select><\/label>\n  <button id=\"analyse\">Spectrum<\/button>\n  <button id=\"again\">Open file<\/button>\n<\/header>\n<div id=\"say\" role=\"status\" hidden><\/div>\n<div id=\"start\">\n  <h1>EEG viewer<\/h1>\n  <p>Open an EDF, EDF+ or BDF recording, or drop one here. It is read on this computer and sent nowhere.<\/p>\n  <div><button class=\"main\" id=\"open\">Open a recording<\/button><button id=\"try\">Try a made-up example<\/button><\/div>\n  <p>For looking at data, not for diagnosis.<\/p>\n<\/div>\n<main id=\"view\" hidden>\n  <div id=\"left\"><canvas id=\"axis\"><\/canvas><div id=\"body\" tabindex=\"0\" aria-label=\"EEG traces\"><canvas id=\"traces\"><\/canvas><\/div><\/div>\n  <aside>\n    <section><h2>Annotations<\/h2><div class=\"list\" id=\"marks\"><\/div><\/section>\n    <section><h2>Channels <button id=\"all\">Show all<\/button><\/h2><div class=\"list\" id=\"channels\"><\/div><\/section>\n  <\/aside>\n<\/main>\n<footer id=\"foot\" hidden>\n  <button id=\"back\" title=\"Page Up\">Back<\/button><button id=\"next\" title=\"Page Down\">Next<\/button>\n  <span id=\"where\"><\/span>\n  <div id=\"bar\" role=\"slider\" tabindex=\"0\" aria-label=\"Position in the recording\"><div id=\"thumb\"><\/div><div id=\"ticks\"><\/div><\/div>\n<\/footer>\n<div id=\"tip\" hidden><\/div>\n<dialog id=\"lab\" aria-labelledby=\"labname\">\n  <div class=\"labhead\"><h1 id=\"labname\">Power spectrum<\/h1><label>Over<select id=\"over\"><\/select><\/label><button id=\"shut\">Close<\/button><\/div>\n  <div class=\"labplot\"><canvas id=\"plot\" role=\"img\" aria-label=\"Power per frequency, one line per channel; the table below has the numbers\"><\/canvas><\/div>\n  <div class=\"labnote\"><span id=\"point\"><\/span><span id=\"labsay\" role=\"status\"><\/span><\/div>\n  <div class=\"labtable\"><table id=\"bands\"><\/table><\/div>\n<\/dialog>\n";
 
 // <eeg-viewer>: the page around the engine. Blood decides what the lines are; this only loads, paints and listens.
 
@@ -238,6 +238,8 @@ function mount(host, root) {
     for (const [k, v] of [['min', 0], ['max', Math.round(now.total)], ['now', Math.round(from)], ['text', clock(from)]]) $('bar').setAttribute(`aria-value${k}`, v);
   }
 
+  const bench = lab(host, root, () => ({ r: rec.r, notes: rec.notes, montage: montage(), from: rec.at, to: Math.min(rec.at + num('win'), rec.total) }));
+  $('analyse').onclick = () => { if (rec) bench.open(); };
   const again = () => $('pick').click();
   $('open').onclick = $('again').onclick = again;
   $('pick').onchange = e => { const [file] = e.target.files; e.target.value = ''; if (file) show(file); };
@@ -253,7 +255,7 @@ function mount(host, root) {
   $('bar').onpointermove = e => { if (e.buttons) jump(e); };
 
   host.addEventListener('keydown', e => {
-    if (!rec || e.ctrlKey || e.metaKey || e.altKey || e.composedPath()[0].matches('select, input')) return;
+    if (!rec || $('lab').open || e.ctrlKey || e.metaKey || e.altKey || e.composedPath()[0].matches('select, input')) return;
     const win = num('win'), s = $('sens');
     const act = {
       ArrowRight: () => go(rec.at + win / 10), ArrowLeft: () => go(rec.at - win / 10),
@@ -290,5 +292,103 @@ function mount(host, root) {
 }
 
 if (!customElements.get('eeg-viewer')) customElements.define('eeg-viewer', EegViewer);
+
+
+// The window for analyses: one plot with a line per channel, and a table to pick the channel that stands out.
+
+/** Wire the window up. `now` tells the open recording, the lines on screen and the time that they show. */
+function lab(host, root, now) {
+  const $ = id => root.getElementById(id), box = $('lab');
+  let plot = null, picked = null, turn = 0;
+  const say = t => { $('labsay').textContent = t; };
+
+  function open() {
+    const { notes } = now(), was = $('over').value, some = new Map();
+    for (const n of notes) some.set(n.text, (some.get(n.text) ?? 0) + 1);
+    const g = document.createElement('optgroup');
+    g.label = 'While an annotation holds';
+    g.append(...[...some].slice(0, 200).map(([t, k]) => new Option(k > 1 ? `${t} (${k} times)` : t, `at ${t}`)));
+    $('over').replaceChildren(new Option('This page', 'page'), new Option('Whole recording', 'all'), ...(some.size ? [g] : []));
+    if ([...$('over').options].some(o => o.value === was)) $('over').value = was;
+    box.showModal(); run();
+  }
+
+  async function run() {
+    const mine = ++turn, { r, montage, from, to } = now(), over = $('over').value;
+    say('Computing …'); box.setAttribute('aria-busy', 'true');
+    try {
+      const heads = montage.channels.filter(c => c.kind === 'scalp' || c.kind === 'bipolar'), channels = heads.length ? heads : montage.channels.filter(c => c.kind !== 'other');
+      const got = channels.length ? await r.spectrum({ ...montage, channels, ...(over === 'page' ? { from, to } : over === 'all' ? {} : { during: over.slice(3), notes: now().notes }) }) : [];
+      if (mine !== turn) return;
+      spectrum(got);
+      say(got.length ? `Segments averaged: ${got[0].segments} of ${+(1 / got[0].hz[1]).toFixed(2)} s each, without the filters of the viewer. Delta is mostly eye movement and drift when somebody is awake.` : 'No voltages are on screen.');
+    } catch (e) {
+      if (mine !== turn) return;
+      plot = null; $('bands').replaceChildren(); paint(); say(e.message);
+    } finally { if (mine === turn) box.removeAttribute('aria-busy'); }
+  }
+
+  function spectrum(got) {
+    const top = BANDS.gamma[1], dB = v => 10 * Math.log10(Math.max(v, 1e-6));
+    plot = { x0: 0, x1: top, unit: 'Hz', what: 'dB (1 µV²/Hz = 0)', marks: Object.entries(BANDS), lines: got.map(s => { const n = s.hz.findIndex(h => h > top), end = n < 0 ? s.hz.length : n; return { label: s.label, x: s.hz.subarray(1, end), y: Array.from(s.power.subarray(1, end), dB) }; }) };
+    if (!plot.lines.some(l => l.label === picked)) picked = plot.lines[0]?.label;
+    const names = Object.keys(BANDS), row = (tag, cells) => { const tr = document.createElement('tr'); tr.append(...cells.map((c, i) => { const td = document.createElement(i ? tag : 'th'); td.textContent = c; return td; })); return tr; };
+    const head = document.createElement('thead'), body = document.createElement('tbody');
+    head.append(row('th', ['Share of 1 to 45 Hz', ...names]));
+    for (const s of got) {
+      const all = names.reduce((t, b) => t + s.bands[b], 0), share = names.map(b => all > 0 ? 100 * s.bands[b] / all : 0), tr = row('td', ['', ...share.map(v => `${v.toFixed(0)} %`)]), b = document.createElement('button');
+      share.forEach((v, i) => { const td = tr.cells[i + 1]; td.style.setProperty('--much', `${(v * .45).toFixed(1)}%`); td.title = `${s.bands[names[i]].toPrecision(3)} µV²`; });
+      b.textContent = s.label; b.onclick = () => pick(s.label); tr.cells[0].append(b); tr.dataset.line = s.label; body.append(tr);
+    }
+    $('bands').replaceChildren(head, body);
+    pick(picked);
+  }
+  function pick(label) {
+    picked = label;
+    for (const tr of $('bands').querySelectorAll('tbody tr')) { const on = tr.dataset.line === label; tr.classList.toggle('on', on); tr.querySelector('button').setAttribute('aria-pressed', on); }
+    paint();
+  }
+
+  /** Every line in grey and the picked one in colour; `at` is where the pointer is, in units of the horizontal axis. */
+  function paint(at) {
+    const w = $('plot').parentElement.clientWidth, h = 280, L = 46, R = 12, T = 26, B = 26, g = canvas($('plot'), w, h);
+    $('point').textContent = '';
+    if (!plot?.lines.length) return;
+    const css = getComputedStyle(host), color = n => css.getPropertyValue(n).trim(), { x0, x1, lines } = plot;
+    let lo = Infinity, hi = -Infinity;
+    for (const l of lines) for (const v of l.y) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+    if (!(hi > lo)) { lo -= 1; hi += 1; }
+    const x = v => L + (v - x0) / (x1 - x0) * (w - L - R), y = v => T + (hi - v) / (hi - lo) * (h - T - B), step = nice((hi - lo) / 3), wide = nice((x1 - x0) / 4);
+    g.lineWidth = 1; g.fillStyle = color('--soft'); g.strokeStyle = color('--grid');
+    g.textAlign = 'right';
+    for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) { g.beginPath(); g.moveTo(L, y(v)); g.lineTo(w - R, y(v)); g.stroke(); g.fillText(`${+v.toFixed(6)}`, L - 6, y(v)); }
+    g.textAlign = 'center';
+    for (let v = Math.ceil(x0 / wide) * wide; v <= x1; v += wide) g.fillText(`${+v.toFixed(6)}`, x(v), h - 12);
+    g.textAlign = 'right'; g.fillText(plot.unit, w - R, h - 12); g.textAlign = 'left'; g.fillText(plot.what, 4, 9);
+    g.textAlign = 'center';
+    for (const [name, [a, b]] of plot.marks) { g.beginPath(); g.moveTo(x(a), T); g.lineTo(x(a), h - B); g.stroke(); if (x(b) - x(a) > 34) g.fillText(name, (x(a) + x(b)) / 2, T - 6); }
+    const draw = l => { g.beginPath(); l.x.forEach((v, i) => i ? g.lineTo(x(v), y(l.y[i])) : g.moveTo(x(v), y(l.y[i]))); g.stroke(); };
+    g.lineJoin = 'round'; g.strokeStyle = color('--soft'); g.globalAlpha = .35;
+    const one = lines.find(l => l.label === picked);
+    for (const l of lines) if (l !== one) draw(l);
+    g.globalAlpha = 1; g.lineWidth = 2; g.strokeStyle = color('--mark');
+    if (!one) return;
+    draw(one);
+    $('point').textContent = one.label;
+    if (at === undefined) return;
+    let k = 0;
+    one.x.forEach((v, i) => { if (Math.abs(v - at) < Math.abs(one.x[k] - at)) k = i; });
+    g.fillStyle = color('--mark'); g.beginPath(); g.arc(x(one.x[k]), y(one.y[k]), 4, 0, 7); g.fill();
+    $('point').textContent = `${one.label}  ${+one.x[k].toFixed(3)} ${plot.unit}  ${one.y[k].toFixed(1)} ${plot.what.split(' ')[0]}`;
+  }
+
+  $('plot').onpointermove = e => { if (!plot) return; const r = $('plot').getBoundingClientRect(); paint(plot.x0 + (e.clientX - r.left - 46) / (r.width - 58) * (plot.x1 - plot.x0)); };
+  $('plot').onpointerleave = () => paint();
+  $('over').onchange = run;
+  $('shut').onclick = () => box.close();
+  box.onclose = () => { turn++; };
+  new ResizeObserver(() => { if (box.open) paint(); }).observe(box);
+  return { open };
+}
 
 export { EegViewer };

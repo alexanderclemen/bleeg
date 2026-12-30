@@ -1,4 +1,5 @@
 import { open, openSample, Recording, EegError } from './index.js';
+import { lab } from './lab.js';
 
 // <eeg-viewer>: the page around the engine. Blood decides what the lines are; this only loads, paints and listens.
 
@@ -10,11 +11,11 @@ const clock = (s, digits = 0) => {
   const t = `${Math.floor(w / 3600)}:${two(Math.floor(w / 60) % 60)}:${two(w % 60)}`;
   return digits ? t + (r - w).toFixed(digits).slice(1) : t;
 };
-const nice = v => { const p = 10 ** Math.floor(Math.log10(v)); return [5, 2, 1].map(k => k * p).find(k => k <= v) ?? p; };
+export const nice = v => { const p = 10 ** Math.floor(Math.log10(v)); return [5, 2, 1].map(k => k * p).find(k => k <= v) ?? p; };
 const amount = (v, unit) => unit === 'µV' && Math.abs(v) >= 1000 ? `${+(v / 1000).toPrecision(3)} mV` : `${+v.toPrecision(3)} ${unit}`;
 
 /** Fit a canvas to its place at the screen's own sharpness, and clear it. */
-function canvas(c, w, h) {
+export function canvas(c, w, h) {
   const k = devicePixelRatio || 1;
   if (c.width !== Math.round(w * k) || c.height !== Math.round(h * k)) { c.width = Math.round(w * k); c.height = Math.round(h * k); c.style.width = `${w}px`; c.style.height = `${h}px`; }
   const g = c.getContext('2d');
@@ -236,6 +237,8 @@ function mount(host, root) {
     for (const [k, v] of [['min', 0], ['max', Math.round(now.total)], ['now', Math.round(from)], ['text', clock(from)]]) $('bar').setAttribute(`aria-value${k}`, v);
   }
 
+  const bench = lab(host, root, () => ({ r: rec.r, notes: rec.notes, montage: montage(), from: rec.at, to: Math.min(rec.at + num('win'), rec.total) }));
+  $('analyse').onclick = () => { if (rec) bench.open(); };
   const again = () => $('pick').click();
   $('open').onclick = $('again').onclick = again;
   $('pick').onchange = e => { const [file] = e.target.files; e.target.value = ''; if (file) show(file); };
@@ -251,7 +254,7 @@ function mount(host, root) {
   $('bar').onpointermove = e => { if (e.buttons) jump(e); };
 
   host.addEventListener('keydown', e => {
-    if (!rec || e.ctrlKey || e.metaKey || e.altKey || e.composedPath()[0].matches('select, input')) return;
+    if (!rec || $('lab').open || e.ctrlKey || e.metaKey || e.altKey || e.composedPath()[0].matches('select, input')) return;
     const win = num('win'), s = $('sens');
     const act = {
       ArrowRight: () => go(rec.at + win / 10), ArrowLeft: () => go(rec.at - win / 10),

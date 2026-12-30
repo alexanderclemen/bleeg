@@ -164,10 +164,7 @@ struct NoteFacts {
 @export("eeg_svg") pub fn eeg_svg(d: [u8], size: f64, part: [u8], first: f64, lines: [u32], refs: [u32], v: [f64], page: [f64], notes: [u8], mut out: [u8]) -> i32 {
     if v.len() < 4 || page.len() < 6 { return -7 }
     let r = bleeg.parse(d, size.to_u64()) catch { e => return code(e) }
-    let text = std.text.from_utf8_slice(notes) catch { _ => return -6 }
-    let given: Vec<NoteFacts> = std.json.decode(text) catch { _ => return -6 }
-    let list: Vec<bleeg.Note> = []
-    for n in given { list.push(bleeg.Note { at: n.at, lasts: n.lasts, text: n.text.clone() }) }
+    let list = read_notes(notes) catch { e => return code(e) }
     let p = bleeg.Page { from: page[0], to: page[1], width: page[2].to_u64(), row: page[3].to_u64(), scale: page[4], negative_up: page[5] != 0.0 }
     let s = r.svg(part, first.to_u64(), montage(lines, refs, v), look(v), p, list) catch { e => return code(e) }
     give(s, mut out)
@@ -196,4 +193,57 @@ struct NoteFacts {
         for i in 0..b.len() { out[i] = b[i] }
     }
     b.len().to_i32()
+}
+
+// Analyses work on arrays and know nothing of files. `x` holds the samples of the first line, then those of the next.
+
+/// Samples in a segment of about `seconds`.
+@export("eeg_segment") pub fn eeg_segment(rate: f64, seconds: f64) -> i32 {
+    if !(rate > 0.0) || !(seconds > 0.0) { return -6 }
+    bleeg.segment(rate, seconds).to_i32()
+}
+
+/// Which stretches to load one after the other, as pairs of start and end; see `bleeg.pieces`. Returns how many numbers.
+@export("eeg_pieces") pub fn eeg_pieces(from: f64, to: f64, rate: f64, n: u32, mut out: [f64]) -> i32 { spans(bleeg.pieces(from, to, rate, n.to_u64()), mut out) }
+
+priv fn spans(list: Vec<(f64, f64)>, mut out: [f64]) -> i32 {
+    if 2 * list.len() <= out.len() {
+        for i in 0..list.len() {
+            out[2 * i] = list[i].0
+            out[2 * i + 1] = list[i].1
+        }
+    }
+    (2 * list.len()).to_i32()
+}
+
+priv fn read_notes(b: [u8]) -> Vec<bleeg.Note> fails { bleeg.Bad } {
+    let text = std.text.from_utf8_slice(b) catch { _ => fail .BadWindow }
+    let given: Vec<NoteFacts> = std.json.decode(text) catch { _ => fail .BadWindow }
+    let list: Vec<bleeg.Note> = []
+    for n in given { list.push(bleeg.Note { at: n.at, lasts: n.lasts, text: n.text.clone() }) }
+    list
+}
+
+/// When the annotations with this text hold, as pairs of start and end.
+@export("eeg_stretches") pub fn eeg_stretches(notes: [u8], text: [u8], end: f64, mut out: [f64]) -> i32 {
+    let list = read_notes(notes) catch { e => return code(e) }
+    spans(bleeg.stretches(list, std.text.from_utf8_slice(text) ?? "", end), mut out)
+}
+
+/// Welch's spectrum of every line: n / 2 + 1 powers in µV² per Hz, then the power in each of `bleeg.BANDS`.
+/// Returns how many segments went in.
+@export("eeg_welch") pub fn eeg_welch(x: [f64], lines: u32, rate: f64, n: u32, mut out: [f64]) -> i32 {
+    let size = n.to_u64()
+    let count = lines.to_u64()
+    let each = size / 2 + 1 + bleeg.BANDS.len()
+    if count == 0 || size < 2 || size % 2 != 0 || !(rate > 0.0) || x.len() % count != 0 || out.len() < count * each { return -7 }
+    let long = x.len() / count
+    let used: u64 = 0
+    for k in 0..count {
+        let s = bleeg.welch(x[k * long..(k + 1) * long], rate, size)
+        used = s.segments
+        for i in 0..s.power.len() { out[k * each + i] = s.power[i] }
+        for b in 0..bleeg.BANDS.len() { out[k * each + s.power.len() + b] = s.band(bleeg.BANDS[b].1, bleeg.BANDS[b].2) }
+    }
+    used.to_i32()
 }

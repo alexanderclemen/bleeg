@@ -1,7 +1,7 @@
 // The packed library in Node: node --test js/test/library.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { open, openSample, EegError } from '../dist/index.js';
+import { open, openSample, EegError, BANDS } from '../dist/index.js';
 
 const bytes = async blob => new Uint8Array(await blob.arrayBuffer());
 /** The example as bytes: cleaning with everything kept is the shortest way to a copy, so only its header differs. */
@@ -59,6 +59,20 @@ test('lines hold plain samples or the lowest and highest of each column', async 
   assert.equal(far.lines[0].values.length, 200);
   const [{ values }] = await r.samples({ channels: [0], from: 0, to: 60 });
   assert.equal(Math.max(...far.lines[0].values), Math.fround(Math.max(...values)));
+});
+
+test('spectra and bands, for the whole recording and while an annotation holds', async () => {
+  const r = await openSample(), o1 = (await r.spectrum({ channels: ['O1'] }))[0];
+  assert.equal(o1.segments, 59);
+  assert.equal(o1.hz[40], 10);
+  assert.deepEqual(Object.keys(o1.bands), Object.keys(BANDS));
+  assert.deepEqual(await r.stretches('Eyes closed'), [[30, 75]]);
+  assert.deepEqual(await r.stretches('Eyes open'), [[0.5, 30], [75, 120]]);
+  const [closed] = await r.spectrum({ channels: ['O1'], during: 'Eyes closed' }), [opened] = await r.spectrum({ channels: ['O1'], during: 'Eyes open' });
+  assert.ok(closed.bands.alpha > 10 * opened.bands.alpha);
+  assert.equal(closed.power.indexOf(Math.max(...closed.power)), 40);
+  assert.equal((await r.spectrum()).length, 20);
+  await assert.rejects(r.spectrum({ to: 2 }), { code: 'too-short' });
 });
 
 test('a cleaned copy has the same samples and no person', async () => {

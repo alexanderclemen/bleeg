@@ -42,3 +42,21 @@ footer { display: flex; gap: 8px; align-items: center; padding: 8px 14px; border
 #start div { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; }
 :host(.drop) { outline: 3px solid var(--mark); outline-offset: -3px; }
 @container (max-width: 760px) { aside { display: none; } }
+dialog { width: min(860px, 94vw); height: min(760px, 92vh); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; background: var(--paper); color: var(--ink); }
+dialog[open] { display: flex; flex-direction: column; gap: 10px; }
+dialog::backdrop { background: rgb(0 0 0 / .45); }
+.labhead { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: end; }
+.labhead h1 { flex: 1; font-size: 18px; margin: 0; }
+.labhead label { display: grid; gap: 2px; font-size: 12px; color: var(--soft); }
+.labhead select { font-size: 14px; color: var(--ink); max-width: 300px; }
+.labplot { flex: none; min-width: 0; }
+.labnote { display: grid; gap: 2px; font-size: 12px; color: var(--soft); font-variant-numeric: tabular-nums; }
+#point { color: var(--mark); font-weight: 600; min-height: 1.4em; }
+.labtable { overflow: auto; min-height: 0; }
+table { border-collapse: separate; border-spacing: 2px; width: 100%; font-variant-numeric: tabular-nums; }
+th { font-size: 12px; font-weight: 400; color: var(--soft); text-align: right; }
+th:first-child { text-align: left; }
+thead th { position: sticky; top: 0; background: var(--paper); padding: 4px 8px; }
+td { text-align: right; padding: 3px 8px; border-radius: 3px; background: color-mix(in srgb, var(--mark) var(--much, 0%), var(--paper)); }
+tbody button { border: 0; background: none; min-height: 26px; padding: 2px 6px; font-size: 14px; color: var(--ink); }
+tr.on button { color: var(--mark); font-weight: 600; }

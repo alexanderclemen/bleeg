@@ -20,6 +20,13 @@ export async function openSample() {
 const bytesOf = async (blob, a, b) => new Uint8Array(await blob.slice(a, b).arrayBuffer());
 const lookOf = ({ low = 0, high = 0, notch = 0, reference } = {}) => new Float64Array([low, high, notch, reference === 'average' ? 1 : 0]);
 const NOTHING = 0xffffffff;
+const json = v => new TextEncoder().encode(JSON.stringify(v));
+/** The usual bands with their edges in Hz. A band holds its lower edge and not its upper one. */
+export const BANDS = { delta: [1, 4], theta: [4, 8], alpha: [8, 13], beta: [13, 30], gamma: [30, 45] };
+
+const pairs = list => Array.from({ length: list.length / 2 }, (_, i) => [list[2 * i], list[2 * i + 1]]);
+/** Several arrays of one length behind each other. */
+function flat(list) { const n = list[0].length, out = new Float64Array(n * list.length); list.forEach((v, i) => out.set(v, i * n)); return out; }
 
 export class Recording {
   #engine; #blob; #head; #facts; #held = null; #base = null;
@@ -114,12 +121,45 @@ export class Recording {
     return all;
   }
 
+  /** When the annotations with this text hold: for their own length, or until the next one. Pairs of start and end. */
+  async stretches(text, notes) {
+    const got = this.#engine.sized(Float64Array, 1 << 10, 'eeg_stretches', json(notes ?? await this.notes()), new TextEncoder().encode(text), this.seconds);
+    return pairs(got);
+  }
+
+  /**
+   * Power per frequency after Welch, from half overlapping segments of about `segment` seconds; by default of every
+   * voltage. `during` keeps to the time while an annotation holds. `bands` are the sums in µV².
+   */
+  async spectrum({ channels, from = 0, to = this.seconds, during, notes, segment = 4, ...filters } = {}) {
+    const lines = this.#montage({ channels: channels ?? this.signals.filter(c => c.kind !== 'other'), ...filters })[0], out = new Array(lines.length);
+    const spans = (during === undefined ? [[from, to]] : await this.stretches(during, notes)).map(([a, b]) => [Math.max(a, from), Math.min(b, to, this.seconds)]).filter(([a, b]) => b > a);
+    for (const rate of new Set(lines.map(l => l.rate))) {
+      const same = lines.filter(l => l.rate === rate), n = this.#engine.call('eeg_segment', rate, segment), bins = n / 2 + 1, each = bins + 5;
+      const sum = new Float64Array(same.length * each), got = new Float64Array(sum.length);
+      let segments = 0;
+      for (const [a, b] of spans) for (const [c, d] of pairs(this.#engine.sized(Float64Array, 1 << 10, 'eeg_pieces', a, b, rate, n))) {
+        const part = await this.samples({ ...filters, channels: same, from: c, to: d });
+        const k = this.#engine.call('eeg_welch', flat(part.map(p => p.values)), same.length, rate, n, { out: got });
+        for (let i = 0; i < sum.length; i++) sum[i] += k * got[i];
+        segments += k;
+      }
+      if (!segments) throw new EegError('too-short', 'No stretch of time is as long as one segment.');
+      const hz = Float64Array.from({ length: bins }, (_, k) => k * rate / n);
+      same.forEach((l, i) => {
+        const all = sum.slice(i * each, (i + 1) * each).map(v => v / segments);
+        lines.forEach((m, k) => { if (m === l) out[k] = { label: l.label, unit: `${l.unit}²/Hz`, rate, segments, hz, power: all.subarray(0, bins), bands: Object.fromEntries(Object.keys(BANDS).map((b, j) => [b, all[bins + j]])) }; });
+      });
+    }
+    return out;
+  }
+
   /** A page of traces as SVG text. */
   async toSVG({ from = 0, to = from + 10, width = 1200, row = 32, scale = 100, negativeUp = true, ...filters } = {}) {
     const [, chosen, refs] = this.#montage(filters), look = lookOf(filters), end = Math.min(to, this.seconds);
     const { first, part } = await this.#load(from, end, look);
     const notes = (await this.notes()).filter(n => n.at >= from && n.at <= end);
-    return this.#engine.text('eeg_svg', this.#head, this.#blob.size, part, first, chosen, refs, look, new Float64Array([from, end, width, row, scale, negativeUp ? 1 : 0]), new TextEncoder().encode(JSON.stringify(notes)));
+    return this.#engine.text('eeg_svg', this.#head, this.#blob.size, part, first, chosen, refs, look, new Float64Array([from, end, width, row, scale, negativeUp ? 1 : 0]), json(notes));
   }
 
   /** A copy as a Blob without patient, staff, equipment and date in the header. Annotations stay unless `removeNotes`. */
