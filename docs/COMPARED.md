@@ -47,7 +47,8 @@ Repeat it with [`bench/compare.py`](../bench/compare.py). EDFbrowser and EEGLAB 
 
 | | bleeg | MNE | pyedflib | edfio |
 |---|---|---|---|---|
-| Read EDF, EDF+ and BDF | yes, but not interrupted EDF+D | yes | yes | yes |
+| Read EDF, EDF+ and BDF | yes | yes | yes | yes |
+| Open interrupted recordings (EDF+D) | no | yes | no | yes |
 | Read other EEG formats | no | 30 readers | no | no |
 | Band-pass, notch, average reference | yes | yes | no | no |
 | Look at traces | in any browser, one 160 KB file | window from Python | no | no |
