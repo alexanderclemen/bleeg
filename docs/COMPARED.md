@@ -22,12 +22,19 @@ The scripts are in [`tests`](../tests); each fails when the tools disagree.
 | Clusters of F | MNE | the same clusters, p within chance |
 | Electrode places | MNE | 0.05 mm, from rounding |
 
+**On many kinds of files:** [`compare_openneuro.py`](../tests/compare_openneuro.py) takes one recording from every OpenNeuro dataset that has EDF, BDF or
+BrainVision files, up to 24 MB of each. On 30 December 2026 these were 338 datasets. bleeg and MNE both read 323 of them, with the same samples in all.
+Both refuse the other 15: in 14 the BrainVision header names a data file that was renamed since, and one BDF header is damaged. The first run, before some fixes,
+found that bleeg refused files with an empty channel and left the electrodes of numbered caps out of the average reference.
+
 Where they differ:
 
 - **High-pass below 0.3 Hz:** the two continue the signal differently beyond its ends. At 0.1 Hz single samples differ by up to 10 µV in the first
   and last five seconds, and by up to 0.2 µV from 10 to 20 seconds. Nobody knows the true values there: with a high-pass
   at f Hz, don't trust the first and last 2/f seconds, in either tool.
 - **Annotations after a pause:** bleeg moves them to their samples. MNE leaves them late by the length of the pause.
+- **Lengths of annotations** written with a plus sign, against the standard: bleeg reads them as lengths, MNE takes them for the time of the annotation (ds004279).
+- **Annotations behind the end of the data:** bleeg lists them, MNE leaves them out.
 - **Standard error:** bleeg divides by n - 1 like SciPy, MNE's `standard_error()` by n.
 - **Greenhouse and Geisser:** bleeg's epsilon is that of R. MNE leaves the effect itself in the covariances, so its corrected p is another.
 - **ICA** starts at random and gives other components each time, in MNE too. The blink component matched MNE's with a correlation of 0.98 or more in three
@@ -132,4 +139,5 @@ is shown after it. Cleaned or de-identified copies can only be written of EDF an
 
 **Interrupted recordings.** No public EDF+D file with a real pause was found, so this was checked on made-up files and on a real recording with 30 seconds cut out.
 
-**Events in a separate table** (BIDS `events.tsv`) can't be read yet.
+**Events in a separate table** (BIDS `events.tsv`) or in a trigger channel (BioSemi's Status) aren't read by themselves. In Python and JavaScript give them as `notes`;
+the [gallery](../examples/gallery/README.md) shows both.

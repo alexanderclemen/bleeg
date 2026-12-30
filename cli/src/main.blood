@@ -352,6 +352,10 @@ priv fn montage(r: bleeg.Recording, o: Options, volts: bool) -> bleeg.Montage fa
             if r.find(name) is .Some(i) && r.channels[i].kind is .Scalp | .Volts { refs.push(i.to_u32()) } else { fail Wrong { why: "no electrode called $name" } }
         }
     }
+    // Without them nothing would be subtracted, and nobody would notice.
+    if o.reference == "average" && r.channels.filter({ c => c.kind is .Scalp }).len() < 2 {
+        fail Wrong { why: "an average reference needs two or more head electrodes, and bleeg doesn't recognise any such names in this file; name the electrodes instead, such as --reference E1+E2+E3" }
+    }
     bleeg.Montage { traces: move traces, average: o.reference == "average", refs: move refs }
 }
 
@@ -465,7 +469,7 @@ priv fn run(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
         return
     }
     let m = montage(r, o, power || cuts || cmd == "ica")?
-    if m.traces.len() == 0 { fail Wrong { why: "this file has no signals" } }
+    if m.traces.len() == 0 { fail Wrong { why: if r.channels.any({ c => !(c.kind is .Notes) }) { "no channel of this file says that it is a voltage; choose some with --channels" } else { "this file has no signals" } } }
     // A high pass at or above half the sample rate would do nothing, although nothing should be left.
     let slow = m.traces.filter { t => o.look.low > 0.0 && o.look.low >= r.rate(t.plus.to_u64()) / 2.0 }
     if slow.len() == m.traces.len() { fail Wrong { why: "--low ${o.look.low} leaves nothing of ${r.rate(slow[0].plus.to_u64())} samples per second; it has to be below half of that" } }

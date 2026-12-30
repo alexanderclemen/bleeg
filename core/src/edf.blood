@@ -175,7 +175,9 @@ priv fn count(d: [u8], at: u64, n: u64) -> u64 fails { Bad } {
 /// How many microvolts one unit is, or 0 when it isn't a voltage.
 fn microvolts(unit: str) -> f64 {
     match unit {
-        "uV" | "µV" | "μV" | "UV" | "uv" | "microV" => 1.0,
+        "uV" | "µV" | "μV" | "UV" | "uv" | "microV" | "microvolt" | "microvolts" => 1.0,
+        // UTF-8 that was taken for Latin-1 and encoded again.
+        "ÂµV" | "Î¼V" => 1.0,
         "mV" | "MV" | "mv" => 1000.0,
         "nV" => 0.001,
         "V" => 1000000.0,
@@ -183,13 +185,16 @@ fn microvolts(unit: str) -> f64 {
     }
 }
 
-const SITES: [str; 14] = ["FP", "AF", "F", "FT", "FC", "T", "C", "TP", "CP", "P", "PO", "O", "FCZ", "I"]
+const SITES: [str; 27] = ["FP", "AF", "F", "FT", "FC", "T", "C", "TP", "CP", "P", "PO", "O", "FCZ", "I",
+    "AFP", "AFF", "FFT", "FFC", "FTT", "FCC", "TTP", "CCP", "TPP", "CPP", "PPO", "POO", "OI"]
 
-/// Is this a place of the 10-20 or 10-10 system? Ear and mastoid electrodes are references, so they don't count.
+/// Is this a place of the 10-20, 10-10 or 10-5 system, such as FFC1h? Ear and mastoid electrodes are references, so they don't count.
 pub fn is_site(name: str) -> bool {
     let s = std.text.ascii_upper_str(name.trim())
     let n = s.len()
     while n > 0 && s.byte(n - 1) == '.' { n -= 1 }
+    // The h of the 10-5 system: halfway to the neighbour.
+    if n > 2 && s.byte(n - 1) == 'H' && s.byte(n - 2) >= '0' && s.byte(n - 2) <= '9' { n -= 1 }
     let cut = n
     while cut > 0 && s.byte(cut - 1) >= '0' && s.byte(cut - 1) <= '9' { cut -= 1 }
     if cut == n {
@@ -243,15 +248,34 @@ pub fn Recording.find_trace(r: Recording, name: str) -> Option<Trace> {
 
 priv fn aside(label: str) -> bool {
     let s = std.text.ascii_upper_str(label)
-    for x in ["ECG", "EKG", "EOG", "EMG", "REF", "RESP", "STATUS", "TRIG", "GSR", "EXG", "PHOTIC"] {
+    for x in ["ECG", "EKG", "EOG", "EMG", "REF", "RESP", "STATUS", "TRIG", "GSR", "EXG", "PHOTIC", "STI"] {
         if s.contains(x) { return true }
     }
     false
 }
 
-/// Caps like BioSemi's number their electrodes A1 to D32. With no known place in the file, every voltage counts
-/// as an electrode unless its name says otherwise.
+/// Are all of these there as voltages, such as A1 to A32?
+priv fn Recording.numbered(r: Recording, letter: str) -> bool {
+    for k in 1..33 {
+        let want = "$letter$k"
+        if !r.channels.any({ c => c.kind is .Scalp | .Volts && std.text.eq_ignore_ascii_case(short_name(c.label), want) }) { return false }
+    }
+    true
+}
+
+/// Caps like BioSemi's number their electrodes A1 to D32, and nets like EGI's E1 to E128 with a Cz. There a few names
+/// look like places, so without this the average reference would be the mean of those few. With no known place in the
+/// file, every voltage counts as an electrode unless its name says otherwise.
 fn Recording.unnamed(mut r: Recording) {
+    let letters = if r.numbered("E") { "E" } else if r.numbered("A") && r.numbered("B") { "ABCDEFGH" } else { "" }
+    if letters.len() > 0 {
+        for i in 0..r.channels.len() {
+            let s = std.text.ascii_upper_str(short_name(r.channels[i].label))
+            if !(r.channels[i].kind is .Volts) || s.len() < 2 || !letters.contains(s[0..1]) { continue }
+            if (std.num.parse_u64(s[1..s.len()]) ?? 0) > 0 { r.channels[i].kind = .Scalp }
+        }
+        return
+    }
     for c in r.channels {
         if c.kind is .Scalp | .Bipolar { return }
     }
@@ -299,20 +323,24 @@ pub fn parse(d: [u8], size: u64) -> Recording fails { Bad } {
             let hi = number(d, 256 + 112 * ns + 8 * i, 8)?
             let dlo = number(d, 256 + 120 * ns + 8 * i, 8)?
             let dhi = number(d, 256 + 128 * ns + 8 * i, 8)?
-            if dlo == dhi || lo == hi { fail .BadHeader }
-            let uv = microvolts(unit)
+            // A channel that never changes, such as the reference itself, is often written with 0 for both physical ends.
+            // Many programs leave the unit out. At a place on the head it is nearly always microvolts.
+            // Empty places between the lines of a montage are often written with 0 for both digital ends. Nothing tells their
+            // scale, so they keep the stored numbers and aren't voltages.
+            let scaled = dlo != dhi
+            let uv = if !scaled { 0.0 } else if unit == "" && !(kind_of(label) is .Volts) { 1.0 } else { microvolts(unit) }
             let k: Kind = if uv == 0.0 { .Other } else { kind_of(label) }
             let by = if uv == 0.0 { 1.0 } else { uv }
-            let gain = (hi - lo) / (dhi - dlo)
+            let gain = if scaled { (hi - lo) / (dhi - dlo) } else { 1.0 }
             r.channels.push(Channel {
                 label: move label
-                unit: if uv == 0.0 { unit.clone() } else { "µV" }
+                unit: if !scaled { "" } else if uv == 0.0 { unit.clone() } else { "µV" }
                 filters: field(d, 256 + 136 * ns + 80 * i, 80)
                 kind: k
                 count: n
                 at: r.size
                 gain: gain * by
-                offset: (lo - dlo * gain) * by
+                offset: if scaled { (lo - dlo * gain) * by } else { 0.0 }
             })
         }
         r.size += n * r.width()

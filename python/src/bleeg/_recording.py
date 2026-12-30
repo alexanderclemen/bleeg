@@ -258,6 +258,9 @@ class Recording:
     def _against(self, reference: Reference) -> tuple[NDArray[np.uint32], bool]:
         """The electrodes of a reference, and whether it is the average instead."""
         if reference is None or isinstance(reference, str) and reference == "average":
+            # Without them nothing would be subtracted, and nobody would notice.
+            if reference is not None and sum(c.kind == "scalp" for c in self.signals) < 2:
+                raise EegError("no-such-channel", "An average reference needs two or more head electrodes, and no such names are recognised in this recording. Name the electrodes instead.")
             return np.zeros(0, np.uint32), reference is not None
         against = self._lines(self.ears if isinstance(reference, str) and reference == "ears" else reference)
         if not against:

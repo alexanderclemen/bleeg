@@ -8,6 +8,84 @@ test "labels say what a channel is" {
     assert kind_of("ECG") is .Volts
     assert kind_of("A1") is .Volts
     assert kind_of("P100") is .Volts
+    for x in ["FFC1h", "AFp1", "PPO9h", "OI2h", "C3h", "EEG CPP5h-Ref"] { assert kind_of(x) is .Scalp }
+    for x in ["h", "1h", "Ch1h", "C1z", "FFC"] { assert kind_of(x) is .Volts }
+}
+
+/// Text padded with spaces to n bytes.
+priv fn pad(mut out: Vec<u8>, s: str, n: u64) {
+    for i in 0..n { out.push(if i < s.len() { s.byte(i) } else { ' ' }) }
+}
+
+/// A header with these labels, physical ends and unit, and one record of one sample each.
+priv fn made(labels: [str], ends: (str, str), unit: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let ns = labels.len()
+    pad(mut out, "0", 184)
+    pad(mut out, "${256 * (ns + 1)}", 52)
+    pad(mut out, "1", 8)
+    pad(mut out, "1", 8)
+    pad(mut out, "$ns", 4)
+    for l in labels { pad(mut out, l, 16) }
+    pad(mut out, "", 80 * ns)
+    for _ in labels { pad(mut out, unit, 8) }
+    for _ in labels { pad(mut out, ends.0, 8) }
+    for _ in labels { pad(mut out, ends.1, 8) }
+    for _ in labels { pad(mut out, "-32768", 8) }
+    for _ in labels { pad(mut out, "32767", 8) }
+    pad(mut out, "", 80 * ns)
+    for _ in labels { pad(mut out, "1", 8) }
+    pad(mut out, "", 32 * ns)
+    for i in 0..ns { pad(mut out, "ab", 2) }
+    out
+}
+
+test "a channel that never changes doesn't stop the file" {
+    let d = made(["Cz"], ("0", "0"), "uV")
+    let r = parse(d, d.len())?
+    assert r.samples(d[r.header..d.len()], 0, 0, 0, 1)?[0] == 0.0
+    // An empty place in the CHB-MIT recordings: 0 for both digital ends.
+    let e = made(["-"], ("-1", "1"), "uV")
+    for i in 0..16 { e[256 + 120 + i] = if i % 8 == 0 { '0' } else { ' ' } }
+    let s = parse(e, e.len())?
+    assert s.channels[0].kind is .Other
+    assert s.samples(e[s.header..e.len()], 0, 0, 0, 1)?[0] == 25185.0
+}
+
+test "a place on the head without a unit is in microvolts, anything else isn't a voltage" {
+    let d = made(["Fp1", "SpO2"], ("-100", "100"), "")
+    let r = parse(d, d.len())?
+    assert r.channels[0].kind is .Scalp
+    assert r.channels[0].unit == "µV"
+    assert r.channels[1].kind is .Other
+    let m = made(["Fp1"], ("-100", "100"), "µV")
+    assert parse(m, m.len())?.channels[0].unit == "µV"
+}
+
+test "numbered caps are electrodes throughout" {
+    let egi = ["E$i" for i in 1..129]
+    egi.push("Cz")
+    egi.push("ECG")
+    let d = made(egi, ("-100", "100"), "uV")
+    let r = parse(d, d.len())?
+    for i in 0..129 { assert r.channels[i].kind is .Scalp }
+    assert r.channels[129].kind is .Volts
+    let cap: Vec<str> = []
+    for l in ["A", "B", "C", "D"] { for i in 1..33 { cap.push("$l$i") } }
+    cap.push("EXG1")
+    let e = made(cap, ("-100", "100"), "uV")
+    let b = parse(e, e.len())?
+    for i in 0..128 { assert b.channels[i].kind is .Scalp }
+    assert b.channels[128].kind is .Volts
+    assert b.ears().len() == 0
+    // Neuromag's trigger channel is no electrode.
+    let n = made(["EEG001", "EEG002", "STI101"], ("-100", "100"), "uV")
+    assert parse(n, n.len())?.channels[2].kind is .Volts
+    // Two ears and a few contacts called A1, B1 ... are no such cap.
+    let f = made(["Fp1", "A1", "A2", "B1", "E1"], ("-100", "100"), "uV")
+    let s = parse(f, f.len())?
+    for i in 1..5 { assert s.channels[i].kind is .Volts }
+    assert s.ears().len() == 2
 }
 
 test "the example reads back" {

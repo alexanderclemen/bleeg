@@ -104,6 +104,8 @@ export class Recording {
     const known = c => { const l = this.#line(c); if (!l || l.kind === 'notes') throw new EegError('no-such-channel', `There is no signal called ${c?.label ?? c}.`); return l; };
     const lines = (channels ?? this.signals).map(known);
     const against = reference === 'ears' ? this.ears : !reference || reference === 'average' ? [] : [reference].flat().map(known);
+    // Without them nothing would be subtracted, and nobody would notice.
+    if (reference === 'average' && this.signals.filter(c => c.kind === 'scalp').length < 2) throw new EegError('no-such-channel', "An average reference needs two or more head electrodes, and no such names are recognised in this recording. Name the electrodes instead.");
     if (reference === 'ears' && !against.length) throw new EegError('no-such-channel', 'This recording has no pair of ear electrodes.');
     if (against.some(c => c.plus)) throw new EegError('no-such-channel', 'A reference has to be single electrodes.');
     return [lines, new Uint32Array(lines.flatMap(l => l.plus ? [l.plus.index, l.minus.index] : [l.index, NOTHING])), new Uint32Array(against.map(c => c.index))];
