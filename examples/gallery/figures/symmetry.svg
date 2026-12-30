@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="320" height="355.2" font-family="sans-serif" font-size="12.0" fill="#1b1e23"><rect width="100%" height="100%" fill="#fff"/>
-<text x="160.0" y="17.0" font-size="14.0" text-anchor="middle">Symmetric minus random, median of 24 people</text>
-<g fill="#fff" stroke="#1b1e23" stroke-width="1.5" stroke-linejoin="round"><path d="M142.1 47.8L160.0 28.6L177.9 47.8"/><ellipse cx="30.7" cy="173.2" rx="10.2" ry="24.3"/><ellipse cx="289.3" cy="173.2" rx="10.2" ry="24.3"/></g>
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="355.2" font-family="JetBrains Mono,ui-monospace,Menlo,Consolas,monospace" font-size="12.0" fill="#f2efe9"><rect width="100%" height="100%" fill="#0a0a0a"/>
+<text x="160.0" y="17.0" font-size="11" text-anchor="middle">Symmetric minus random, median of 24 people</text>
+<g fill="#0a0a0a" stroke="#f2efe9" stroke-width="1.5" stroke-linejoin="round"><path d="M142.1 47.8L160.0 28.6L177.9 47.8"/><ellipse cx="30.7" cy="173.2" rx="10.2" ry="24.3"/><ellipse cx="289.3" cy="173.2" rx="10.2" ry="24.3"/></g>
 <circle cx="160.0" cy="173.2" r="128.0" fill="#2166ac"/>
 <g stroke="#1b1e23" stroke-opacity="0.25" stroke-width="0.5">
 <path fill="#407bb7" fill-rule="evenodd" d="M219.1 254.5L212.9 257.9L210.2 261.4L208.3 264.1L207.2 268.0L206.1 273.4L205.9 276.2L205.8 278.4L206.4 282.9L208.3 286.9L211.7 289.3L212.9 289.7L212.1 290.1L203.8 293.5L195.3 296.2L186.6 298.4L177.8 300.0L168.9 300.9L160.0 301.2L151.1 300.9L142.2 300.0L133.4 298.4L124.7 296.2L116.2 293.5L107.9 290.1L99.9 286.2L92.2 281.8L84.8 276.8L77.7 271.3L71.1 265.3L64.9 258.8L59.1 252.0L53.9 244.8L49.1 237.2L45.0 229.3L41.3 221.1L38.3 212.8L35.8 204.2L33.9 195.4L32.7 186.6L32.1 177.7L32.1 168.7L32.7 159.8L33.9 151.0L35.8 142.2L38.3 133.6L41.3 125.3L45.0 117.1L49.1 109.2L53.9 101.6L59.1 94.4L64.9 87.6L71.1 81.1L77.7 75.1L84.8 69.6L92.2 64.6L99.9 60.2L107.9 56.3L116.2 52.9L124.7 50.2L133.4 48.0L142.2 46.4L151.1 45.5L160.0 45.2L168.9 45.5L177.8 46.4L186.6 48.0L195.3 50.2L203.8 52.9L212.1 56.3L220.1 60.2L227.8 64.6L235.2 69.6L242.3 75.1L248.9 81.1L255.1 87.6L260.9 94.4L266.1 101.6L270.9 109.2L275.0 117.1L278.7 125.3L281.7 133.6L284.2 142.2L286.1 151.0L287.3 159.8L287.9 168.7L287.9 177.7L287.3 186.6L286.1 195.4L284.2 204.2L281.7 212.8L278.7 221.1L275.0 229.3L270.9 237.2L266.1 244.8L260.9 252.0L255.1 258.8L248.9 265.3L244.1 269.6L246.4 262.7L246.6 261.4L245.5 256.2L242.4 253.0L237.6 251.6L235.8 251.6L230.9 251.9L226.5 252.5L221.6 253.8Z"/>
@@ -18,8 +18,8 @@
 <path fill="#bc3848" fill-rule="evenodd" d="M128.5 63.3L127.8 63.1L122.7 60.1L118.5 56.8L117.3 55.7L114.8 53.5L116.2 52.9L124.7 50.2L133.4 48.0L142.2 46.4L151.1 45.5L160.0 45.2L168.9 45.5L177.8 46.4L186.6 48.0L188.6 48.5L186.4 49.2L179.7 51.3L177.0 51.9L168.4 53.8L166.3 54.2L160.0 55.5L151.9 57.7L147.7 59.2L144.1 60.4L136.6 62.9Z"/>
 <path fill="#b2182b" fill-rule="evenodd" d="M134.8 54.8L130.2 53.3L124.8 50.3L124.6 50.2L124.7 50.2L133.4 48.0L142.2 46.4L151.1 45.5L160.0 45.2L168.9 45.5L172.7 45.9L168.8 47.0L160.0 49.6L159.9 49.6L151.5 51.8L143.2 54.0Z"/>
 </g>
-<circle cx="160.0" cy="173.2" r="128.0" fill="none" stroke="#1b1e23" stroke-width="1.5"/>
-<g stroke="#fff" stroke-width="0.7">
+<circle cx="160.0" cy="173.2" r="128.0" fill="none" stroke="#f2efe9" stroke-width="1.5"/>
+<g fill="#0a0a0a" stroke="#fff" stroke-width="0.7">
 <circle cx="130.6" cy="74.1" r="2.2"><title>Fp1 1.91 µV</title></circle>
 <circle cx="102.3" cy="83.8" r="2.2"><title>AF7 0.636 µV</title></circle>
 <circle cx="130.2" cy="93.6" r="2.2"><title>AF3 0.868 µV</title></circle>

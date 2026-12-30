@@ -43,12 +43,11 @@ if __name__ == "__main__":
     for c in test.clusters[:3]: print(f"cluster from {t[::4][c.start] * 1000:.0f} to {t[::4][c.stop - 1] * 1000:.0f} ms, {'above' if c.mass > 0 else 'below'} 0, p = {c.p:.2g}, {len(c.lines)} electrodes")
     agree([(a, b) for i in (0, 12) for a, b in zip(x[i].ravel()[::25], np.ravel(by_mne(paths[i]))[::25])], 0.01)
     fig, ax = figure()
-    band(ax, t * 1000, x[:, 0], ORANGE, "Symmetric pattern")
-    band(ax, t * 1000, x[:, 1], BLUE, "Random pattern")
-    ax.axvline(0, color=LINE)
+    band(ax, t * 1000, x[:, 0], RED, "Symmetric pattern")
+    band(ax, t * 1000, x[:, 1], BONE, "Random pattern")
+    moment(ax)
     ax.set(xlabel="Time after the pattern, ms", ylabel="PO7 and PO8, µV", title="Mean of 24 people and its 95 % confidence interval")
     ax.legend(loc="upper right")
     save(fig, "symmetry")
-    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "figures", "symmetry.svg"), "w", encoding="utf-8") as f:
-        # The median, because a single noisy electrode of one person would shape a mean.
-        f.write(bleeg.topography(np.median(wide[:, :, w].mean(2), 0), names, title="Symmetric minus random, median of 24 people", unit="µV"))
+    # The median, because a single noisy electrode of one person would shape a mean.
+    save_map(bleeg.topography(np.median(wide[:, :, w].mean(2), 0), names, title="Symmetric minus random, median of 24 people", unit="µV"), "symmetry")

@@ -59,7 +59,7 @@ if __name__ == "__main__":
     print(f"segments of REM sleep in one mouse: bleeg {got[4]['REM sleep'].segments}, MNE {count}")
     agree(list(zip(got[4]["REM sleep"].power[0], p)), 1e-6)
     fig, ax = figure()
-    for s, color in zip(STAGES.values(), (AQUA, BLUE, ORANGE)):
+    for s, color in zip(STAGES.values(), (GREY, BONE, RED)):
         y = [g[s].power[0] / g[s].power[0][(g[s].hz >= 1) & (g[s].hz < 30)].sum() / g[s].hz[1] * 100 for g in whole]
         hz = whole[0][s].hz
         w = (hz >= 1) & (hz <= 20)

@@ -41,5 +41,4 @@ if __name__ == "__main__":
     for c in test.clusters[:3]: print(f"cluster of {len(c.lines)} electrodes, {'more' if c.mass > 0 else 'less'} alpha, p = {c.p:.2g}: {' '.join(names[i] for i in c.lines)}")
     m = by_mne(awake[0])
     agree([(got[0][1][got[0][0].index(n)], v) for n, v in zip(*m)], 1e-6)
-    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "figures", "sedation.svg"), "w", encoding="utf-8") as f:
-        f.write(bleeg.topography(change.mean(0) * 10, names, title="Alpha power, sedated against awake", unit="dB", kind="signed"))
+    save_map(bleeg.topography(change.mean(0) * 10, names, title="Alpha power, sedated against awake", unit="dB", kind="signed"), "sedation")

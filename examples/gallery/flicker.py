@@ -52,10 +52,10 @@ if __name__ == "__main__":
     m = by_mne(paths[0])
     agree([(ratio(a[1], a[2], f), ratio(b[1], b[2], f)) for a, b in zip(got[0], m) for f in LIGHTS], 1e-6)
     fig, axes = figure(columns=3, sharey=True, high=3)
-    for ax, light, color in zip(axes, LIGHTS, (BLUE, ORANGE, AQUA)):
+    for ax, light in zip(axes, LIGHTS):
         mean = np.mean([np.mean([np.log10(p) for l, hz, p in g if l == light], 0) for g in got], 0)
         w = (hz := got[0][0][1]) <= 35
-        ax.plot(hz[w], mean[w] * 10, color=color, linewidth=1.5)
+        ax.plot(hz[w], mean[w] * 10, color=RED, linewidth=1.5)
         ax.set(title=f"Light at {light} Hz", xlabel="Hz", xticks=[0, light, 2 * light])
     axes[0].set_ylabel("Power, dB (µV²/Hz)")
     save(fig, "flicker")

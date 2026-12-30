@@ -40,7 +40,7 @@ if __name__ == "__main__":
     print(f"r = {r.statistic:.2f} (95 % interval {ci.low:.2f} to {ci.high:.2f}), p = {r.pvalue:.2g}, {fit.slope * 10:.3f} Hz per ten years")
     agree(list(zip(hz[::10], everyone(by_mne, paths[::10]))), 1e-6)
     fig, ax = figure()
-    ax.scatter(age, hz, s=26, color=BLUE, edgecolor="white", linewidth=.8)
+    ax.scatter(age, hz, s=26, color=RED, edgecolor=PAPER, linewidth=.8)
     x = np.array([20, 70])
     ax.plot(x, fit.intercept + fit.slope * x, color=INK)
     ax.set(xlabel="Age in years", ylabel="Alpha frequency, Hz", title=f"Each dot is a person; r = {r.statistic:.2f}")

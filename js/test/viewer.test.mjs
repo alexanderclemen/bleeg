@@ -152,7 +152,7 @@ test('two annotations are compared and the difference is tested', async () => {
   assert.equal(await p.locator('#versus option:disabled').textContent(), 'a (12 times)');
   assert.deepEqual(await p.locator('#legend span').allTextContents(), ['a, 12 epochs', 'b, 12 epochs']);
   await p.getByRole('button', { name: 'Cz', exact: true }).click();
-  assert.ok(await near(p, [179, 64, 31]) > 100 && await near(p, [31, 111, 179]) > 100);
+  assert.ok(await near(p, [194, 19, 45]) > 100 && await near(p, [23, 20, 20]) > 100);
   await p.click('#test'); await settled(p);
   assert.match(await inner(p, 'labsay'), /a and b differ: \d+ groups? .* Cz takes part .*between 0\.[012]\d\d and 0\.[45]\d\d s \(p (= 0\.00\d|< 0\.001)\)/);
   await p.selectOption('#event', 'at b'); await settled(p);
@@ -356,12 +356,12 @@ test('missing values in one channel leave the plot, the map and the other channe
   await p.getByText('Average', { exact: true }).click(); await settled(p);
   assert.match(await inner(p, 'labsay'), /4 epochs kept.*1 channel without a mean/);
   assert.deepEqual(await p.locator('#table tbody tr').nth(1).locator('td').allTextContents(), ['–', '–', '–', '–']);
-  assert.ok(await near(p, [179, 64, 31]) > 100);
+  assert.ok(await near(p, [194, 19, 45]) > 100);
   assert.match(await inner(p, 'maps').then(async () => { await p.locator('#maps img').waitFor(); return inner(p, 'maps'); }), /full colour at \d*[2-9]\.?\d* µV/);
   await p.getByText('Spectrum', { exact: true }).click(); await settled(p);
   await p.selectOption('#over', 'all'); await settled(p);
   assert.match(await inner(p, 'labsay'), /1 channel without a spectrum/);
-  assert.ok(await near(p, [179, 64, 31]) > 100);
+  assert.ok(await near(p, [194, 19, 45]) > 100);
   assert.deepEqual(p.faults, []);
 });
 

@@ -132,9 +132,11 @@ function averageView(lab) {
   return { show, run: compute, moved, picked: verdict, heard: () => { if (!got && !$('lab').hasAttribute('aria-busy')) { show(); compute(); } }, forget: () => { $('event').replaceChildren(); $('versus').replaceChildren(); } };
 }
 
+/** A map comes on white paper. In the dark its paper goes and its lines turn light; the colours of the map stay. */
+const NIGHT = '<style>@media(prefers-color-scheme:dark){svg>rect:first-of-type{display:none}[fill="#1b1e23"]{fill:#f2efe9}[stroke="#1b1e23"]:not([stroke-opacity]){stroke:#f2efe9}g[fill="#fff"],g[stroke="#fff"]{fill:#0a0a0a}}</style><rect ';
 /** An SVG as a picture of its own, so that nothing in it can act on the page. */
 function picture(svg, alt, caption) {
-  const f = element('figure'), i = element('img', undefined, { alt, src: `data:image/svg+xml,${encodeURIComponent(svg)}` });
+  const f = element('figure'), i = element('img', undefined, { alt, src: `data:image/svg+xml,${encodeURIComponent(svg.replace('<rect ', NIGHT))}` });
   f.append(i); if (caption) f.append(element('figcaption', caption));
   return f;
 }

@@ -1,12 +1,24 @@
-# bleeg
+<h1 align="center"><img src="docs/banner.png" alt="bleeg: a head with electrodes sends eight brain waves into a drop of blood"></h1>
 
-**Bleeg is blood and EEG: an EEG library and viewer, written in [Blood](https://github.com/anomalyco/blood).**
+<p align="center"><b>Bleeg is blood and EEG: an EEG library and viewer, written in <a href="https://github.com/anomalyco/blood">Blood</a>.</b></p>
+
+<p align="center">
+<a href="#use-it">Use it</a> ·
+<a href="examples/gallery/README.md">Nine worked examples</a> ·
+<a href="docs/API.md">JavaScript and the viewer</a> ·
+<a href="python/README.md">Python</a> ·
+<a href="docs/BLOOD.md">Command line and Blood</a> ·
+<a href="docs/COMPARED.md">Next to MNE</a>
+</p>
 
 Read, show, filter, analyse, convert and de-identify EEG recordings (EDF, EDF+, BDF and BrainVision) in the browser, in Node, in Python, from the
 command line and from Blood. The analyses are power spectra, epochs and averages, t-tests, analysis of variance, cluster tests, effect sizes, head maps and ICA. The project is
 laid out like [3Bloodicom](https://github.com/threebdev/3Bloodicom), which does this for DICOM.
 
-![Twenty channels of the made-up example, eyes closing at 30 seconds](docs/viewer.png)
+<picture>
+<source media="(prefers-color-scheme: dark)" srcset="docs/viewer-dark.png">
+<img src="docs/viewer.png" alt="Twenty channels of the made-up example, eyes closing at 30 seconds">
+</picture>
 
 *The built-in example. It is made up; no person was measured.*
 
@@ -28,10 +40,6 @@ build/bleeg bands S001R02.edf closed.csv --channels O1,Oz,O2
 
 Alpha power at Oz is 233 µV² with open eyes and 2885 µV² with closed eyes. [More examples with their numbers](examples/README.md) show a night by sleep
 stage, an averaged response to tones, and taking blinks out.
-
-[![What the brain does within 100 ms of a wrong press, mean of 27 people](examples/gallery/figures/errors.png)](examples/gallery/README.md)
-
-*A wrong press and a right one. [Nine worked examples](examples/gallery/README.md) over groups of people (and mice) go from ageing to seizures.*
 
 **In JavaScript**, with the folder [`js/dist`](js/dist), in the browser or Node 20 and later:
 
@@ -57,12 +65,24 @@ raw = rec.to_mne()                                                      # needs 
 
 **In a web page:** `<script src="viewer.script.js"></script>` and `<eeg-viewer src="night.edf" style="height: 90vh"></eeg-viewer>`.
 
-More: [JavaScript and the viewer](docs/API.md) · [Python](python/README.md) · [Blood, the command line and building](docs/BLOOD.md)
-
-![ICA in the viewer: component 2 has a forehead map and is ticked as a blink](docs/ica.png)
+<picture>
+<source media="(prefers-color-scheme: dark)" srcset="docs/ica-dark.png">
+<img src="docs/ica.png" alt="ICA in the viewer: component 2 has a forehead map and is ticked as a blink">
+</picture>
 
 *ICA of subject 1, run 4 of the [EEG Motor Movement/Imagery Dataset](https://physionet.org/content/eegmmidb/1.0.0/) (Schalk et al. 2004; Goldberger et
 al. 2000, PhysioNet), [ODC-BY 1.0](https://opendatacommons.org/licenses/by/1-0/). The viewer proposes component 2 as blinks.*
+
+## What it can show
+
+| | |
+|---|---|
+| [![Response to wrong and right presses](examples/gallery/figures/errors.png)](examples/gallery/README.md#noticing-a-mistake) | [![Response to target letters and others](examples/gallery/figures/oddball.png)](examples/gallery/README.md#a-letter-that-matters) |
+| **Noticing a mistake**, within 100 ms of a wrong press. 27 people | **A letter that matters** among others that don't. 30 people |
+| [![Power around the start of a seizure](examples/gallery/figures/seizures.png)](examples/gallery/README.md#a-seizure-from-far-away) | [![Spectra of three stages of sleep](examples/gallery/figures/mice.png)](examples/gallery/README.md#how-a-mouse-sleeps) |
+| **A seizure from far away.** 22 people | **How a mouse sleeps.** 9 mice |
+
+All [nine worked examples](examples/gallery/README.md) use public recordings and come with their scripts, from ageing to flickering lights.
 
 ## Good to know
 

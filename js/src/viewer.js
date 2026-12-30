@@ -215,7 +215,12 @@ function mount(host, root) {
       const ink = color(n.pause ? '--ink' : '--mark');
       if (n.pause) { g.lineWidth = 2; g.setLineDash([6, 4]); }
       g.strokeStyle = ink; g.beginPath(); g.moveTo(at, 0); g.lineTo(at, h); g.stroke(); g.lineWidth = 1; g.setLineDash([]);
-      if (at >= free) { top.fillStyle = ink; top.fillText(n.text, at + 3, 12); free = at + top.measureText(n.text).width + 14; }
+      if (at >= free) {
+        // The text stands on a block of its colour, like a stamp.
+        const long = top.measureText(n.text).width + 12;
+        top.fillStyle = n.pause ? ink : color('--blood'); top.fillRect(at - .5, 3, long, 18);
+        top.fillStyle = color(n.pause ? '--paper' : '--on'); top.fillText(n.text, at + 5.5, 12.5); free = at + long + 4;
+      }
     }
 
     // Traces. Head electrodes share the chosen sensitivity; everything else gets its own scale, written beside it.

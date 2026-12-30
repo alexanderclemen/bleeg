@@ -79,7 +79,7 @@ pub fn Recording.svg(r: Recording, d: [u8], first: u64, m: Montage, look: Look, 
     for n in notes {
         if n.at < page.from || n.at > page.to { continue }
         let x = LEFT + (n.at - page.from) / length * wide
-        o.push_str("<path d=\"M${px(x)} 6V${px(high)}\" stroke=\"#b3401f\"/><text x=\"${px(x + 4.0)}\" y=\"16\" fill=\"#b3401f\">${escaped(n.text)}</text>\n")
+        o.push_str("<path d=\"M${px(x)} 6V${px(high)}\" stroke=\"#c2132d\"/><text x=\"${px(x + 4.0)}\" y=\"16\" fill=\"#c2132d\">${escaped(n.text)}</text>\n")
     }
     let any = false
     for i in 0..m.traces.len() {

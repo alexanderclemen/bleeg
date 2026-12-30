@@ -143,7 +143,7 @@ function lab(host, root, now, remove) {
     g.textAlign = 'right'; g.fillText(plot.unit, W - RIGHT, h - 12); g.textAlign = 'left'; g.fillText(plot.what, 4, 9);
     g.textAlign = 'center';
     for (const [name, [a, b]] of plot.marks ?? []) { g.beginPath(); g.moveTo(x(a), TOP); g.lineTo(x(a), h - BOTTOM); g.stroke(); if (x(b) - x(a) > 34) g.fillText(name, (x(a) + x(b)) / 2, TOP - 6); }
-    if (plot.zero && x0 <= 0 && x1 >= 0) { g.strokeStyle = color('--ink'); for (const [a, b, c, d] of [[x(0), TOP, x(0), h - BOTTOM], [LEFT, y(0), W - RIGHT, y(0)]]) { g.beginPath(); g.moveTo(a, b); g.lineTo(c, d); g.stroke(); } }
+    if (plot.zero && x0 <= 0 && x1 >= 0) { g.strokeStyle = color('--soft'); for (const [a, b, c, d] of [[x(0), TOP, x(0), h - BOTTOM], [LEFT, y(0), W - RIGHT, y(0)]]) { g.beginPath(); g.moveTo(a, b); g.lineTo(c, d); g.stroke(); } }
     const draw = l => { g.beginPath(); l.x.forEach((v, i) => i ? g.lineTo(x(v), y(l.y[i])) : g.moveTo(x(v), y(l.y[i]))); g.stroke(); };
     g.lineJoin = 'round'; g.strokeStyle = color('--soft'); g.globalAlpha = .35;
     if (plot.others) for (const l of plot.lines) if (l.label !== picked) draw(l);
