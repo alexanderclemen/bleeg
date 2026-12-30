@@ -1,0 +1,6 @@
+Package {
+    name: "bleeg_wasm"
+    version: "0.1.0"
+    deps: [Dep { name: "bleeg", source: .Path { path: "../core" }, caps: [] }]
+    ffi: Ffi { symbols: ["eeg_*"] }
+}

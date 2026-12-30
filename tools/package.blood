@@ -1,0 +1,5 @@
+Package {
+    name: "bleeg_tools"
+    version: "0.1.0"
+    entry: "bleeg_tools.main"
+}

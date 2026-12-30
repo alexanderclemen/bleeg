@@ -1,0 +1,119 @@
+namespace bleeg
+
+test "labels say what a channel is" {
+    assert kind_of("EEG Fp1-Ref") is .Scalp
+    assert kind_of("Cz") is .Scalp
+    assert kind_of("Fc5.") is .Scalp
+    assert kind_of("FP1-F7") is .Bipolar
+    assert kind_of("ECG") is .Volts
+    assert kind_of("A1") is .Volts
+    assert kind_of("P100") is .Volts
+}
+
+test "the example reads back" {
+    let d = sample()
+    let r = parse(d, d.len())?
+    assert r.records == 120
+    assert r.channels.len() == 21
+    assert r.channels[0].label == "EEG Fp1-Ref"
+    assert r.channels[19].kind is .Volts
+    assert r.rate(3) == 256.0
+    assert !r.short
+    assert r.find("o1") is .Some(17)
+    assert r.find("ECG") is .Some(19)
+    assert r.find("Nose") is .None
+    let notes = r.notes(d[r.header..d.len()], false)
+    assert notes.len() == 3
+    assert notes[1].at == 30.0
+    assert notes[1].text == "Eyes closed"
+}
+
+test "a header alone or a cut one is refused" {
+    let d = sample()
+    assert (try parse(d[0..100], 100)).err() is .Some(.NotEdf)
+    assert (try parse(d[0..300], 300)).err() is .Some(.Truncated)
+    assert (try parse(d[0..5632], 5632)).err() is .Some(.NoData)
+    let r = parse(d[0..5632], 5632 + 3 * 10304 + 77)?
+    assert r.records == 3
+    assert r.short
+}
+
+test "damaged headers never trap" (seed: u64, mut random: std.Tape) {
+    let d = sample()
+    let h = d.view_of()[0..5632 + 2 * 10304].to_vec()
+    for _ in 0..6 { h[random.pick(5632)] = random.pick(256).to_u8() }
+    let out: Vec<f32> = Vec.filled(stride(50), 0.0)
+    if (try parse(h, h.len())) is .Ok(r) {
+        let body = h.view_of()[r.header..h.len()]
+        assert r.notes(body, true).len() <= body.len()
+        let look = Look { low: 1.0, high: 30.0, average: true }
+        let (first, n) = r.plan(0.0, 1.0, look)
+        let end = std.num.min((first + n) * r.size, body.len())
+        let _ = r.draw(body[first * r.size..end], first, [0], 0.0, 1.0, look, 50, mut out.items.slice_mut(0, stride(50))) catch { e => if e.message().len() > 0 { 0u64 } else { 1 } }
+    }
+}
+
+priv fn wave(hz: f64, rate: f64, n: u64) -> Vec<f64> { [(std.f64.TAU * hz * i.to_f64() / rate).sin() for i in 0..n] }
+
+priv fn peak(x: Vec<f64>) -> f64 {
+    let top = 0.0
+    for i in x.len() / 3..2 * x.len() / 3 { top = std.f64.max(top, std.f64.max(x[i], 0.0 - x[i])) }
+    top
+}
+
+test "filters keep what they should and remove the rest" {
+    let look = Look { low: 1.0, high: 30.0, hum: 50.0 }
+    assert peak(filtered(wave(10.0, 256.0, 5120), 256.0, look)) > 0.95
+    assert peak(filtered(wave(50.0, 256.0, 5120), 256.0, look)) < 0.01
+    assert peak(filtered(wave(0.1, 256.0, 5120), 256.0, look)) < 0.05
+}
+
+test "the average reference sums to zero" {
+    let d = sample()
+    let r = parse(d, d.len())?
+    let cols: u64 = 256
+    let out: Vec<f32> = Vec.filled(19 * stride(cols), 0.0)
+    let who: Vec<u32> = [i.to_u32() for i in 0..19]
+    let used = r.draw(d[r.header..d.len()], 0, who, 5.0, 6.0, Look { average: true }, cols, mut out.items.slice_mut(0, 19 * stride(cols)))?
+    assert used == 19
+    let sum = 0.0
+    for c in 0..19 { sum += out[c * stride(cols) + 50].to_f64() }
+    assert sum < 0.01 && sum > -0.01
+}
+
+test "cleaning removes the person and keeps the samples" {
+    let d = sample()
+    let r = parse(d, d.len())?
+    let h = r.clean_header(d, Clean {})?
+    assert field(h, 8, 80) == "X X X X"
+    assert field(h, 88, 80) == "Startdate X X X X"
+    let c = parse(h, d.len())?
+    assert c.date == "01.01.85"
+    assert c.time == r.time
+    assert c.records == r.records
+    let dated = r.clean_header(d, Clean { keep_date: true })?
+    assert field(dated, 88, 80) == "Startdate 01-JAN-2026 X X X"
+    let body = d.view_of()[r.header..r.header + 31 * r.size].to_vec()
+    let before = r.samples(body, 0, 3, 0, 500)?
+    r.clean_notes(mut body.items.slice_mut(0, 31 * r.size))
+    assert r.notes(body, false).len() == 0
+    let clocks = r.notes(body, true)
+    assert clocks.len() == 31
+    assert clocks[30].at == 30.0
+    assert r.samples(body, 0, 3, 0, 500)? == before
+}
+
+test "a window gives its own samples" {
+    let d = sample()
+    let r = parse(d, d.len())?
+    let v = r.values(d[r.header..d.len()], 0, [2, 20], 1.5, 2.0, Look {})?
+    assert v[0].len() == 128
+    assert v[1].len() == 0
+    assert v[0] == r.samples(d[r.header..d.len()], 0, 2, 384, 512)?
+}
+
+test "names in a picture can't break it" {
+    assert escaped("<a> & \"b\"") == "&lt;a&gt; &amp; &quot;b&quot;"
+    assert clock(3725.5) == "1:02:05.50"
+    assert px(-0.26) == "-0.3"
+}

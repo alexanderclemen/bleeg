@@ -1,0 +1,229 @@
+namespace bleeg_cli
+
+const HELP: str = """
+Read, convert, draw and clean EEG recordings (EDF, EDF+, BDF). Not for diagnosis.
+
+  info FILE                    what is in the file
+  notes FILE                   its annotations: start, length, text, separated by tabs
+  csv FILE OUT [options]       samples as a table, in microvolts
+  svg FILE OUT [options]       a page of traces as a picture
+  clean FILE OUT [--keep-date] [--remove-notes]
+                               remove patient, staff, equipment and date from the header
+  sample OUT                   write a made-up example recording
+
+Options for csv and svg:
+  --from S, --seconds S        part of the recording; svg shows 10 seconds, csv takes everything
+  --channels A,B               by name, or by number from 1
+  --low HZ, --high HZ, --notch HZ, --average
+Options for svg:
+  --scale UV                   microvolts per row (100)
+  --width PX, --row PX, --positive-up
+"""
+
+/// Why a command stopped: a sentence for the person who typed it.
+struct Wrong { why: str }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let a = std.os.args()
+        if a.len() < 2 {
+            say(HELP)
+            return if a.len() == 0 || a[0] == "help" || a[0] == "--help" { 0 } else { 2 }
+        }
+        run(a) catch {
+            e => {
+                std.sys.Stdio.eprintln("${a[1]}: ${e.why}")
+                return 1
+            },
+        }
+        0
+    }
+}
+
+priv fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(s) catch { _ => {} } }
+
+priv fn wrong(b: bleeg.Bad) -> Wrong { Wrong { why: b.message() } }
+
+priv fn save(path: str, move body: Vec<u8>) needs { std.sys.Fs } fails { Wrong } {
+    std.sys.Fs.write(path, body) catch { _ => fail Wrong { why: "could not write $path" } }
+}
+
+struct Options {
+    from: f64 = 0.0
+    seconds: f64 = 0.0
+    channels: str = ""
+    look: bleeg.Look = bleeg.Look {}
+    scale: f64 = 100.0
+    width: u64 = 1200
+    row: u64 = 32
+    positive: bool = false
+    keep_date: bool = false
+    remove_notes: bool = false
+}
+
+priv fn number(a: Vec<str>, i: u64) -> f64 fails { Wrong } {
+    if i >= a.len() { fail Wrong { why: "${a[i - 1]} needs a value" } }
+    let x = std.num.parse_f64(a[i]) catch { _ => fail Wrong { why: "not a number: ${a[i]}" } }
+    if !x.is_finite() || x < 0.0 { fail Wrong { why: "${a[i - 1]} can't be ${a[i]}" } }
+    x
+}
+
+priv fn options(cmd: str, a: Vec<str>, from: u64) -> Options fails { Wrong } {
+    let o = Options {}
+    let i = from
+    let clean = cmd == "clean"
+    let svg = cmd == "svg"
+    while i < a.len() {
+        let k = a[i].clone()
+        if clean && k == "--keep-date" {
+            o.keep_date = true
+        } else if clean && k == "--remove-notes" {
+            o.remove_notes = true
+        } else if !clean && k == "--average" {
+            o.look.average = true
+        } else if svg && k == "--positive-up" {
+            o.positive = true
+        } else {
+            i += 1
+            if !clean && k == "--from" {
+                o.from = number(a, i)?
+            } else if !clean && k == "--seconds" {
+                o.seconds = number(a, i)?
+            } else if !clean && k == "--low" {
+                o.look.low = number(a, i)?
+            } else if !clean && k == "--high" {
+                o.look.high = number(a, i)?
+            } else if !clean && k == "--notch" {
+                o.look.hum = number(a, i)?
+            } else if svg && k == "--scale" {
+                o.scale = number(a, i)?
+            } else if svg && k == "--width" {
+                o.width = number(a, i)?.to_u64()
+            } else if svg && k == "--row" {
+                o.row = number(a, i)?.to_u64()
+            } else if !clean && k == "--channels" {
+                if i >= a.len() { fail Wrong { why: "--channels needs names" } }
+                o.channels = a[i].clone()
+            } else { fail Wrong { why: "$cmd doesn't know $k" } }
+        }
+        i += 1
+    }
+    o
+}
+
+/// Channels by name or number. Without a choice: every signal.
+priv fn choose(r: bleeg.Recording, names: str) -> Vec<u32> fails { Wrong } {
+    let out: Vec<u32> = []
+    if names.len() == 0 {
+        for i in 0..r.channels.len() {
+            if !(r.channels[i].kind is .Notes) { out.push(i.to_u32()) }
+        }
+        return out
+    }
+    for name in names.split(",") {
+        let want = name.trim()
+        let hit = r.find(want) ?? r.channels.len()
+        if hit == r.channels.len() {
+            let n = std.num.parse_u64(want) ?? 0
+            if n >= 1 && n <= r.channels.len() { hit = n - 1 }
+        }
+        if hit == r.channels.len() || r.channels[hit].kind is .Notes { fail Wrong { why: "no channel called $want" } }
+        out.push(hit.to_u32())
+    }
+    out
+}
+
+priv fn kind(k: bleeg.Kind) -> str {
+    match k {
+        .Scalp => "head",
+        .Bipolar => "bipolar",
+        .Volts => "voltage",
+        .Other => "other",
+        .Notes => "annotations",
+    }
+}
+
+priv fn info(r: bleeg.Recording) needs { std.sys.Stdio } {
+    let o = std.bytes.Bytes.new()
+    o.push_str("${if r.wide { "BDF" } else { "EDF" }}, ${bleeg.clock(r.seconds())}, recorded ${r.date} at ${r.time}\n")
+    if r.short { o.push_str("The file is shorter than its header says.\n") }
+    o.push_str("\nnumber\tname\tkind\tunit\tHz\tfilters\n")
+    for i in 0..r.channels.len() {
+        let c = r.channels[i].clone()
+        o.push_str("${i + 1}\t${c.label}\t${kind(c.kind)}\t${c.unit}\t${r.rate(i)}\t${c.filters}\n")
+    }
+    say(o.to_str() ?? "")
+}
+
+/// A field of a table: quoted when it has to be, and never read as a formula by a spreadsheet.
+priv fn cell(s: str) -> str {
+    let t = if s.starts_with("=") || s.starts_with("+") || s.starts_with("-") || s.starts_with("@") { "'$s" } else { s.clone() }
+    if t.contains(",") || t.contains("\"") { "\"${t.replace("\"", "\"\"")}\"" } else { t }
+}
+
+priv fn table(r: bleeg.Recording, chosen: Vec<u32>, lines: Vec<Vec<f64>>, from: f64) -> Vec<u8> fails { Wrong } {
+    let c0 = chosen[0].to_u64()
+    let o = std.bytes.Bytes.with_capacity(lines[0].len() * chosen.len() * 12)
+    o.push_str("seconds")
+    for c in chosen {
+        if r.channels[c.to_u64()].count != r.channels[c0].count { fail Wrong { why: "these channels have different sample rates; choose some of one rate with --channels" } }
+        o.push_str(",${cell("${r.channels[c.to_u64()].label} (${r.channels[c.to_u64()].unit})")}")
+    }
+    o.push_str("\n")
+    let start = r.sample_at(c0, from)
+    for i in 0..lines[0].len() {
+        o.push_str("${(start + i).to_f64() / r.rate(c0)}")
+        for l in lines { o.push_str(",${l[i]}") }
+        o.push_str("\n")
+    }
+    std.bytes.Bytes.into_vec(move o)
+}
+
+priv fn run(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+    let cmd = a[0].clone()
+    if cmd == "sample" {
+        save(a[1], bleeg.sample())?
+        return
+    }
+    let writes = cmd == "csv" || cmd == "svg" || cmd == "clean"
+    if !writes && cmd != "info" && cmd != "notes" { fail Wrong { why: "no command called $cmd" } }
+    if writes && a.len() < 3 { fail Wrong { why: "$cmd needs a name for the result" } }
+    if writes && a[1] == a[2] { fail Wrong { why: "the result can't replace the recording itself" } }
+    let d = std.sys.Fs.read(a[1]) catch { _ => fail Wrong { why: "could not read this file" } }
+    let r = bleeg.parse(d, d.len()) catch { e => fail wrong(e) }
+    let end = r.header + r.records * r.size
+    if cmd == "info" {
+        info(r)
+        return
+    }
+    if cmd == "notes" {
+        for n in r.notes(d[r.header..end], false) { say("${n.at}\t${n.lasts}\t${n.text.replace("\t", " ").replace("\n", " ")}\n") }
+        return
+    }
+    let o = options(cmd, a, 3)?
+    if cmd == "clean" {
+        let h = r.clean_header(d, bleeg.Clean { keep_date: o.keep_date }) catch { e => fail wrong(e) }
+        let left = r.notes(d[r.header..end], false).len()
+        for i in 0..h.len() { d[i] = h[i] }
+        if o.remove_notes {
+            r.clean_notes(mut d.items.slice_mut(r.header, end))
+        } else if left > 0 { std.sys.Stdio.eprintln("$left annotations stay in the file. Read them with: bleeg notes ${a[2]}") }
+        save(a[2], move d)?
+        return
+    }
+    let chosen = choose(r, o.channels)?
+    if chosen.len() == 0 { fail Wrong { why: "this file has no signals" } }
+    if o.from >= r.seconds() { fail Wrong { why: "the recording is only ${bleeg.clock(r.seconds())} long" } }
+    let long = if o.seconds > 0.0 { o.seconds } else if cmd == "svg" { 10.0 } else { r.seconds() }
+    let to = std.f64.min(o.from + long, r.seconds())
+    let (first, n) = r.plan(o.from, to, o.look)
+    let part = d[r.header + first * r.size..r.header + (first + n) * r.size]
+    if cmd == "csv" {
+        let lines = r.values(part, first, chosen, o.from, to, o.look) catch { e => fail wrong(e) }
+        save(a[2], table(r, chosen, lines, o.from)?)?
+        return
+    }
+    let page = bleeg.Page { from: o.from, to: to, width: o.width, row: o.row, scale: o.scale, negative_up: !o.positive }
+    let s = r.svg(part, first, chosen, o.look, page, r.notes(d[r.header..end], false)) catch { e => fail wrong(e) }
+    save(a[2], std.bytes.of_str(s))?
+}

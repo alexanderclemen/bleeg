@@ -1,0 +1,14 @@
+{
+  "name": "bleeg",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "description": "Read, show, filter, convert and de-identify EEG recordings (EDF, EDF+, BDF) in the browser and in Node. No dependencies. Not for diagnosis.",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" }, "./viewer": { "types": "./dist/viewer.d.ts", "default": "./dist/viewer.js" }, "./package.json": "./package.json" },
+  "files": ["dist", "NOTICE"],
+  "sideEffects": ["./dist/viewer.js", "./dist/viewer.script.js"],
+  "engines": { "node": ">=20" }
+}

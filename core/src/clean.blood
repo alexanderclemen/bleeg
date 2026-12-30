@@ -1,0 +1,66 @@
+namespace bleeg
+
+// Taking the person out of a recording. The header has fixed fields, so nothing moves and the samples stay as they are.
+
+@derive(Copy)
+pub struct Clean {
+    /// Leave the day of the recording in the file.
+    pub keep_date: bool = false
+}
+
+priv fn overwrite(mut d: Vec<u8>, at: u64, width: u64, s: str) {
+    for i in 0..width { d[at + i] = if i < s.len() { s.byte(i) } else { ' ' } }
+}
+
+const MONTHS: [str; 12] = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
+
+/// "29.04.14" as "29-APR-2014"; the two digits mean 1985 to 2084.
+priv fn long_date(s: str) -> str {
+    let p = s.split(".")
+    if p.len() != 3 { return "X" }
+    let day = std.num.parse_u64(p[0]) ?? 0
+    let month = std.num.parse_u64(p[1]) ?? 0
+    let year = std.num.parse_u64(p[2]) ?? 100
+    if day < 1 || day > 31 || month < 1 || month > 12 || year > 99 { return "X" }
+    "${if day < 10 { "0" } else { "" }}$day-${MONTHS[month - 1]}-${if year >= 85 { 1900 + year } else { 2000 + year }}"
+}
+
+/// The header without patient, hospital, staff, equipment and, unless kept, the day. The time of day stays, because
+/// sleep and seizures depend on it. Channel names and filter texts stay too.
+pub fn Recording.clean_header(r: Recording, d: [u8], how: Clean) -> Vec<u8> fails { Bad } {
+    if d.len() < r.header { fail .Truncated }
+    let out = d[0..r.header].to_vec()
+    overwrite(mut out, 8, 80, "X X X X")
+    let day = if how.keep_date { long_date(r.date) } else { "X" }
+    overwrite(mut out, 88, 80, "Startdate $day X X X")
+    // What the EDF+ standard prescribes for a day that isn't told.
+    if !how.keep_date { overwrite(mut out, 168, 8, "01.01.85") }
+    out
+}
+
+/// Remove the text and times of all annotations from a run of whole records, and keep what tells the records' own time.
+pub fn Recording.clean_notes(r: Recording, mut d: [u8]) {
+    let w = r.width()
+    for k in 0..d.len() / r.size {
+        let first = true
+        for c in r.channels {
+            if !(c.kind is .Notes) { continue }
+            let at = k * r.size + c.at
+            let end = at + c.count * w
+            let i = at
+            if first {
+                while i < end && d[i] != 20 && d[i] != 0 && d[i] != 21 { i += 1 }
+                if end - i >= 3 {
+                    d[i] = 20
+                    d[i + 1] = 20
+                    i += 2
+                } else { i = at }
+            }
+            first = false
+            while i < end {
+                d[i] = 0
+                i += 1
+            }
+        }
+    }
+}

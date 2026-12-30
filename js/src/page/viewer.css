@@ -1,0 +1,44 @@
+:host { --paper: #fcfcfa; --side: #f3f3ef; --ink: #1b1e23; --soft: #5d636d; --line: #d9d9d3; --grid: #e6e6e0; --mark: #b3401f; --on: #1b1e23; color-scheme: light; }
+@media (prefers-color-scheme: dark) { :host { --paper: #16181b; --side: #1e2125; --ink: #e4e6e8; --soft: #9aa1aa; --line: #34383e; --grid: #272b30; --mark: #f0906c; --on: #e4e6e8; color-scheme: dark; } }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+:host { display: flex; flex-direction: column; min-height: 320px; container-type: inline-size; overflow: hidden; font: 14px/1.4 system-ui, sans-serif; text-align: left; color: var(--ink); background: var(--paper); }
+button, select { font: inherit; color: inherit; background: var(--paper); border: 1px solid var(--line); border-radius: 6px; padding: 5px 9px; min-height: 32px; }
+button { cursor: pointer; }
+button:hover, select:hover { border-color: var(--soft); }
+button.main { background: var(--on); color: var(--paper); border-color: var(--on); }
+:focus-visible, :host(:focus-visible) { outline: 2px solid var(--mark); outline-offset: 1px; }
+header { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: end; padding: 10px 14px; background: var(--side); border-bottom: 1px solid var(--line); }
+header label { display: grid; gap: 2px; font-size: 12px; color: var(--soft); }
+header label select { font-size: 14px; color: var(--ink); }
+#name { font-weight: 600; overflow-wrap: anywhere; }
+#facts { color: var(--soft); font-size: 12px; font-variant-numeric: tabular-nums; }
+#file { flex: 1 1 180px; min-width: 0; }
+#say { padding: 8px 14px; border-bottom: 1px solid var(--line); color: var(--mark); }
+main { flex: 1; display: flex; min-height: 0; }
+#left { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+#body { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; position: relative; }
+canvas { display: block; }
+aside { width: 230px; border-left: 1px solid var(--line); background: var(--side); display: flex; flex-direction: column; min-height: 0; }
+aside section { display: flex; flex-direction: column; min-height: 0; flex: 1 1 50%; padding: 10px 0 0 14px; }
+aside section + section { border-top: 1px solid var(--line); }
+h2 { font-size: 13px; margin: 0 0 6px; display: flex; justify-content: space-between; align-items: center; padding-right: 14px; }
+h2 button { font-size: 12px; font-weight: 400; min-height: 26px; padding: 2px 8px; }
+.list { overflow-y: auto; min-height: 0; padding: 0 14px 10px 0; }
+#marks button { display: flex; gap: 8px; width: 100%; text-align: left; border: 0; background: none; padding: 4px; min-height: 28px; border-radius: 4px; overflow-wrap: anywhere; }
+#marks button:hover { background: var(--paper); }
+#marks time { color: var(--soft); font-variant-numeric: tabular-nums; flex: none; }
+#channels label { display: flex; gap: 8px; padding: 3px 4px; align-items: baseline; }
+.none { color: var(--soft); font-size: 13px; }
+footer { display: flex; gap: 8px; align-items: center; padding: 8px 14px; border-top: 1px solid var(--line); background: var(--side); }
+#where { font-variant-numeric: tabular-nums; min-width: 9.5em; }
+#bar { flex: 1; height: 32px; position: relative; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); cursor: pointer; touch-action: none; overflow: hidden; }
+#thumb { position: absolute; top: 0; bottom: 0; background: var(--soft); opacity: .35; min-width: 4px; }
+#ticks i { position: absolute; bottom: 0; height: 40%; width: 1px; background: var(--mark); }
+#tip { position: fixed; pointer-events: none; background: var(--ink); color: var(--paper); border-radius: 5px; padding: 3px 8px; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; z-index: 2; }
+#start { flex: 1; display: grid; place-content: center; justify-items: center; text-align: center; gap: 14px; padding: 24px; }
+#start h1 { font-size: 26px; margin: 0; }
+#start p { margin: 0; max-width: 46ch; color: var(--soft); }
+#start div { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; }
+:host(.drop) { outline: 3px solid var(--mark); outline-offset: -3px; }
+@container (max-width: 760px) { aside { display: none; } }

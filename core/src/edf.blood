@@ -1,0 +1,333 @@
+namespace bleeg
+
+// Reading EDF, EDF+ and BDF recordings (https://www.edfplus.info/specs/). The header is parsed once; samples are
+// read from whatever run of whole records the caller has loaded, so a recording never has to be in memory at once.
+
+@derive(Copy, Eq)
+pub enum Bad {
+    NotEdf
+    Truncated
+    BadHeader
+    Interrupted
+    NoData
+    BadWindow
+    BufferTooSmall
+}
+
+pub fn Bad.message(b: Bad) -> str {
+    match b {
+        .NotEdf => "This is not an EDF or BDF recording.",
+        .Truncated => "The file ends inside its own header.",
+        .BadHeader => "The header holds values that make no sense, so the file can't be read safely.",
+        .Interrupted => "This is an interrupted recording (EDF+D). Its pauses aren't supported yet, and the times would be wrong.",
+        .NoData => "The file has a header but no samples.",
+        .BadWindow => "That part of the recording could not be read.",
+        .BufferTooSmall => "The buffer for the result is too small.",
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Kind {
+    /// An electrode on the head, against the recording's own reference.
+    Scalp
+    /// The difference of two head electrodes, already made by the recorder.
+    Bipolar
+    /// Another voltage: ECG, EOG, EMG.
+    Volts
+    /// Anything not in volts: oxygen, pulse, trigger.
+    Other
+    /// EDF+ annotations, which are text.
+    Notes
+}
+
+pub struct Channel {
+    pub label: str
+    pub unit: str
+    pub filters: str
+    pub kind: Kind
+    /// Samples in one record.
+    pub count: u64
+    /// Where the channel starts inside a record, in bytes.
+    pub at: u64
+    /// value = stored * gain + offset; microvolts for voltages.
+    pub gain: f64
+    pub offset: f64
+}
+
+pub struct Recording {
+    /// Three bytes per sample (BDF) instead of two.
+    pub wide: bool
+    pub header: u64
+    pub records: u64
+    /// Seconds in one record.
+    pub span: f64
+    /// Bytes in one record.
+    pub size: u64
+    /// The header promises more records than the file holds.
+    pub short: bool
+    pub date: str
+    pub time: str
+    pub channels: Vec<Channel>
+}
+
+pub fn Recording.width(r: Recording) -> u64 { if r.wide { 3 } else { 2 } }
+pub fn Recording.seconds(r: Recording) -> f64 { r.records.to_f64() * r.span }
+pub fn Recording.rate(r: Recording, c: u64) -> f64 { r.channels[c].count.to_f64() / r.span }
+
+/// Header text is ASCII by the standard, but recorders write a Latin-1 micro sign.
+priv fn latin(b: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    for x in b {
+        if x < 128 {
+            out.push_byte(if x < 32 { ' ' } else { x })
+        } else {
+            out.push_byte(192 | (x >> 6))
+            out.push_byte(128 | (x & 63))
+        }
+    }
+    let s = out.to_str() ?? ""
+    s.trim()
+}
+
+priv fn field(d: [u8], at: u64, n: u64) -> str { latin(d[at..at + n]) }
+
+priv fn number(d: [u8], at: u64, n: u64) -> f64 fails { Bad } {
+    let x = std.num.parse_f64(field(d, at, n)) catch { _ => fail .BadHeader }
+    if !x.is_finite() { fail .BadHeader }
+    x
+}
+
+priv fn count(d: [u8], at: u64, n: u64) -> u64 fails { Bad } {
+    let x = number(d, at, n)?
+    if x < 0.0 || x > 100000000.0 || x != x.floor() { fail .BadHeader }
+    x.to_u64()
+}
+
+/// How many microvolts one unit is, or 0 when it isn't a voltage.
+priv fn microvolts(unit: str) -> f64 {
+    match unit {
+        "uV" | "µV" | "μV" | "UV" | "uv" | "microV" => 1.0,
+        "mV" | "MV" | "mv" => 1000.0,
+        "nV" => 0.001,
+        "V" => 1000000.0,
+        _ => 0.0,
+    }
+}
+
+const SITES: [str; 14] = ["FP", "AF", "F", "FT", "FC", "T", "C", "TP", "CP", "P", "PO", "O", "FCZ", "I"]
+
+/// Is this a place of the 10-20 or 10-10 system? Ear and mastoid electrodes are references, so they don't count.
+pub fn is_site(name: str) -> bool {
+    let s = std.text.ascii_upper_str(name.trim())
+    let n = s.len()
+    while n > 0 && s.byte(n - 1) == '.' { n -= 1 }
+    let cut = n
+    while cut > 0 && s.byte(cut - 1) >= '0' && s.byte(cut - 1) <= '9' { cut -= 1 }
+    if cut == n {
+        if n < 2 || s.byte(n - 1) != 'Z' { return false }
+        cut = n - 1
+    } else {
+        let k = std.num.parse_u64(s[cut..n]) ?? 0
+        if k < 1 || k > 10 { return false }
+    }
+    let head = s[0..cut]
+    for x in SITES {
+        if x == head { return true }
+    }
+    false
+}
+
+/// "EEG Fp1-REF" is Fp1 against a reference, "FP1-F7" is a bipolar pair, "ECG" is neither.
+pub fn kind_of(label: str) -> Kind {
+    let up = std.text.ascii_upper_str(label)
+    let s = if up.starts_with("EEG") { up[3..up.len()].trim() } else { up.clone() }
+    let parts = s.split("-")
+    if parts.len() == 0 || !is_site(parts[0]) { return .Volts }
+    if parts.len() > 1 && is_site(parts[1]) { return .Bipolar }
+    .Scalp
+}
+
+/// The channel with this name, or the head electrode at this place: "O1" also finds "EEG O1-Ref".
+pub fn Recording.find(r: Recording, name: str) -> Option<u64> {
+    let want = name.trim()
+    for i in 0..r.channels.len() {
+        if std.text.eq_ignore_ascii_case(r.channels[i].label, want) { return .Some(i) }
+    }
+    for i in 0..r.channels.len() {
+        if !(r.channels[i].kind is .Scalp) { continue }
+        let s = r.channels[i].label.clone()
+        if std.text.ascii_upper_str(s).starts_with("EEG") { s = s[3..s.len()].trim() }
+        if std.text.eq_ignore_ascii_case(s.split("-")[0].trim(), want) { return .Some(i) }
+    }
+    .None
+}
+
+priv fn aside(label: str) -> bool {
+    let s = std.text.ascii_upper_str(label)
+    for x in ["ECG", "EKG", "EOG", "EMG", "REF", "RESP", "STATUS", "TRIG", "GSR", "EXG", "PHOTIC"] {
+        if s.contains(x) { return true }
+    }
+    false
+}
+
+/// Parse the header. `size` is the length of the whole file; `d` needs only its beginning.
+pub fn parse(d: [u8], size: u64) -> Recording fails { Bad } {
+    if d.len() < 256 { fail .NotEdf }
+    let wide = d[0] == 255 && field(d, 1, 7) == "BIOSEMI"
+    if !wide && field(d, 0, 8) != "0" { fail .NotEdf }
+    let sort = field(d, 192, 44)
+    if sort.starts_with("EDF+D") || sort.starts_with("BDF+D") { fail .Interrupted }
+    let ns = count(d, 252, 4)?
+    if ns == 0 || ns > 8192 { fail .BadHeader }
+    let header = 256 * (ns + 1)
+    if count(d, 184, 8)? != header { fail .BadHeader }
+    if d.len() < header { fail .Truncated }
+    let span = number(d, 244, 8)?
+    if span <= 0.0 { fail .BadHeader }
+
+    let r = Recording {
+        wide: wide
+        header: header
+        records: 0
+        span: span
+        size: 0
+        short: false
+        date: field(d, 168, 8)
+        time: field(d, 176, 8)
+        channels: []
+    }
+    let named = false
+    for i in 0..ns {
+        let label = field(d, 256 + 16 * i, 16)
+        let unit = field(d, 256 + 96 * ns + 8 * i, 8)
+        let n = count(d, 256 + 216 * ns + 8 * i, 8)?
+        if label == "EDF Annotations" || label == "BDF Annotations" {
+            r.channels.push(Channel { label: move label, unit: "", filters: "", kind: .Notes, count: n, at: r.size, gain: 1.0, offset: 0.0 })
+        } else {
+            let lo = number(d, 256 + 104 * ns + 8 * i, 8)?
+            let hi = number(d, 256 + 112 * ns + 8 * i, 8)?
+            let dlo = number(d, 256 + 120 * ns + 8 * i, 8)?
+            let dhi = number(d, 256 + 128 * ns + 8 * i, 8)?
+            if dlo == dhi || lo == hi { fail .BadHeader }
+            let uv = microvolts(unit)
+            let k: Kind = if uv == 0.0 { .Other } else { kind_of(label) }
+            if k is .Scalp | .Bipolar { named = true }
+            let by = if uv == 0.0 { 1.0 } else { uv }
+            let gain = (hi - lo) / (dhi - dlo)
+            r.channels.push(Channel {
+                label: move label
+                unit: if uv == 0.0 { unit.clone() } else { "µV" }
+                filters: field(d, 256 + 136 * ns + 80 * i, 80)
+                kind: k
+                count: n
+                at: r.size
+                gain: gain * by
+                offset: (lo - dlo * gain) * by
+            })
+        }
+        r.size += n * r.width()
+    }
+    // Caps like BioSemi's number their electrodes A1 to D32. With no known place in the file, every voltage counts
+    // as an electrode unless its name says otherwise.
+    if !named {
+        for i in 0..ns {
+            if r.channels[i].kind is .Volts && !aside(r.channels[i].label) { r.channels[i].kind = .Scalp }
+        }
+    }
+    if r.size == 0 { fail .NoData }
+    let there = if size > header { (size - header) / r.size } else { 0 }
+    if there == 0 { fail .NoData }
+    // -1 means that the recorder never came back to write the number.
+    let told = number(d, 236, 8)?
+    r.records = there
+    if told > 0.0 && told.to_u64() < there { r.records = told.to_u64() }
+    r.short = told > there.to_f64()
+    r
+}
+
+/// Samples `from` to `to` of one channel, counted from the start of the recording. `d` holds whole records, the
+/// first of them number `first`.
+pub fn Recording.samples(r: Recording, d: [u8], first: u64, c: u64, from: u64, to: u64) -> Vec<f64> fails { Bad } {
+    let n = r.channels[c].count
+    if to <= from || n == 0 { return [] }
+    if from / n < first { fail .BadWindow }
+    if ((to - 1) / n - first + 1) * r.size > d.len() { fail .BadWindow }
+    let w = r.width()
+    let gain = r.channels[c].gain
+    let offset = r.channels[c].offset
+    let base = r.channels[c].at
+    let out: Vec<f64> = Vec.with_capacity(to - from)
+    for i in from..to {
+        let p = (i / n - first) * r.size + base + (i % n) * w
+        let raw = if r.wide {
+            ((d[p].to_u32() << 8) | (d[p + 1].to_u32() << 16) | (d[p + 2].to_u32() << 24)).to_i32() >> 8
+        } else {
+            ((d[p].to_u32() << 16) | (d[p + 1].to_u32() << 24)).to_i32() >> 16
+        }
+        out.push(raw.to_f64() * gain + offset)
+    }
+    out
+}
+
+pub struct Note {
+    /// Seconds after the start time in the header.
+    pub at: f64
+    pub lasts: f64
+    pub text: str
+}
+
+priv fn seconds(b: [u8]) -> f64 { std.num.parse_f64(if b.len() > 0 && b[0] == '+' { latin(b[1..b.len()]) } else { latin(b) }) ?? std.f64.NAN }
+
+/// The annotations in a run of whole records. Notes with an empty text keep the time of a record; `clocks` asks for those.
+pub fn Recording.notes(r: Recording, d: [u8], clocks: bool) -> Vec<Note> {
+    let out: Vec<Note> = []
+    let w = r.width()
+    for k in 0..d.len() / r.size {
+        for c in r.channels {
+            if c.kind is .Notes {
+                let at = k * r.size + c.at
+                read_notes(d[at..at + c.count * w], clocks, mut out)
+            }
+        }
+    }
+    out
+}
+
+/// One block of lists "+onset 21 duration 20 text 20 text 20 0".
+priv fn read_notes(b: [u8], clocks: bool, mut out: Vec<Note>) {
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == 0 {
+            i += 1
+            continue
+        }
+        let end = i
+        while end < b.len() && b[end] != 0 { end += 1 }
+        let list = b[i..end]
+        i = end
+        let onset = std.f64.NAN
+        let lasts = 0.0
+        let from: u64 = 0
+        let first = true
+        for j in 0..list.len() {
+            if list[j] != 20 { continue }
+            let piece = list[from..j]
+            from = j + 1
+            if first {
+                first = false
+                let cut: u64 = 0
+                while cut < piece.len() && piece[cut] != 21 { cut += 1 }
+                onset = seconds(piece[0..cut])
+                if cut < piece.len() {
+                    let t = seconds(piece[cut + 1..piece.len()])
+                    lasts = if t.is_finite() { t } else { 0.0 }
+                }
+                if !onset.is_finite() { break }
+                continue
+            }
+            if piece.len() == 0 && !clocks { continue }
+            let text = std.text.from_utf8_slice(piece) ?? latin(piece)
+            out.push(Note { at: onset, lasts: lasts, text: move text })
+        }
+    }
+}

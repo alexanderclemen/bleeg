@@ -1,0 +1,55 @@
+// Calls into the Blood engine. Everything is copied in and freed again after each call.
+let booting = null, engine = null;
+
+const NAMES = ['not-edf', 'cut-short', 'bad-header', 'interrupted', 'no-data', 'bad-window', 'too-small'];
+/** The only error that the library throws for a file it can't handle. `message` is fit to show to a person. */
+export class EegError extends Error {
+  constructor(code, message, cause) { super(message, cause && { cause }); this.name = 'EegError'; this.code = code; }
+}
+
+const unpack = async t => new Uint8Array(await new Response(new Blob([Uint8Array.from(atob(t), c => c.charCodeAt(0))]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
+/** Start the engine once and hand it out. */
+export const boot = () => booting ||= (async () => engine = new Engine(await WebAssembly.compile(await unpack(ENGINE))))().catch(e => { booting = null; throw e; });
+
+class Engine {
+  constructor(module) { this.module = module; this.fresh(); }
+  fresh() { this.x = new WebAssembly.Instance(this.module, {}).exports; this.x.__wasm_call_ctors?.(); }
+
+  /** Numbers go in as they are, typed arrays are copied in, and `{ out }` is copied in and back out. */
+  raw(name, args) {
+    const x = this.x, held = [], outs = [], flat = [];
+    const take = n => { const m = Math.max(n, 16), p = x.blood_alloc(m, 16) >>> 0; if (!p) throw new EegError('no-memory', 'Not enough memory for this part of the recording.'); held.push([p, m]); return p; };
+    try {
+      for (const a of args) {
+        if (typeof a === 'number') { flat.push(a); continue; }
+        const src = a.out || a, p = take(src.byteLength);
+        new Uint8Array(x.memory.buffer, p, src.byteLength).set(new Uint8Array(src.buffer, src.byteOffset, src.byteLength));
+        if (a.out) outs.push([a.out, p]);
+        flat.push(p, src.length);
+      }
+      const got = x[name](...flat);
+      for (const [o, p] of outs) o.set(new o.constructor(x.memory.buffer, p, o.length));
+      for (const [p, m] of held) x.blood_free(p, m);
+      return got;
+    } catch (e) {
+      // A copy that stopped in the middle can't be trusted, so a fresh one takes over and only this call fails.
+      this.fresh();
+      throw e instanceof EegError ? e : new EegError('engine', 'Something went wrong while reading this file.', e);
+    }
+  }
+  call(name, ...args) {
+    const n = this.raw(name, args);
+    if (n >= 0) return n;
+    const out = new Uint8Array(400), k = this.raw('eeg_why', [n, { out }]);
+    throw new EegError(NAMES[-1 - n] || 'engine', new TextDecoder().decode(out.subarray(0, k)));
+  }
+  /** Call something that tells how much room it needed. */
+  sized(Kind, room, name, ...args) {
+    for (;;) {
+      const out = new Kind(room), n = this.call(name, ...args, { out });
+      if (n <= room) return out.subarray(0, n);
+      room = n;
+    }
+  }
+  text(name, ...args) { return new TextDecoder().decode(this.sized(Uint8Array, 1 << 16, name, ...args)); }
+}
