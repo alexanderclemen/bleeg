@@ -1,7 +1,7 @@
 <h1 align="center"><img src="docs/banner.png" alt="bleeg: a head with electrodes sends eight brain waves into a drop of blood"></h1>
 
 <p align="center">
-<a href="#open-a-recording"><img src="docs/front/button-recording.png" height="34" alt="Open a recording"></a>
+<a href="https://alexanderclemen.github.io/bleeg/js/dist/eeg-viewer.html"><img src="docs/front/button-recording.png" height="34" alt="Open a recording"></a>
 <a href="examples/gallery/README.md"><img src="docs/front/button-examples.png" height="34" alt="Ten examples"></a>
 <a href="#command-line"><img src="docs/front/button-terminal.png" height="34" alt="Command line"></a>
 <a href="docs/API.md"><img src="docs/front/button-javascript.png" height="34" alt="JavaScript"></a>
@@ -13,7 +13,7 @@ For everyone who wants to look at EEG, MEG or iEEG and work with it, in the brow
 
 <a href="examples/gallery/README.md#a-seizure-from-far-away"><img src="docs/front/moving.gif" width="100%" alt="A map of the head whose colours change through a seizure, next to the power of 22 people over the same time"></a>
 
-*This moves by hand too: [download the page](examples/gallery/figures/seizure-moving.html) and choose one of 22 seizures.*
+*[Move through it by hand](https://alexanderclemen.github.io/bleeg/examples/gallery/figures/seizure-moving.html) and choose one of 22 seizures.*
 
 **Not for diagnosis.** This is not a medical device. bleeg is young and Blood is pre-alpha, so check results that matter with another tool.
 
@@ -32,12 +32,12 @@ Click a picture for its axes, numbers and script. All [ten worked examples](exam
 
 ## Open a recording
 
-Download [`eeg-viewer.html`](js/dist/eeg-viewer.html) and open it in your browser. There is nothing to install, and your files stay on your computer.
+**[Start the viewer](https://alexanderclemen.github.io/bleeg/js/dist/eeg-viewer.html)** in your browser. There is nothing to install, and your files stay on your computer. To use it offline, download [`eeg-viewer.html`](js/dist/eeg-viewer.html).
 
-<picture>
+<a href="https://alexanderclemen.github.io/bleeg/js/dist/eeg-viewer.html"><picture>
 <source media="(prefers-color-scheme: dark)" srcset="docs/viewer-dark.png">
 <img src="docs/viewer.png" alt="Twenty channels of the made-up example, eyes closing at 30 seconds">
-</picture>
+</picture></a>
 
 *The built-in example. It is made up; no person was measured.*
 
