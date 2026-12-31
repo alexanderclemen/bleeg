@@ -1,0 +1,309 @@
+namespace bleeg
+
+// Which channels go together, and at which frequencies. The signal is taken in pieces, each piece as its waves, and for every
+// two channels it is asked whether their waves keep the same delay from piece to piece.
+
+/// How to tell that two channels go together.
+@derive(Copy, Eq)
+pub enum Tie {
+    /// Weighted phase lag index, squared and without its bias (Vinck and others 2011): does one follow the other? What reaches
+    /// both at the same moment, as everything that spreads through the head does, adds nothing.
+    Lag
+    /// The part of the coherence that has a delay (Nolte and others 2004), without its sign.
+    Delayed
+    /// Coherence: anything in common, with a delay or without.
+    Coherence
+}
+
+/// The waves of all pieces: for each line, piece after piece, every frequency from `first` on.
+pub struct Waves {
+    pub rate: f64
+    /// Samples in a piece.
+    pub size: u64
+    pub first: u64
+    pub bins: u64
+    pub pieces: u64 = 0
+    re: Vec<Vec<f32>>
+    im: Vec<Vec<f32>>
+}
+
+/// For pieces of `size` samples, which `segment` gives, and frequencies from `low` up to but without `high`.
+pub fn waves(lines: u64, rate: f64, size: u64, low: f64, high: f64) -> Waves fails { Bad } {
+    if lines < 2 || size < 4 || size % 2 != 0 || !(rate > 0.0) { fail .BadShape }
+    let step = rate / size.to_f64()
+    let first = std.num.max((low / step - 0.000001).ceil().to_u64(), 1)
+    let end = std.num.min((high / step - 0.000001).ceil().to_u64(), size / 2)
+    if !(low >= 0.0) || end <= first { fail .BadBand }
+    Waves { rate: rate, size: size, first: first, bins: end - first, re: [[] for _ in 0..lines], im: [[] for _ in 0..lines] }
+}
+
+pub fn Waves.lines(w: Waves) -> u64 { w.re.len() }
+
+/// The bins of a band, counted from `first`.
+pub fn Waves.band(w: Waves, low: f64, high: f64) -> (u64, u64) {
+    let step = w.rate / w.size.to_f64()
+    let a = std.num.max((low / step - 0.000001).ceil().to_u64(), w.first)
+    let b = std.num.min((high / step - 0.000001).ceil().to_u64(), w.first + w.bins)
+    (a - w.first, std.num.max(b, a) - w.first)
+}
+
+/// Take the pieces that begin at these samples of `x`, lines × samples.
+pub fn Waves.add(mut w: Waves, x: Vec<Vec<f64>>, starts: Vec<u64>) fails { Bad } {
+    let n = w.size
+    if x.len() != w.re.len() || starts.any({ s => s + n > x[0].len() }) || x.any({ l => l.len() != x[0].len() }) { fail .BadShape }
+    let factors = parts_of_five(n)
+    if factors.fold(1u64, { a, b => a * b }) != n { fail .BadShape }
+    let t = turns(n)
+    let window: Vec<f64> = [0.5 - 0.5 * (std.f64.TAU * i.to_f64() / (n - 1).to_f64()).cos() for i in 0..n]
+    let size = n * LANES
+    let ar: Vec<f64> = Vec.filled(size, 0.0)
+    let ai: Vec<f64> = Vec.filled(size, 0.0)
+    let br: Vec<f64> = Vec.filled(size, 0.0)
+    let bi: Vec<f64> = Vec.filled(size, 0.0)
+    for start in starts {
+        let l: u64 = 0
+        while l < x.len() {
+            // Two lines travel as the two halves of one complex signal.
+            for q in 0..2 * LANES {
+                let one = if l + q < x.len() { x[l + q][start..start + n] } else { x[0][0..0] }
+                if q % 2 == 0 { lay(one, window, q / 2, mut ar.items.slice_mut(0, size)) } else { lay(one, window, q / 2, mut ai.items.slice_mut(0, size)) }
+            }
+            to_waves(mut ar, mut ai, mut br, mut bi, n, factors, t)
+            for q in 0..std.num.min(2 * LANES, x.len() - l) {
+                // What the transform leaves of a dead line is rounding, and that follows the line it travelled with.
+                if !x[l + q][start..start + n].any({ v => v != x[l + q][start] }) {
+                    for _ in 0..w.bins {
+                        w.re[l + q].push(0.0)
+                        w.im[l + q].push(0.0)
+                    }
+                    continue
+                }
+                for k in w.first..w.first + w.bins {
+                    let p = k * LANES + q / 2
+                    let m = (n - k) * LANES + q / 2
+                    if q % 2 == 0 {
+                        w.re[l + q].push(((ar[p] + ar[m]) / 2.0).to_f32())
+                        w.im[l + q].push(((ai[p] - ai[m]) / 2.0).to_f32())
+                    } else {
+                        w.re[l + q].push(((ai[p] + ai[m]) / 2.0).to_f32())
+                        w.im[l + q].push(((ar[m] - ar[p]) / 2.0).to_f32())
+                    }
+                }
+            }
+            l += 2 * LANES
+        }
+        w.pieces += 1
+    }
+}
+
+/// Turning a piece of the signal around in time turns every delay in it around and changes nothing else. If there are
+/// no delays, it can't matter which pieces are turned. For each trial, whether each piece is, as -1 or 1; in the first none is.
+pub fn reversed(pieces: u64, trials: u64, seed: u64) -> Vec<f32> {
+    let random = seed
+    let wide = lanes_of(pieces)
+    let out: Vec<f32> = Vec.with_capacity(wide * trials)
+    for t in 0..trials {
+        for p in 0..wide { out.push(if t == 0 || random_unit(mut random) >= 0.5 { 1.0 } else { -1.0 }) }
+    }
+    out
+}
+
+/// The pieces rounded up to whole vectors.
+priv fn lanes_of(pieces: u64) -> u64 { (pieces + 7) / 8 * 8 }
+
+/// A line against all lines after it.
+pub struct Row {
+    /// Pairs × bands.
+    pub values: Vec<f64>
+    /// Trials × bands: the largest value of any pair when the pieces are turned.
+    pub largest: Vec<f64>
+}
+
+/// `bands` are bins as `Waves.band` gives them, `signs` what `reversed` gives, or nothing.
+@overflow(wrap)
+pub fn Waves.row(w: Waves, line: u64, how: Tie, bands: Vec<(u64, u64)>, signs: [f32]) -> Row {
+    let n = w.pieces
+    let wide = lanes_of(n)
+    let trials = if how is .Coherence || wide == 0 { 0 } else { signs.len() / wide }
+    let out = Row { values: [], largest: Vec.filled(trials * bands.len(), std.f64.NEG_INFINITY) }
+    let sums: Vec<f64> = Vec.filled(trials, 0.0)
+    let im: Vec<f32> = Vec.filled(wide, 0.0)
+    for other in line + 1..w.re.len() {
+        for b in 0..bands.len() {
+            let (from, to): (u64, u64) = bands[b]
+            let all = 0.0
+            for i in 0..trials { sums[i] = 0.0 }
+            for k in from..to {
+                // The cross-spectrum of the two, piece by piece.
+                let same = 0.0
+                let lag = 0.0
+                let size = 0.0
+                let squares = 0.0
+                let one = 0.0
+                let two = 0.0
+                for p in 0..n {
+                    let ar = w.re[line][p * w.bins + k].to_f64()
+                    let ai = w.im[line][p * w.bins + k].to_f64()
+                    let br = w.re[other][p * w.bins + k].to_f64()
+                    let bi = w.im[other][p * w.bins + k].to_f64()
+                    let v = ai * br - ar * bi
+                    same += ar * br + ai * bi
+                    lag += v
+                    size += v.abs()
+                    squares += v * v
+                    one += ar * ar + ai * ai
+                    two += br * br + bi * bi
+                    im[p] = v.to_f32()
+                }
+                let power = (one * two).sqrt()
+                // Two lines that are the same but for rounding have no delay at all.
+                if !(power > 0.0) || size <= 0.000001 * power && !(how is .Coherence) { continue }
+                all += match how {
+                    .Lag => (lag * lag - squares) / (size * size - squares),
+                    .Delayed => lag.abs() / power,
+                    .Coherence => (same * same + lag * lag).sqrt() / power,
+                }
+                for i in 0..trials {
+                    let a = std.simd.f32x8.splat(0.0)
+                    let c = a
+                    let p: u64 = 0
+                    while p + 16 <= wide {
+                        a = a + std.simd.f32x8.load_slice(im, p) * std.simd.f32x8.load_slice(signs, i * wide + p)
+                        c = c + std.simd.f32x8.load_slice(im, p + 8) * std.simd.f32x8.load_slice(signs, i * wide + p + 8)
+                        p += 16
+                    }
+                    if p < wide { a = a + std.simd.f32x8.load_slice(im, p) * std.simd.f32x8.load_slice(signs, i * wide + p) }
+                    let s = std.simd.f32x8.reduce_add(a + c).to_f64()
+                    sums[i] += if how is .Lag { (s * s - squares) / (size * size - squares) } else { s.abs() / power }
+                }
+            }
+            let bins = std.num.max(to - from, 1).to_f64()
+            out.values.push(all / bins)
+            for i in 0..trials { out.largest[i * bands.len() + b] = std.f64.max(out.largest[i * bands.len() + b], sums[i] / bins) }
+        }
+    }
+    out
+}
+
+/// How often no pair of any band would reach values such as these without any delays, for each value; `values` are pairs × bands
+/// and `largest` trials × bands over all rows. Bands of different width vary by chance to a different degree, so each is
+/// ranked among its own trials first.
+pub fn luck(values: Vec<f64>, largest: Vec<f64>, bands: u64) -> Vec<f64> {
+    if bands == 0 || largest.len() == 0 { return [1.0 for _ in values] }
+    let trials = largest.len() / bands
+    let sorted: Vec<Vec<f64>> = []
+    for b in 0..bands {
+        let one: Vec<f64> = [largest[i * bands + b] for i in 0..trials]
+        one.sort_by { x, y => if x < y { .Less } else if x > y { .Greater } else { .Equal } }
+        sorted.push(move one)
+    }
+    // Trials in which the strongest pair of the luckiest band did so well.
+    let best: Vec<u64> = Vec.filled(trials + 1, 0)
+    for i in 0..trials {
+        let least = trials
+        for b in 0..bands { least = std.num.min(least, reaching(sorted[b], largest[i * bands + b])) }
+        best[least] += 1
+    }
+    for r in 1..trials + 1 { best[r] += best[r - 1] }
+    [best[reaching(sorted[i % bands], values[i])].to_f64() / trials.to_f64() for i in 0..values.len()]
+}
+
+/// How many are at least so large, but for rounding.
+priv fn reaching(sorted: Vec<f64>, v: f64) -> u64 {
+    let least = v - 0.00001 * v.abs()
+    let a: u64 = 0
+    let b = sorted.len()
+    while a < b {
+        let m = (a + b) / 2
+        if sorted[m] >= least { b = m } else { a = m + 1 }
+    }
+    std.num.max(sorted.len() - a, 1)
+}
+
+/// One head, or one square of all pairs where the places aren't known.
+pub struct Net {
+    pub title: str
+    /// Below the title.
+    pub note: str = ""
+    pub links: Vec<Link>
+}
+
+pub struct Link {
+    pub a: u64
+    pub b: u64
+    pub value: f64
+}
+
+/// Heads with a line for every link, stronger ones darker, thicker and on top. Without places squares: a channel each way.
+pub fn nets(names: Vec<str>, at: Vec<Option<(f64, f64, f64)>>, all: Vec<Net>, across: u64, high: f64, unit: str) -> str fails { Bad } {
+    let lines = names.len()
+    if at.len() != lines || all.len() == 0 || across == 0 || !(high > 0.0) || all.any({ n => n.links.any({ l => l.a >= lines || l.b >= lines }) }) { fail .BadShape }
+    let heads = at.all({ p => p.is_some() })
+    let wide = if heads { 300.0 } else { std.f64.max(300.0, 13.0 * lines.to_f64() + 90.0) }
+    let tall = if heads { 330.0 } else { wide + 10.0 }
+    let rows = (all.len() + across - 1) / across
+    let full = wide * std.num.min(across, all.len()).to_f64()
+    let o = std.bytes.Bytes.with_capacity(65536)
+    o.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"${px(full)}\" height=\"${px(tall * rows.to_f64() + 44.0)}\" font-family=\"sans-serif\" font-size=\"12\" fill=\"#1b1e23\"><rect width=\"100%\" height=\"100%\" fill=\"#fff\"/>\n")
+    for i in 0..all.len() {
+        let x0 = (i % across).to_f64() * wide
+        let y0 = (i / across).to_f64() * tall
+        o.push_str("<text x=\"${px(x0 + wide / 2.0)}\" y=\"${px(y0 + 19.0)}\" font-size=\"14\" text-anchor=\"middle\">${escaped(all[i].title)}</text><text x=\"${px(x0 + wide / 2.0)}\" y=\"${px(y0 + 35.0)}\" fill=\"#5d636d\" text-anchor=\"middle\">${escaped(all[i].note)}</text>\n")
+        let links: Vec<Link> = [Link { a: l.a, b: l.b, value: l.value } for l in all[i].links]
+        links.sort_by { p, q => if p.value < q.value { .Less } else if p.value > q.value { .Greater } else { .Equal } }
+        if heads {
+            let r = 118.0
+            let cx = x0 + wide / 2.0
+            let cy = y0 + 64.0 + r
+            o.push_str("<g fill=\"#fff\" stroke=\"#8a909a\" stroke-width=\"1.3\" stroke-linejoin=\"round\"><path d=\"M${px(cx - 0.14 * r)} ${px(cy - 0.98 * r)}L${px(cx)} ${px(cy - 1.13 * r)}L${px(cx + 0.14 * r)} ${px(cy - 0.98 * r)}\"/>")
+            for side in [-1.0f64, 1.0] { o.push_str("<ellipse cx=\"${px(cx + side * 1.01 * r)}\" cy=\"${px(cy)}\" rx=\"${px(0.08 * r)}\" ry=\"${px(0.19 * r)}\"/>") }
+            o.push_str("<circle cx=\"${px(cx)}\" cy=\"${px(cy)}\" r=\"${px(r)}\"/></g>\n<g fill=\"none\" stroke-linecap=\"round\">\n")
+            let spot: Vec<(f64, f64)> = []
+            for p in at {
+                let (x, y, z) = p ?? (0.0, 0.0, 1.0)
+                let (u, v, w): (f64, f64, f64) = on_sphere(x, y, z)
+                let (h, f): (f64, f64) = on_map(u, v, w)
+                spot.push((cx + 0.93 * r * h, cy - 0.93 * r * f))
+            }
+            for l in links {
+                let t = std.f64.clamp(l.value / high, 0.0, 1.0)
+                let (ax, ay): (f64, f64) = spot[l.a]
+                let (bx, by): (f64, f64) = spot[l.b]
+                // Bent a little towards the middle, so that lines over the same electrodes don't cover each other.
+                let mx = (ax + bx) / 2.0 + 0.18 * (cx - (ax + bx) / 2.0)
+                let my = (ay + by) / 2.0 + 0.18 * (cy - (ay + by) / 2.0)
+                o.push_str("<path d=\"M${px(ax)} ${px(ay)}Q${px(mx)} ${px(my)} ${px(bx)} ${px(by)}\" stroke=\"${shade(true, 0.25 + 0.75 * t)}\" stroke-width=\"${px(0.7 + 2.6 * t)}\"><title>${escaped("${short_name(names[l.a])} and ${short_name(names[l.b])}: ${brief(l.value)}")}</title></path>\n")
+            }
+            o.push_str("</g>\n<g font-size=\"9\" text-anchor=\"middle\">")
+            for k in 0..lines {
+                let (x, y): (f64, f64) = spot[k]
+                if lines > 40 {
+                    o.push_str("<circle cx=\"${px(x)}\" cy=\"${px(y)}\" r=\"2.2\"><title>${escaped(short_name(names[k]))}</title></circle>")
+                } else {
+                    o.push_str("<circle cx=\"${px(x)}\" cy=\"${px(y)}\" r=\"8.5\" fill=\"#fff\" stroke=\"#8a909a\"/><text x=\"${px(x)}\" y=\"${px(y + 3.1)}\">${escaped(short_name(names[k]))}</text>")
+                }
+            }
+            o.push_str("</g>\n")
+        } else {
+            let left = x0 + 66.0
+            let top = y0 + 46.0
+            let each = (wide - 90.0) / lines.to_f64()
+            o.push_str("<rect x=\"${px(left)}\" y=\"${px(top)}\" width=\"${px(wide - 90.0)}\" height=\"${px(wide - 90.0)}\" fill=\"none\" stroke=\"#8a909a\"/>\n")
+            for l in links {
+                let c = shade(true, std.f64.clamp(l.value / high, 0.0, 1.0))
+                for (p, q) in [(l.a, l.b), (l.b, l.a)] { o.push_str("<rect x=\"${px(left + p.to_f64() * each)}\" y=\"${px(top + q.to_f64() * each)}\" width=\"${px(each)}\" height=\"${px(each)}\" fill=\"$c\"><title>${escaped("${short_name(names[l.a])} and ${short_name(names[l.b])}: ${brief(l.value)}")}</title></rect>") }
+            }
+            o.push_str("\n<g font-size=\"${px(std.f64.min(each, 10.0))}\">")
+            for k in 0..lines {
+                let m = (k.to_f64() + 0.8) * each
+                o.push_str("<text x=\"${px(left - 4.0)}\" y=\"${px(top + m)}\" text-anchor=\"end\">${escaped(short_name(names[k]))}</text><text transform=\"translate(${px(left + m)} ${px(top + wide - 86.0)}) rotate(-90)\" text-anchor=\"end\">${escaped(short_name(names[k]))}</text>")
+            }
+            o.push_str("</g>\n")
+        }
+    }
+    let y = tall * rows.to_f64() + 8.0
+    let left = std.f64.max(full / 2.0 - 140.0, 10.0)
+    for k in 0..40 { o.push_str("<rect x=\"${px(left + k.to_f64() * 3.0)}\" y=\"${px(y)}\" width=\"3.3\" height=\"9\" fill=\"${shade(true, if heads { 0.25 + 0.75 * k.to_f64() / 39.0 } else { k.to_f64() / 39.0 })}\"/>") }
+    o.push_str("<text x=\"${px(left)}\" y=\"${px(y + 23.0)}\">0</text><text x=\"${px(left + 120.0)}\" y=\"${px(y + 23.0)}\" text-anchor=\"end\">${brief(high)}</text><text x=\"${px(left + 128.0)}\" y=\"${px(y + 9.0)}\">${escaped(unit)}</text>\n</svg>\n")
+    o.to_str() ?? ""
+}

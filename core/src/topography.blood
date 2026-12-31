@@ -121,7 +121,7 @@ const TILT: (f64, f64) = (0.1278, 0.9918)
 const RIM: f64 = 1.92
 
 /// Where a direction lies on the map, in radii of the head to the right and to the front.
-priv fn on_map(x: f64, y: f64, z: f64) -> (f64, f64) {
+fn on_map(x: f64, y: f64, z: f64) -> (f64, f64) {
     let (s, c): (f64, f64) = TILT
     let front = y * c - z * s
     let up = y * s + z * c
@@ -143,7 +143,7 @@ priv fn hex(r: f64, g: f64, b: f64) -> str {
 }
 
 /// A colour of the scale, from 0 to 1.
-priv fn shade(power: bool, t: f64) -> str {
+fn shade(power: bool, t: f64) -> str {
     let (r, g, b): (f64, f64, f64) = colour(power, t)
     hex(r, g, b)
 }

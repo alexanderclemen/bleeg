@@ -1,0 +1,71 @@
+namespace bleeg
+
+/// Noise on four lines: the second follows the first by three samples, and the fourth is the third at the same moment.
+priv fn lines_with_links(n: u64) -> Vec<Vec<f64>> {
+    let random: u64 = 9
+    let noise: Vec<Vec<f64>> = [[random_unit(mut random) - 0.5 for _ in 0..n + 3] for _ in 0..4]
+    [
+        noise[0][3..n + 3].to_vec(),
+        [0.7 * noise[0][i] + 0.5 * noise[1][i] for i in 0..n],
+        noise[2][3..n + 3].to_vec(),
+        [0.7 * noise[2][i + 3] + 0.5 * noise[3][i] for i in 0..n],
+    ]
+}
+
+priv fn of_lines(x: Vec<Vec<f64>>, how: Tie, trials: u64) -> (Vec<f64>, Vec<f64>) fails { Bad } {
+    let w = waves(4, 100.0, 100, 4.0, 30.0)?
+    w.add(x, [100 * i for i in 0..x[0].len() / 100])?
+    let bands: Vec<(u64, u64)> = [w.band(4.0, 13.0), w.band(13.0, 30.0)]
+    let signs = reversed(w.pieces, trials, 1)
+    let values: Vec<f64> = []
+    let largest: Vec<f64> = Vec.filled(2 * trials, std.f64.NEG_INFINITY)
+    for l in 0..3u64 {
+        let r = w.row(l, how, bands, signs)
+        for v in r.values { values.push(v) }
+        for i in 0..r.largest.len() { largest[i] = std.f64.max(largest[i], r.largest[i]) }
+    }
+    let p = luck(values, largest, 2)
+    (move values, move p)
+}
+
+test "a delay is found, and what two channels share at the same moment isn't taken for one" {
+    let x = lines_with_links(6000)
+    let (v, p): (Vec<f64>, Vec<f64>) = of_lines(x, .Lag, 200)?
+    // Pairs in order: 0-1, 0-2, 0-3, 1-2, 1-3, 2-3, two bands each.
+    for i in 0..12 { assert((p[i] < 0.05) == (i < 2)) }
+    assert(v[0] > 0.5 && v[11].abs() < 0.1)
+    let (c, _): (Vec<f64>, Vec<f64>) = of_lines(x, .Coherence, 0)?
+    assert(c[0] > 0.6 && c[10] > 0.6 && c[2] < 0.3)
+}
+
+test "the same line twice and a dead one have no delay and no strange numbers" {
+    let x = lines_with_links(2000)
+    x[1] = x[0].clone()
+    x[3] = Vec.filled(2000, 7.0)
+    let (v, p): (Vec<f64>, Vec<f64>) = of_lines(x, .Lag, 100)?
+    assert(v.all({ a => a.is_finite() }))
+    assert(p.all({ a => a > 0.05 }))
+    assert(v[0] == 0.0)
+    assert(v[10] == 0.0)
+    let (c, _): (Vec<f64>, Vec<f64>) = of_lines(x, .Coherence, 0)?
+    assert((c[0] - 1.0).abs() < 0.000001 && c[10] == 0.0)
+}
+
+test "bands take the frequencies from their lower edge up to the next band" {
+    let w = waves(2, 100.0, 200, 1.0, 45.0)?
+    assert(w.first == 2 && w.bins == 88)
+    let (a, b): (u64, u64) = w.band(4.0, 8.0)
+    assert(a == 6 && b == 14)
+    let (c, d): (u64, u64) = w.band(60.0, 80.0)
+    assert(c == d || d < c)
+}
+
+test "pictures of heads and of squares" {
+    let net = Net { title: "alpha <1>", note: "one", links: [Link { a: 0, b: 1, value: 0.5 }] }
+    let heads = nets(["Cz", "O1"], [place("Cz"), place("O1")], [net], 1, 0.5, "wPLI²")?
+    assert(heads.contains("Cz and O1: 0.5") && heads.contains("alpha &lt;1&gt;"))
+    let squares = nets(["Cz-Pz", "x"], [.None, .None], [Net { title: "", links: [Link { a: 0, b: 1, value: 0.2 }] }], 1, 0.5, "")?
+    assert(squares.contains("rotate(-90)"))
+    let bad = try nets(["Cz"], [.None], [Net { title: "", links: [Link { a: 0, b: 1, value: 0.2 }] }], 1, 0.5, "")
+    assert(bad is .Err(.BadShape))
+}

@@ -138,7 +138,7 @@ fn stage(xr: [f64], xi: [f64], mut yr: [f64], mut yi: [f64], n: u64, p: u64, don
 
 /// Lay one segment, freed of its mean and weighted, into a lane; one that isn't there is all 0.
 @overflow(wrap)
-priv fn lay(x: [f64], window: [f64], lane: u64, mut to: [f64]) {
+fn lay(x: [f64], window: [f64], lane: u64, mut to: [f64]) {
     let mean = 0.0
     for v in x { mean += v }
     mean /= window.len().to_f64()

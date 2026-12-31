@@ -121,6 +121,23 @@ says("too short", "timefreq", "trials.edf", "o.svg", "--seconds", 1, "--frequenc
 says("calm part", "timefreq", "trials.edf", "o.svg", "--baseline", "20:90")
 says("too close to an end", "timefreq", "trials.edf", "o.svg", "--baseline", "0:1")
 
+few = ("--channels", "Fp1,Cz,O1,O2")
+says("goes together", "connect", "s.edf", "net.csv", *few, "--permutations", 100, code=0)
+rows = table("net.csv")
+check("a row for every pair and band", rows[0] == ["band", "from (Hz)", "to (Hz)", "a", "b", "wPLI²", "p", "pieces"] and len(rows) == 1 + 6 * 5 and all(0 < float(r[6]) <= 1 and r[7] == "60" for r in rows[1:]), rows[:3])
+run("connect", "s.edf", "net2.csv", *few, "--permutations", 100)
+check("and the same again", table("net2.csv") == rows)
+says("", "connect", "s.edf", "net.svg", *few, "--each-note", "--measure", "coh", "--bands", "alpha=8:13", code=0)
+check("heads as a picture", b"strongest" in open("net.svg", "rb").read() or b"6 pairs" in open("net.svg", "rb").read())
+says("two or more channels", "connect", "s.edf", "o.csv", "--channels", "Cz")
+says("has to end in .svg", "connect", "s.edf", "o")
+says("wpli, imcoh or coh", "connect", "s.edf", "o.csv", "--measure", "plv")
+says("too short to show delta", "connect", "s.edf", "o.csv", "--segment", 0.2)
+says("fewer than 10", "connect", "s.edf", "o.csv", "--seconds", 8)
+says("are for --events", "connect", "s.edf", "o.csv", "--before", 1)
+says("cuts its own pieces", "connect", "trials.edf", "o.csv", "--channels", "Cz,Cz", "--events", "A", "--segment", 2)
+says("no pair goes together", "connect", "trials.edf", "same.csv", "--channels", "Cz,Cz", "--events", "A", "--bands", "beta=13:30", code=0)
+
 names = ["LAH1", "LAH2", "LAH3", "LAH4", "F'1", "F'2", "F'3", "F'4", "F'5", "ECG"]
 edf("inside.edf", [(n, "uV", 500) for n in names], 10, [(4, 0, "A"), (6, 0, "A")])
 check("contacts are known", [l.split("\t")[2] for l in run("info", "inside.edf")[1].splitlines() if l[:1].isdigit() and "\t" in l][:10] == ["contact"] * 9 + ["voltage"], run("info", "inside.edf")[1])

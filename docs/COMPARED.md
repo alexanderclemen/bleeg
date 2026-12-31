@@ -15,6 +15,8 @@ The scripts are in [`tests`](../tests); each fails when the tools disagree.
 | Epochs with a high-pass of 1 Hz | MNE | 0.00004 µV |
 | Inside the skull: pairs, average without bad contacts, three notches, 254 contacts | MNE, SciPy | 1e-11 µV |
 | Power of a band over time | SciPy, step by step | 2e-7 dB |
+| Connections: squared wPLI, delayed and ordinary coherence | MNE-Connectivity | 1e-8 |
+| Connections found in 100 made-up recordings without any, at p < 0.05 | | 3 (wPLI), 1 (delayed coherence) |
 | Measures of long recordings: power, shape, slope, coherence, correlation | NumPy, SciPy, step by step | rounding |
 | Tangents: logarithms of matrices | NumPy, SciPy | 0.0001 |
 | Measures: events per minute, coupling to phases | NumPy, SciPy, step by step | correlation over lines 0.997 or more |
@@ -125,6 +127,7 @@ Repeat it with [`bench/compare.py`](../bench/compare.py). EDFbrowser and EEGLAB 
 | Effect sizes with intervals; a table of trials for R | yes | the table | no | no |
 | Regression, threshold-free clusters (TFCE) | no | yes | no | no |
 | Maps of the head | yes | yes | no | no |
+| Connections between electrodes | yes, three measures with a test | yes, many more, in MNE-Connectivity | no | no |
 | Time-frequency maps | yes, Morlet wavelets | yes, more methods | no | no |
 | Connectivity, decoding | no | yes, partly in sister packages | no | no |
 | Source localisation | no | yes | no | no |
@@ -168,6 +171,9 @@ table with `trials` and use R. F takes the groups to vary alike, unlike the t-te
 noise to be symmetric. In 1000 maps of noise it gave 4.6 % false alarms, three groups 5.3 %, group × condition 5.0 %, and three conditions 5.0 % of 6000.
 
 **Effect sizes.** For pairs, d is over the spread of the differences (d_z), so don't compare it with the d of two groups. For single trials it is small, because one trial is noisy.
+
+**Connections.** They are between electrodes and not between places in the brain. A muscle or a loose electrode with a rhythm of its own can make many of them, above all beyond 20 Hz, so clean first. The reference matters: a
+single electrode as reference is part of every channel. Two sources with a steady delay that both reach many electrodes give many lines, not one. Around events the response itself is part of what channels share.
 
 **ICA.** Without an EOG channel, sideways eye movements are mostly missed. Blinks can be split over several components, and then some stay. Look at the
 maps before you remove anything. Only blinks and heartbeats are proposed. The fit uses data above 1 Hz and the removal applies to everything, so slow drifts change too.

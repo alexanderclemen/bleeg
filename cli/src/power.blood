@@ -30,6 +30,7 @@ priv fn spectra(path: str, r: bleeg.Recording, m: bleeg.Montage, o: Options, spa
     out
 }
 
+/// A stretch of time or all that one annotation holds.
 struct Part {
     during: str
     from: f64
@@ -38,7 +39,7 @@ struct Part {
 }
 
 /// The stretches of time that the options ask for, each of which gets its own row.
-priv fn parts(path: str, file: Opened, o: Options) -> Vec<Part> needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+fn parts(path: str, file: Opened, o: Options) -> Vec<Part> needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
     let r = file.r.clone()
     let end = if o.seconds > 0.0 { std.f64.min(o.from + o.seconds, r.seconds()) } else { r.seconds() }
     if o.each_note || o.during.len() > 0 {
@@ -101,7 +102,7 @@ fn spectrum(path: str, file: Opened, m: bleeg.Montage, o: Options) -> Vec<u8> ne
 }
 
 /// The usual bands, or those of --bands: "high=70:150,ripple=80:250".
-priv fn bands_of(o: Options) -> Vec<(str, f64, f64)> fails { Wrong } {
+fn bands_of(o: Options) -> Vec<(str, f64, f64)> fails { Wrong } {
     if o.bands.len() == 0 { return [(name.clone(), low, high) for (name, low, high) in bleeg.BANDS] }
     let out: Vec<(str, f64, f64)> = []
     for one in o.bands.split(",") {
@@ -124,7 +125,7 @@ fn span(option: str, s: str) -> (f64, f64) fails { Wrong } {
 }
 
 /// The lowest and the highest edge.
-priv fn ends(bands: Vec<(str, f64, f64)>) -> (f64, f64) {
+fn ends(bands: Vec<(str, f64, f64)>) -> (f64, f64) {
     let low = bands[0].1
     let high = bands[0].2
     for (_, a, b) in bands {

@@ -152,7 +152,7 @@ pub fn Grid.measure(g: Grid, x: Vec<Vec<f64>>, first: i64, from: i64, to: i64) -
 }
 
 /// The Fourier transform in place, with a second pair of arrays to work in.
-priv fn to_waves(mut ar: Vec<f64>, mut ai: Vec<f64>, mut br: Vec<f64>, mut bi: Vec<f64>, n: u64, factors: Vec<u64>, t: Turns) {
+fn to_waves(mut ar: Vec<f64>, mut ai: Vec<f64>, mut br: Vec<f64>, mut bi: Vec<f64>, n: u64, factors: Vec<u64>, t: Turns) {
     let size = n * LANES
     let done: u64 = 1
     for p in factors {

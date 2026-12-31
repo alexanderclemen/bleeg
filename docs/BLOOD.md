@@ -24,6 +24,7 @@ each function are the reference.
 | `alike.blood` | how alike patterns are within people and between them: `alike` |
 | `forecast.blood` | whether measures foretell seizures, and how good a forecast is: `foretell`, `score_forecast` |
 | `ica.blood` | independent components: `ica` |
+| `links.blood` | which channels go together: `waves`, `Waves.row` with the squared wPLI, the coherence and its delayed part, `luck`, and the picture `nets` |
 | `timefreq.blood` | all frequencies over time with Morlet wavelets, and the picture of them: `Grid.measure`, `Grid.decibels`, `Grid.page` |
 | `repair.blood` | bad electrodes: `signs` and `odd_ones` find them, `Recording.mend` and `Recording.repair` make them up |
 | `places.blood`, `topography.blood` | electrode places, `neighbours`, and maps of the head: `topography` |
@@ -99,6 +100,22 @@ bleeg timefreq task.edf hands.svg --events T1,T2 --before 1 --after 3 --channels
 It lays Morlet wavelets of five cycles (`--cycles`) on the signal, from 2 to 45 Hz (`--frequencies`). They need signal on both sides, 1.6 s at 2 Hz. Epochs without it are left out, and moments too close to an end or a pause stay white, or empty in the table.
 Around events the power is averaged over the epochs first and then set against the time before the event, or `--baseline A:B`. Without events, and without `--baseline`, the map shows the power itself in dB of 1 µV² per Hz.
 `--mean` averages the decibels of all chosen channels. The colours end at the 99th percentile, unless you set `--limit`. A map tells nothing about chance: `compare --power 8:12` tests one band.
+
+`connect` shows which channels go together in each band: a head with a line for every pair that does, or a table with a row for every pair.
+
+```
+bleeg connect rest.edf net.svg --reference average                            # pieces of two seconds of the whole recording
+bleeg connect rest.edf net.csv --each-note --reject 150                       # every annotation text by itself
+bleeg connect task.edf net.svg --events T1,T2 --before 0 --after 2            # around events
+```
+
+![Lines between electrodes, in alpha and beta](links.svg)
+
+*Subject 1, run 3 of the [EEG Motor Movement/Imagery Dataset](https://physionet.org/content/eegmmidb/1.0.0/), two minutes, twelve electrodes against the average.*
+
+Every source in the brain reaches many electrodes at once, so neighbours always look alike. The usual measure here, the weighted phase lag index, therefore counts only what arrives with a delay. It is squared and freed of its bias, so
+unconnected pairs lie around 0 and may fall below. A pair is drawn when it goes together beyond luck: pieces of the signal are turned around in time at random, 1000 times, and the pair has to be stronger than the strongest of all pairs
+and bands in 95 % of these. `--measure coh` shows the ordinary coherence, which knows no such test. It takes a few minutes of recording to find much, and a line says neither who leads nor that there is a nerve between the two.
 
 `repair FILE OUT.csv` tells which electrodes on the head look broken, and `repair FILE OUT.edf` writes a copy in which these are made up from the others, or those named with `--bad A,B`. All else in
 the copy stays as it is. Look at the table and at the traces before you trust it with your data.
@@ -189,4 +206,4 @@ pytest python/tests                          # the Python package, after pip ins
 
 The viewer's tests need `playwright-core` and a Chromium, and the outside checks need Python; they say how at the top:
 [`js/test/viewer.test.mjs`](../js/test/viewer.test.mjs), and the `compare_*.py` in
-[`tests`](../tests). `compare_forecast.py` sets `measures`, `foretell` and `score` against the Python package, and `compare_gallery.py` the [worked examples](../examples/gallery/README.md) against MNE. `compare_timefreq.py` sets `timefreq` against MNE's wavelets. `compare_repair.py` sets `repair` against MNE and plants faults in recordings. Whole questions on public recordings, answered by MNE and by bleeg, are in [`demos`](../demos).
+[`tests`](../tests). `compare_forecast.py` sets `measures`, `foretell` and `score` against the Python package, and `compare_gallery.py` the [worked examples](../examples/gallery/README.md) against MNE. `compare_links.py` sets `connect` against MNE-Connectivity and looks for connections where there are none. `compare_timefreq.py` sets `timefreq` against MNE's wavelets. `compare_repair.py` sets `repair` against MNE and plants faults in recordings. Whole questions on public recordings, answered by MNE and by bleeg, are in [`demos`](../demos).

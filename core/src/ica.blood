@@ -351,7 +351,7 @@ priv fn gather(y: [f32], x: [f32], mut sums: [f64], rows: u64) {
 
 /// Splitmix64: the next of a row of numbers that a seed fixes, from 0 up to 1.
 @overflow(wrap)
-priv fn random_unit(mut seed: u64) -> f64 {
+fn random_unit(mut seed: u64) -> f64 {
     seed = seed + 0x9e3779b97f4a7c15
     let z = seed
     z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9

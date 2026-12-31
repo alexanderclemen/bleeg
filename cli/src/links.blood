@@ -1,0 +1,191 @@
+namespace bleeg_cli
+
+// Which channels go together in each band: a table with a row per pair, or a picture.
+
+/// Numbers that the waves may take, 4 bytes each.
+const MOST_WAVES: f64 = 250000000.0
+/// More lines than this in one picture can't be told apart.
+const DRAWN: u64 = 200
+
+/// The pieces of these stretches, back to back; those are left out that have more than --reject from peak to peak.
+priv fn from_spans(path: str, r: bleeg.Recording, m: bleeg.Montage, o: Options, spans: Vec<(f64, f64)>, what: str, mut w: bleeg.Waves) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+    let limits: Vec<f64> = limits_of(r, m, o)?
+    let c = m.traces[0].plus.to_u64()
+    let gone: u64 = 0
+    let load = std.num.max((60.0 * w.rate).to_u64() / w.size, 1)
+    for (start, end) in spans {
+        for (from, to) in r.split(start, end) {
+            let a = r.sample_at(c, from)
+            let stop = r.sample_at(c, to)
+            while a + w.size <= stop {
+                let many = std.num.min((stop - a) / w.size, load)
+                let x = values(path, r, m, a.to_f64() / w.rate, (a + many * w.size).to_f64() / w.rate, o.look)?
+                let starts: Vec<u64> = []
+                for k in 0..many {
+                    let good = true
+                    for l in 0..x.len() {
+                        if limits[l] <= 0.0 { continue }
+                        let low = std.f64.INFINITY
+                        let high = std.f64.NEG_INFINITY
+                        for v in x[l][k * w.size..(k + 1) * w.size] {
+                            low = std.f64.min(low, v)
+                            high = std.f64.max(high, v)
+                        }
+                        if high - low > limits[l] { good = false }
+                    }
+                    if good { starts.push(k * w.size) } else { gone += 1 }
+                }
+                w.add(x, starts) catch { e => fail wrong(e) }
+                a += many * w.size
+            }
+        }
+    }
+    if gone > 0 { tell("$what${if what.len() > 0 { ": " } else { "" }}$gone of ${gone + w.pieces} pieces left out by --reject") }
+}
+
+/// Values of all pairs in all bands, and how likely they are by luck.
+priv fn measured_links(w: bleeg.Waves, how: bleeg.Tie, bands: Vec<(u64, u64)>, o: Options) -> (Vec<f64>, Vec<f64>) needs { std.tasks.Tasks } {
+    let trials = if how is .Coherence { 0 } else { o.permutations.to_u64() }
+    let signs = bleeg.reversed(w.pieces, trials, o.seed)
+    let rows: Vec<u64> = [i for i in 0..w.lines() - 1]
+    let got = std.tasks.par_map_dynamic(rows, 1, { i => w.row(i, how, bands, signs) })
+    let all: Vec<f64> = []
+    let largest: Vec<f64> = Vec.filled(trials * bands.len(), std.f64.NEG_INFINITY)
+    for g in got {
+        for v in g.values { all.push(v) }
+        for i in 0..largest.len() { largest[i] = std.f64.max(largest[i], g.largest[i]) }
+    }
+    let p = bleeg.luck(all, largest, bands.len())
+    (move all, move p)
+}
+
+fn connect(path: str, to: str, file: Opened, m: bleeg.Montage, given: Options) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let o = given.clone()
+    let r = file.r.clone()
+    let table = std.text.ascii_lower_str(to).ends_with(".csv")
+    let c = m.traces[0].plus.to_u64()
+    let lines = m.traces.len()
+    if lines < 2 { fail Wrong { why: "it takes two or more channels to go together" } }
+    for t in m.traces {
+        if r.channels[t.plus.to_u64()].count != r.channels[c].count { fail Wrong { why: "these channels have different sample rates; choose some of one rate with --channels" } }
+    }
+    let (how, name): (bleeg.Tie, str) = match o.measure {
+        "" | "wpli" => (.Lag, "wPLI²"),
+        "imcoh" => (.Delayed, "imaginary coherence"),
+        "coh" => (.Coherence, "coherence"),
+        _ => fail Wrong { why: "--measure can be wpli, imcoh or coh" },
+    }
+    let rate = r.rate(c)
+    let epochs = o.events.len() > 0
+    if !epochs && (o.before >= 0.0 || o.after >= 0.0) { fail Wrong { why: "--before and --after are for --events" } }
+    if epochs && (o.during.len() > 0 || o.each_note || o.segment > 0.0) { fail Wrong { why: "--events cuts its own pieces, from --before to --after; --during, --each-note and --segment are for whole stretches" } }
+    if o.before < 0.0 { o.before = 0.0 }
+    if o.after < 0.0 { o.after = 1.0 }
+    if o.segment <= 0.0 { o.segment = if epochs { o.before + o.after } else { 2.0 } }
+    let size = bleeg.segment(rate, o.segment)
+    if size < 8 { fail Wrong { why: "the pieces are too short" } }
+    let bands = bands_of(o)?
+    let (least, most): (f64, f64) = ends(bands)
+    if rate / 2.0 <= least { fail Wrong { why: "$rate samples per second show nothing above ${rate / 2.0} Hz, and the bands start at $least Hz" } }
+
+    let texts: Vec<str> = [""]
+    let spans: Vec<Vec<(f64, f64)>> = []
+    let notes: Vec<bleeg.Note> = []
+    if epochs {
+        let (n, t): (Vec<bleeg.Note>, Vec<str>) = events_in(path, file, o)?
+        notes = n.clone()
+        texts = t.clone()
+    } else {
+        let p = parts(path, file, o)?
+        texts = [x.during.clone() for x in p]
+        spans = [x.spans.clone() for x in p]
+    }
+    let names: Vec<str> = [r.trace_name(t) for t in m.traces]
+    let at: Vec<Option<(f64, f64, f64)>> = bleeg.places(names)
+    for i in 0..lines {
+        if m.traces[i].minus != bleeg.NOTHING { at[i] = .None } else if r.channels[m.traces[i].plus.to_u64()].place is .Some(p) { at[i] = .Some(p) }
+    }
+    let heads = at.all({ p => p.is_some() })
+    let pairs = lines * (lines - 1) / 2
+    let out = std.bytes.Bytes.new()
+    out.push_str("${if texts.len() > 1 { if epochs { "event," } else { "during," } } else { "" }}band,from (Hz),to (Hz),a,b,$name${if how is .Coherence { "" } else { ",p" }},pieces\n")
+    let nets: Vec<bleeg.Net> = []
+    let high = 0.0
+    let shown: Vec<u64> = []
+    for e in 0..texts.len() {
+        let w = bleeg.waves(lines, rate, size, least, most) catch { _ => fail Wrong { why: "pieces of ${bleeg.brief(size.to_f64() / rate)} s are too short for these bands" } }
+        let bins: Vec<(u64, u64)> = [w.band(low, up) for (_, low, up) in bands]
+        if e == 0 {
+            for b in 0..bands.len() {
+                if bins[b].1 > bins[b].0 { shown.push(b) } else if bands[b].1 < rate / 2.0 { fail Wrong { why: "pieces of ${bleeg.brief(size.to_f64() / rate)} s are too short to show ${bands[b].0}; ${if epochs { "cut longer ones with --before and --after" } else { "take a longer --segment" }}, or other --bands" } }
+            }
+            if most > rate / 2.0 { std.sys.Stdio.eprintln("$rate samples per second show nothing above ${rate / 2.0} Hz, so the bands end there") }
+        }
+        let count = 0.0
+        if epochs { count = notes.filter { n => n.text == texts[e] }.len().to_f64() } else {
+            for (a, b) in spans[e] { count += (b - a) * rate / size.to_f64() }
+        }
+        if 2.0 * count * w.bins.to_f64() * lines.to_f64() > MOST_WAVES { fail Wrong { why: "that is too much at once; take a part with --from and --seconds, or fewer channels" } }
+        if epochs {
+            let plain = o.clone()
+            plain.baseline = "none"
+            let events: Vec<bleeg.Note> = notes.filter { n => n.text == texts[e] }
+            // In parts, because the samples take more room than their waves.
+            let at: u64 = 0
+            let kept: u64 = 0
+            let dropped: Vec<bleeg.Why> = []
+            while at < events.len() {
+                let some = events[at..std.num.min(at + 50, events.len())].to_vec()
+                let got = cut(path, r, m, plain, some, .Data)?
+                let long = got.shape.size
+                for d in got.dropped { dropped.push(d) }
+                for k in 0..got.kept.len() { w.add([got.data[(k * lines + l) * long..(k * lines + l + 1) * long].to_vec() for l in 0..lines], [0]) catch { x => fail wrong(x) } }
+                kept += got.kept.len()
+                at += 50
+            }
+            told(texts[e], kept, dropped, o)
+        } else { from_spans(path, r, m, o, spans[e], texts[e], mut w)? }
+        let label = if texts[e].len() > 0 { "${texts[e]}, " } else { "" }
+        if w.pieces < 10 {
+            if texts.len() == 1 { fail Wrong { why: "only ${w.pieces} pieces of ${bleeg.brief(size.to_f64() / rate)} s are left, and fewer than 10 tell nothing" } }
+            tell("${texts[e]}: only ${w.pieces} pieces of ${bleeg.brief(size.to_f64() / rate)} s, too few to tell anything; left out")
+            continue
+        }
+        let use: Vec<(u64, u64)> = [bins[b] for b in shown]
+        let (values, luck): (Vec<f64>, Vec<f64>) = measured_links(w, how, use, o)
+        for q in 0..shown.len() {
+            let (band, low, up) = bands[shown[q]].clone()
+            let links: Vec<bleeg.Link> = []
+            let k = q
+            for a in 0..lines {
+                for b in a + 1..lines {
+                    if table {
+                        out.push_str("${if texts.len() > 1 { "${cell(texts[e])}," } else { "" }}${cell(band)},$low,$up,${cell(names[a])},${cell(names[b])},${values[k]}${if how is .Coherence { "" } else { ",${luck[k]}" }},${w.pieces}\n")
+                    }
+                    if how is .Coherence || luck[k] < 0.05 { links.push(bleeg.Link { a: a, b: b, value: values[k] }) }
+                    k += shown.len()
+                }
+            }
+            let found = links.len()
+            links.sort_by { x, y => if x.value > y.value { .Less } else if x.value < y.value { .Greater } else { .Equal } }
+            let few = std.num.min(DRAWN, std.num.max(pairs / 10, std.num.min(pairs, 20)))
+            // A square has room for every pair, a head only for some.
+            let most_shown = if !heads { pairs } else if how is .Coherence { few } else { DRAWN }
+            if links.len() > most_shown { links = [bleeg.Link { a: l.a, b: l.b, value: l.value } for l in links[0..most_shown]] }
+            if links.len() > 0 { high = std.f64.max(high, links[0].value) }
+            let note = if how is .Coherence { "${if links.len() < pairs { "the strongest ${links.len()} of " } else { "" }}$pairs pairs" } else if found == 0 { "no pair beyond luck" } else { if found > links.len() { "$found of $pairs beyond luck, strongest ${links.len()} drawn" } else { "$found of $pairs pairs beyond luck" } }
+            if !(how is .Coherence) { tell("$label$band: ${if found == 0 { "no pair goes together beyond luck" } else { "$found of $pairs pairs go together beyond luck, most of all ${names[links[0].a]} and ${names[links[0].b]} (${bleeg.brief(links[0].value)})" }}") }
+            nets.push(bleeg.Net { title: "$label$band, ${bleeg.brief(low)} to ${bleeg.brief(std.f64.min(up, rate / 2.0))} Hz", note: note, links: move links })
+        }
+    }
+    if nets.len() == 0 { fail Wrong { why: "no annotation holds long enough to tell anything" } }
+    if table {
+        save(to, std.bytes.Bytes.into_vec(move out))?
+        return
+    }
+    if lines > 200 { fail Wrong { why: "a picture of $lines channels would be too full; choose some with --channels" } }
+    let scalp = at.filter { p => p.is_some() }.len()
+    if scalp < lines && 2 * scalp > lines { std.sys.Stdio.eprintln("not every channel has a known place on the head, so the picture is a square of all pairs; choose the electrodes with --channels for heads") }
+    let top = if how is .Lag || high <= 0.0 { std.f64.max(high, 0.01) } else { high }
+    save(to, std.bytes.of_str(bleeg.nets(names, at, nets, shown.len(), top, name) catch { e => fail wrong(e) }))?
+}

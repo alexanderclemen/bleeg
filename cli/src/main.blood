@@ -37,6 +37,8 @@ Tables are written as CSV and pictures as SVG. Every table has a line of names o
                                everything else untouched
   timefreq FILE OUT [options]  all frequencies over time in one map for each channel, of a part of the recording or around
                                annotations (--events); a picture (.svg) or a table (.csv)
+  connect FILE OUT [options]   which channels go together in each band, beyond luck and beyond what spreads through the head:
+                               a picture (.svg) or a table with a row for every pair (.csv)
   measures FILE OUT [options]  what a long recording does over time: 58 measures of each channel and 57 of all together, for
                                one piece after another. A run that stopped goes on where it was when you repeat it
   foretell TABLE OUT --seizures TABLE [options]
@@ -100,6 +102,12 @@ Options for timefreq, which also takes --events, --before (0.5), --after (1), --
   --mean                       one map, the mean of all chosen channels
   --every S                    seconds in a column; by default as many as make 600 columns or fewer
   --limit DB, --size PX        where the colours end, and the width of one map
+Options for connect, which also takes --bands, --during, --each-note, --notes and --reject from above:
+  --segment S                  length of the pieces in which channels are compared (2)
+  --events A,B                 pieces around annotations instead, from --before (0) to --after (1)
+  --measure WHAT               wpli: does one follow the other at a steady delay (weighted phase lag index, squared and without
+                               bias); imcoh: coherence with a delay; coh: any coherence, also what only spreads through the head
+  --permutations N, --seed N   how often to turn pieces around in time to see what luck does (1000)
 Options for trials and effect:
   --window A:B,C:D             seconds from the event over which to take the mean, both ends included
 Options for compare:
@@ -141,7 +149,7 @@ Options for map:
 
 priv fn known(cmd: str) -> bool {
     match cmd {
-        "info" | "notes" | "csv" | "svg" | "clean" | "spectrum" | "bands" | "average" | "epochs" | "map" | "compare" | "trials" | "effect" | "ica" | "sample" | "measures" | "foretell" | "score" | "group" | "alike" | "repair" | "timefreq" => true,
+        "info" | "notes" | "csv" | "svg" | "clean" | "spectrum" | "bands" | "average" | "epochs" | "map" | "compare" | "trials" | "effect" | "ica" | "sample" | "measures" | "foretell" | "score" | "group" | "alike" | "repair" | "timefreq" | "connect" => true,
         _ => false,
     }
 }
@@ -270,6 +278,7 @@ struct Options {
     mean: bool = false
     limit: f64 = 0.0
     size: u64 = 0
+    measure: str = ""
 }
 
 fn number(a: Vec<str>, i: u64) -> f64 fails { Wrong } {
@@ -343,11 +352,13 @@ priv fn options(cmd: str, a: Vec<str>, from: u64) -> Options fails { Wrong } {
     let windowed = cmd == "trials" || cmd == "effect"
     let cuts = cmd == "average" || cmd == "epochs" || cmd == "compare" || windowed
     let maps = cmd == "timefreq"
-    if maps {
+    let links = cmd == "connect"
+    if maps || links {
         // Not given yet: whoever gives them wants epochs.
         o.before = -1.0
         o.after = -1.0
     }
+    if links { o.segment = 0.0 }
     while i < a.len() {
         let k = a[i].clone()
         if clean && k == "--keep-date" {
@@ -360,7 +371,7 @@ priv fn options(cmd: str, a: Vec<str>, from: u64) -> Options fails { Wrong } {
             o.remove_notes = true
         } else if svg && k == "--positive-up" {
             o.positive = true
-        } else if bands && k == "--each-note" {
+        } else if (bands || links) && k == "--each-note" {
             o.each_note = true
         } else if long && k == "--tangents" {
             o.tangents = true
@@ -391,7 +402,7 @@ priv fn options(cmd: str, a: Vec<str>, from: u64) -> Options fails { Wrong } {
                 let (low, high) = span(k, word(a, i)?)?
                 o.look.power_from = low
                 o.look.power_to = high
-            } else if bands && k == "--bands" {
+            } else if (bands || links) && k == "--bands" {
                 o.bands = word(a, i)?
             } else if !clean && k == "--bad" {
                 o.bad = word(a, i)?
@@ -403,18 +414,24 @@ priv fn options(cmd: str, a: Vec<str>, from: u64) -> Options fails { Wrong } {
                 o.limit = above(a, i)?
             } else if maps && k == "--size" {
                 o.size = whole(a, i, 150, 4000)?
-            } else if power && k == "--segment" {
+            } else if links && k == "--measure" {
+                o.measure = word(a, i)?
+            } else if (power || links) && k == "--segment" {
                 o.segment = above(a, i)?
             } else if (bands || long || maps) && k == "--every" {
                 o.every = above(a, i)?
-            } else if (cuts || maps) && k == "--before" {
+            } else if (cuts || maps || links) && k == "--before" {
                 o.before = number(a, i)?
-            } else if (cuts || maps) && k == "--after" {
+            } else if (cuts || maps || links) && k == "--after" {
                 o.after = number(a, i)?
             } else if windowed && k == "--window" {
                 o.windows = word(a, i)?
-            } else if (cuts || maps) && k == "--reject" {
+            } else if (cuts || maps || links) && k == "--reject" {
                 rejects(word(a, i)?, mut o)?
+            } else if links && k == "--permutations" {
+                o.permutations = whole(a, i, 100, 100000)?.to_f64()
+            } else if links && k == "--events" {
+                o.events = word(a, i)?
             } else if cmd == "compare" && k == "--permutations" {
                 o.permutations = number(a, i)?
             } else if cmd == "compare" && k == "--threshold" {
@@ -425,11 +442,11 @@ priv fn options(cmd: str, a: Vec<str>, from: u64) -> Options fails { Wrong } {
                 } else if k == "--baseline" {
                     o.baseline = word(a, i)?
                 } else { o.notes = word(a, i)? }
-            } else if power && (k == "--during" || k == "--notes") {
+            } else if (power || links) && (k == "--during" || k == "--notes") {
                 if k == "--during" { o.during = word(a, i)? } else { o.notes = word(a, i)? }
             } else if ica && k == "--components" {
                 o.components = whole(a, i, 1, 1000000)?
-            } else if (ica || cmd == "compare") && k == "--seed" {
+            } else if (ica || cmd == "compare" || links) && k == "--seed" {
                 let seed = number(a, i)?
                 if seed > 9007199254740991.0 || seed != seed.floor() { fail Wrong { why: "--seed has to be a whole number" } }
                 o.seed = seed.to_u64()
@@ -459,7 +476,7 @@ priv fn options(cmd: str, a: Vec<str>, from: u64) -> Options fails { Wrong } {
     if o.look.powers() && (o.reject > 0.0 || o.reject_mag > 0.0 || o.reject_grad > 0.0) { fail Wrong { why: "--reject looks at voltages, so it can't be used with --power" } }
     if o.tangents && o.pairs { fail Wrong { why: "choose either --tangents or --pairs" } }
     if o.each_note && o.during.len() > 0 { fail Wrong { why: "choose either --during or --each-note" } }
-    if power && o.notes.len() > 0 && !o.each_note && o.during.len() == 0 { fail Wrong { why: "--notes needs ${if bands { "--each-note or " } else { "" }}--during, to say what the annotations are for" } }
+    if (power || links && o.events.len() == 0) && o.notes.len() > 0 && !o.each_note && o.during.len() == 0 { fail Wrong { why: "--notes needs ${if links { "--events, " } else { "" }}${if bands || links { "--each-note or " } else { "" }}--during, to say what the annotations are for" } }
     o
 }
 
@@ -660,14 +677,14 @@ priv fn run(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fa
     let power = cmd == "spectrum" || cmd == "bands"
     let windowed = cmd == "trials" || cmd == "effect"
     let cuts = cmd == "average" || cmd == "epochs" || cmd == "compare" || windowed
-    let writes = cmd == "measures" || cmd == "csv" || cmd == "svg" || cmd == "clean" || cmd == "ica" || cmd == "repair" || cmd == "timefreq" || power || cuts
+    let writes = cmd == "measures" || cmd == "csv" || cmd == "svg" || cmd == "clean" || cmd == "ica" || cmd == "repair" || cmd == "timefreq" || cmd == "connect" || power || cuts
     if !writes && cmd != "info" && cmd != "notes" { fail Wrong { why: "no command called $cmd" } }
     if a[1].starts_with("--") { fail Wrong { why: "the recording comes first: bleeg $cmd FILE${if writes { " OUT [options]" } else { "" }}" } }
     if writes && (a.len() < 3 || a[2].starts_with("--")) { fail Wrong { why: "$cmd needs a name for the result, right after the recording" } }
     if !writes && a.len() > 2 { fail Wrong { why: "$cmd doesn't know ${a[2]}" } }
     if writes && a[1] == a[2] { fail Wrong { why: "the result can't replace the recording itself" } }
-    if writes { fitting(a[2], cmd == "svg" || cmd == "timefreq")? }
-    if cmd == "timefreq" && !std.text.ascii_lower_str(a[2]).ends_with(".svg") && !std.text.ascii_lower_str(a[2]).ends_with(".csv") { fail Wrong { why: "the name of the result has to end in .svg for a picture or in .csv for a table" } }
+    if writes { fitting(a[2], cmd == "svg" || cmd == "timefreq" || cmd == "connect")? }
+    if (cmd == "timefreq" || cmd == "connect") && !std.text.ascii_lower_str(a[2]).ends_with(".svg") && !std.text.ascii_lower_str(a[2]).ends_with(".csv") { fail Wrong { why: "the name of the result has to end in .svg for a picture or in .csv for a table" } }
     // Cleaning needs no times, so it also works when they make no sense.
     let file = if cmd == "clean" { opened(a[1])? } else { settled(a[1])? }
     let r = file.r.clone()
@@ -706,7 +723,7 @@ priv fn run(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fa
         save(a[2], move d)?
         return
     }
-    let m = montage(r, o, power || cuts || cmd == "ica" || cmd == "timefreq" || cmd == "measures", cmd == "measures")?
+    let m = montage(r, o, power || cuts || cmd == "ica" || cmd == "timefreq" || cmd == "connect" || cmd == "measures", cmd == "measures")?
     if m.traces.len() == 0 { fail Wrong { why: if r.channels.any({ c => !(c.kind is .Notes) }) { "no channel of this file says that it is a voltage; choose some with --channels" } else { "this file has no signals" } } }
     // A high pass at or above half the sample rate would do nothing, although nothing should be left.
     let slow = m.traces.filter { t => o.look.low > 0.0 && o.look.low >= r.rate(t.plus.to_u64()) / 2.0 }
@@ -715,6 +732,10 @@ priv fn run(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fa
     if o.from >= r.seconds() { fail Wrong { why: "the recording is only ${bleeg.clock(r.seconds())} long" } }
     if cmd == "measures" {
         measures(a[1], a[2], file, m, o)?
+        return
+    }
+    if cmd == "connect" {
+        connect(a[1], a[2], file, m, o)?
         return
     }
     if cmd == "timefreq" {
