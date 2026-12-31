@@ -130,7 +130,7 @@ function commandView(lab) {
         address = URL.createObjectURL(new Blob([out[0].bytes], { type: 'image/svg+xml' }));
         $('result').replaceChildren(element('img', undefined, { src: address, alt: $('task').selectedOptions[0].text }));
       } else lay(text);
-      broken = t !== 'repair' || !/^No electrode looks broken/.test(said); fields(); say(said || 'Dashed: the background. Blue: rhythms, with their middle in Hz.');
+      broken = t !== 'repair' || !/^No electrode looks broken/.test(said); fields(); say(said || (t === 'rhythms' ? 'Dashed: the background. Blue: rhythms, with their middle in Hz.' : ''));
     }, () => { fields(); });
   }
   function keep(what) {

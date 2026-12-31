@@ -37,9 +37,9 @@ async function page(address) {
 }
 const ink = p => p.evaluate(() => { const c = document.querySelector('eeg-viewer').shadowRoot.getElementById('traces'); return c.getContext('2d').getImageData(0, 0, c.width, c.height).data.reduce((s, v, i) => s + (i % 4 === 3 && v > 0), 0); });
 
-test('the single file works from disk, with example, keys and annotations', async () => {
+test('the single file works from disk, with keys and annotations', async () => {
   const p = await page(new URL('eeg-viewer.html', dist).href);
-  await p.click('#try');
+  await p.setInputFiles('#pick', { name: 'made-up.edf', mimeType: '', buffer: recording });
   await p.locator('#marks button').nth(2).waitFor();
   assert.ok(await ink(p) > 10000);
   await p.keyboard.press('PageDown');
@@ -51,9 +51,36 @@ test('the single file works from disk, with example, keys and annotations', asyn
   assert.deepEqual(p.faults, []);
 });
 
+test('the real examples open with their credit, and leave no setting behind', async () => {
+  const p = await page(new URL('eeg-viewer.html', dist).href), $ = id => p.locator(`#${id}`);
+  await p.route('https://raw.githubusercontent.com/**', async route => route.fulfill({ headers: { 'access-control-allow-origin': '*' }, body: await readFile(new URL(`../../examples/recordings/${route.request().url().split('/').pop()}`, import.meta.url)) }));
+  const again = () => p.evaluate(() => { document.querySelector('eeg-viewer').shadowRoot.getElementById('start').hidden = false; });
+  for (const [key, marks, licence] of [['words', 240, 'CC0'], ['seizure', 1, 'ODC-BY 1.0'], ['sleep', 46, 'ODC-BY 1.0']]) {
+    await again();
+    await p.click(`[data-example=${key}]`);
+    await p.waitForFunction(n => document.querySelector('eeg-viewer').shadowRoot.querySelectorAll('#marks button').length === n, marks);
+    assert.equal(await $('terms').textContent(), licence);
+    assert.match(await $('source').getAttribute('href'), /^https:/);
+    assert.doesNotMatch(await $('facts').textContent(), /recorded/);
+    assert.equal(await $('say').isVisible(), false);
+    assert.ok(await ink(p) > 10000);
+  }
+  await p.setInputFiles('#pick', { name: 'own.edf', mimeType: '', buffer: recording });
+  await p.waitForFunction(() => document.querySelector('eeg-viewer').shadowRoot.getElementById('name').textContent === 'own.edf');
+  assert.equal(await $('about').isVisible(), false);
+  assert.deepEqual(await Promise.all(['win', 'sens', 'low', 'high', 'notch'].map(id => $(id).inputValue())), ['10', '10', '0.5', '70', '50']);
+  await p.unroute('https://raw.githubusercontent.com/**');
+  await p.route('https://raw.githubusercontent.com/**', route => route.abort());
+  await again();
+  await p.click('[data-example=words]');
+  await p.waitForFunction(() => /could not be loaded/.test(document.querySelector('eeg-viewer').shadowRoot.getElementById('say').textContent));
+  assert.equal(await $('name').textContent(), 'own.edf');
+  assert.deepEqual(p.faults, []);
+});
+
 test('a bad file says so and stays said, and a good one still opens after it', async () => {
   const p = await page(new URL('eeg-viewer.html', dist).href);
-  await p.click('#try');
+  await p.setInputFiles('#pick', { name: 'made-up.edf', mimeType: '', buffer: recording });
   await p.locator('#marks button').first().waitFor();
   await p.selectOption('#montage', 'average');
   await p.setInputFiles('#pick', fileURLToPath(import.meta.url));
@@ -88,7 +115,7 @@ test('a BrainVision recording opens from its three files, picked or dropped', as
 
 test('montages change the lines, and a bipolar one needs both electrodes', async () => {
   const p = await page(new URL('eeg-viewer.html', dist).href);
-  await p.click('#try');
+  await p.setInputFiles('#pick', { name: 'made-up.edf', mimeType: '', buffer: recording });
   await p.locator('#marks button').first().waitFor();
   assert.deepEqual(await p.locator('#montage > option').allTextContents(), ['As recorded', 'Average reference', 'Bipolar, longitudinal', 'Bipolar, transverse']);
   await p.selectOption('#montage', 'longitudinal');
@@ -242,7 +269,7 @@ test('the window fits a narrow screen and its text can be read in the dark', asy
 
 test('the spectrum window shows bands while an annotation holds', async () => {
   const p = await page(new URL('eeg-viewer.html', dist).href);
-  await p.click('#try');
+  await p.setInputFiles('#pick', { name: 'made-up.edf', mimeType: '', buffer: recording });
   await p.locator('#marks button').nth(2).waitFor();
   await p.click('#analyse');
   await p.selectOption('#over', 'at Eyes closed');

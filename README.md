@@ -36,10 +36,10 @@ Click a picture for its axes, numbers and script. All [ten worked examples](exam
 
 <a href="https://alexanderclemen.github.io/bleeg/js/dist/eeg-viewer.html"><picture>
 <source media="(prefers-color-scheme: dark)" srcset="docs/viewer-dark.png">
-<img src="docs/viewer.png" alt="Twenty channels of the made-up example, eyes closing at 30 seconds">
+<img src="docs/viewer.png" alt="Eighteen channels in the viewer while an epileptic seizure begins">
 </picture></a>
 
-*The built-in example. It is made up; no person was measured.*
+*The start of a seizure, one of [three real recordings](examples/recordings/README.md) to try in the viewer. The others: a person reading words that fit or don't, and one falling asleep.*
 
 | | |
 |---|---|
@@ -133,5 +133,5 @@ years of use behind it. Results were compared with MNE, SciPy, R, pyedflib or ed
 
 The viewer was tried in Chromium only, the Python package on Linux only.
 
-MIT, see [LICENSE](LICENSE) and [NOTICE](NOTICE). The seizures are from the [CHB-MIT Scalp EEG Database](https://physionet.org/content/chbmit/1.0.0/) and the connections from the
+MIT, see [LICENSE](LICENSE) and [NOTICE](NOTICE). The seizures, also the one in the viewer, are from the [CHB-MIT Scalp EEG Database](https://physionet.org/content/chbmit/1.0.0/) and the connections from the
 [EEG Motor Movement/Imagery Dataset](https://physionet.org/content/eegmmidb/1.0.0/) (PhysioNet, ODC-BY 1.0). [Where all other recordings come from](examples/gallery/README.md#where-the-recordings-come-from).

@@ -1,4 +1,4 @@
-import { open, openSample, Recording, EegError } from './index.js';
+import { open, Recording, EegError } from './index.js';
 import { lab, several } from './lab.js';
 
 // <eeg-viewer>: the page around the engine. Blood decides what the lines are; this only loads, paints and listens.
@@ -13,6 +13,19 @@ const isBrain = c => c.kind === 'scalp' || c.kind === 'contact' || c.kind === 'b
 const GROUPS = [['mag', 'Magnetometer'], ['grad', 'Gradiometer'], ['scalp', 'Electrode'], ['', 'Other channel']];
 const groupOf = c => GROUPS.find(([k]) => k === c.kind) ?? GROUPS[3];
 const STEPS = [1, 2, 3, 5, 7, 10, 15, 20, 30, 50, 70, 100, 200, 500];
+/** Real recordings to try things with. They are fetched only when somebody asks for one, so that the viewer stays small. */
+const EXAMPLES = 'https://raw.githubusercontent.com/alexanderclemen/bleeg/main/examples/recordings/';
+const TRY = {
+  words: { name: 'Words that fit and words that don\'t', at: 44, look: { win: 10, sens: 7, low: 0.5, high: 30, notch: 60 },
+    see: 'One person reads pairs of words, and half of the second words don\'t fit the first. Under Analyse, Average, compare the two at CPz: about 0.4 seconds after a word that doesn\'t fit, the voltage is more negative. This is the N400.',
+    from: 'PURSUE N400, Couperus, Bukach and Reed', source: 'https://doi.org/10.18112/openneuro.ds007052.v1.1.2', licence: 'CC0', terms: 'https://creativecommons.org/publicdomain/zero/1.0/' },
+  seizure: { name: 'A seizure', at: 27, look: { win: 15, sens: 50, low: 0.5, high: 70, notch: 60 },
+    see: 'An epileptic seizure from 0:00:30 to 0:02:25, marked by experts. Under Analyse, More, Time and frequency shows how it changes its rhythm.',
+    from: 'CHB-MIT Scalp EEG Database, Guttag 2010, Shoeb 2009, PhysioNet', source: 'https://doi.org/10.13026/C2K01R', licence: 'ODC-BY 1.0', terms: 'https://opendatacommons.org/licenses/by/1-0/' },
+  sleep: { name: 'Falling asleep', at: 2850, look: { win: 30, sens: 10, low: 0.3, high: 30, notch: 50 },
+    see: 'From awake to the first REM sleep in 109 minutes, with the stages that an expert saw. Under Analyse, More, Sleep stages lets bleeg judge for itself.',
+    from: 'Sleep-EDF Database Expanded, Kemp et al. 2000, PhysioNet', source: 'https://physionet.org/content/sleep-edfx/1.0.0/', licence: 'ODC-BY 1.0', terms: 'https://opendatacommons.org/licenses/by/1-0/' },
+};
 const two = n => String(n).padStart(2, '0');
 const clock = (s, digits = 0) => {
   const k = 10 ** digits, r = Math.round(s * k) / k, w = Math.floor(r);
@@ -103,7 +116,21 @@ function mount(host, root) {
   const num = id => Number($(id).value);
   const look = () => ({ low: num('low'), high: num('high'), notch: num('notch') });
 
-  async function show(source, name) {
+  let own = null;      // the settings from before an example, which brings its own
+  const set = look => { for (const [id, v] of Object.entries(look)) $(id).value = v; };
+  async function example(key) {
+    const mine = ++turn, e = TRY[key];
+    say('Loading the example …');
+    let blob;
+    try {
+      const got = await fetch(`${EXAMPLES}${key}.edf`);
+      if (!got.ok) throw new Error(got.status);
+      blob = await got.blob();
+    } catch { if (mine === turn) say('The example could not be loaded. The examples come from the internet; your own recordings open without it.'); return; }
+    if (mine === turn) await show(blob, e.name, e);
+  }
+
+  async function show(source, name, example) {
     const mine = ++turn;
     say('');
     try {
@@ -118,13 +145,13 @@ function mount(host, root) {
       rec = { r, without: undefined, reading: true, total: r.seconds, at: 0, shown, notes: [] };
       cleaned(); $('lab').close();
       const [h, m, s] = r.time.split(/[.:]/).map(Number);
-      rec.clock = [h, m, s].every(Number.isFinite) ? h * 3600 + m * 60 + s : null;
+      rec.clock = !example && [h, m, s].every(Number.isFinite) ? h * 3600 + m * 60 + s : null;
       for (const id of ['top', 'view', 'foot']) $(id).hidden = false;
       $('start').hidden = true;
       const files = [source].flat(), heads = files.filter(f => /\.(vhdr|res4|set)$/i.test(f.name));
       $('name').textContent = name || r.files?.[0] || (heads[0] ?? files.find(f => !/\.(eeg|vmrk)$/i.test(f.name)) ?? files[0]).name?.replace(/\.res4$/i, '') || 'Recording';
       const rates = [...new Set(r.signals.map(c => +c.rate.toFixed(2)))];
-      $('facts').textContent = `${r.format}, ${r.signals.length} channels, ${rates.length > 3 ? `${Math.min(...rates)} to ${Math.max(...rates)}` : rates.join(' / ')} Hz, ${clock(rec.total)}${r.date && `, recorded ${r.date} at ${r.time}`}`;
+      $('facts').textContent = `${r.format}, ${r.signals.length} channels, ${rates.length > 3 ? `${Math.min(...rates)} to ${Math.max(...rates)}` : rates.join(' / ')} Hz, ${clock(rec.total)}${r.date && !example ? `, recorded ${r.date} at ${r.time}` : ''}`;
       if (r.cutShort) say('This file is shorter than its header says. Showing the part that is there.');
       else if (r.missing) say(`There are no annotations and no date, because they are in ${r.missing}. Open that file together with the others.`);
       else if (r.shielded) say('Recorded with MaxShield, which distorts the signals. Run MaxFilter or MNE\'s Maxwell filter on the file before you trust what you see.');
@@ -132,6 +159,14 @@ function mount(host, root) {
       else if (r.files ? files.length > r.files.length : files.length > 1 && heads.length !== 1) say(`Only ${$('name').textContent} is shown. Recordings are opened one at a time.`);
       // Inside the skull the waves are several times as large. A sensitivity that somebody chose stays.
       if (r.signals.some(c => c.kind === 'contact') && num('sens') === 10) $('sens').value = 50;
+      if (own) { set(own); own = null; }
+      if (example) { own = Object.fromEntries(Object.keys(example.look).map(id => [id, $(id).value])); set(example.look); rec.at = example.at; }
+      $('about').hidden = !example;
+      if (example) {
+        $('see').textContent = example.see;
+        $('source').textContent = example.from; $('source').href = example.source;
+        $('terms').textContent = example.licence; $('terms').href = example.terms;
+      }
       sensitivities(r.signals);
       const noise = r.projections.filter(p => !p.done);
       $('noisebox').hidden = !noise.length; $('noise').value = '1'; $('noise').title = noise.map(p => p.name).join(', ');
@@ -140,9 +175,9 @@ function mount(host, root) {
       host.dispatchEvent(new CustomEvent('eeg-open', { detail: r }));
       // Annotations can sit anywhere, so the file is read once in the background.
       // A bad file opened meanwhile leaves this one on screen, so only another recording ends the reading.
-      const own = rec;
-      await r.notes(all => { if (rec !== own) return false; rec.notes = all; marks(); draw(); bench.heard(); });
-      if (rec === own) { rec.reading = false; bench.heard(); }
+      const now = rec;
+      await r.notes(all => { if (rec !== now) return false; rec.notes = all; marks(); draw(); bench.heard(); });
+      if (rec === now) { rec.reading = false; bench.heard(); }
       return r;
     } catch (e) {
       if (mine !== turn) return;
@@ -342,7 +377,7 @@ function mount(host, root) {
   const again = () => $('pick').click();
   $('open').onclick = $('again').onclick = again;
   $('pick').onchange = e => { const files = [...e.target.files]; e.target.value = ''; if (files.length) show(files); };
-  $('try').onclick = async () => show(await openSample(), 'Made-up example');
+  for (const b of root.querySelectorAll('[data-example]')) b.onclick = () => example(b.dataset.example);
   for (const id of ['sens', 'low', 'high', 'notch', 'up', 'montage', 'noise']) $(id).onchange = draw;
   $('win').onchange = () => go(rec.at);
   $('all').onclick = () => { rec.shown = new Set(rec.r.signals); channels(); draw(); };
