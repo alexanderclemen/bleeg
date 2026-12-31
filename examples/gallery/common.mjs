@@ -7,7 +7,7 @@ import { isMainThread, parentPort, Worker, workerData } from 'node:worker_thread
 import { effectSize, open, tTest } from '../../js/dist/index.js';
 
 // Near black with one red: red is what a figure is about, bone what it is compared with, grey the rest.
-export const PAPER = '#0a0a0a', INK = '#f2efe9', SOFT = '#a3a19b', GRID = '#232220', LINE = '#5a5853', RED = '#dc1f3a', BONE = '#f2efe9', GREY = '#8a8a8a';
+export const PAPER = '#0a0a0a', INK = '#f2efe9', SOFT = '#a3a19b', GRID = '#232220', LINE = '#5a5853', RED = '#dc1f3a', BONE = '#f2efe9', GREY = '#8a8a8a', BLUE = '#4d9dff';
 
 /** The folder with the recordings, and the files in it that fit a pattern, in order. */
 export const DATA = process.argv[2];
@@ -152,17 +152,26 @@ export function figure(panels, { ylabel, legend, width = 720, height = 340 }) {
 const shade = v => `#${(v < 0 ? [33, 102, 172] : [178, 24, 43]).map(c => Math.round(247 + Math.min(1, Math.abs(v)) * (c - 247)).toString(16).padStart(2, '0')).join('')}`;
 
 /**
- * A page with one head that moves through time by itself or by a bar, and a list to choose from. Each of `people` is { name, long, rows }: `rows` holds the values
- * of all `places` second by second from `start` on, 0 being the marked start and `long` the end. `frame` is any map of theirs. bleeg itself draws the maps, in the page.
+ * A page with one head that moves through time by itself or by a bar, and a list to choose from. Each of `people` is { name, long, rows, course }: `rows` holds the values
+ * of all `places` second by second from `start` on, 0 being the marked start and `long` the end, and `course` one line for the chart on top, at `times`. `frame` is any map of theirs. bleeg itself draws the maps, in the page.
  */
-export function moving(people, { places, frame, start, limit, chosen, title, note, search }) {
+export function moving(people, { times, places, frame, start, limit, chosen, title, note, search }) {
   const engine = readFileSync(new URL('../../js/dist/index.script.js', import.meta.url), 'utf8'), s = dark(frame).replace(/<title>.*?<\/title>/g, '');
   const [w, h] = s.match(/width="([\d.]+)" height="([\d.]+)"/).slice(1).map(Number), a = s.indexOf('<circle'), b = s.indexOf('</g>', a) + 4;
   const head = s.slice(0, a).replace(/<svg [^>]*>/, `<svg viewBox="0 0 ${w} ${Math.round(h * .885)}" role="img" aria-label="Map of the head seen from above">`).replace(/<rect width="100%"[^>]*\/>/, '') + '<g id="map"></g>' + s.slice(b).replace(/<rect x=[\s\S]*$/, '</svg>');
   const scale = Array.from({ length: 9 }, (_, i) => shade(i / 4 - 1)).join(','), longest = Math.max(...people.map(p => p.rows.length));
-  const data = people.map(({ name, long, rows }) => {
+  // The chart is stretched to the width of the page, so its words are not part of the drawing.
+  const levels = people.flatMap(p => p.course).filter(Number.isFinite), low = Math.floor(Math.min(...levels)) - 1, high = Math.ceil(Math.max(...levels)) + 1, from = times[0], to = times.at(-1);
+  const across = t => +(1000 * (t - from) / (to - from)).toFixed(1), down = v => +(1000 * (high - v) / (high - low)).toFixed(1);
+  const line = y => y.map((v, i) => Number.isFinite(v) ? `${i && Number.isFinite(y[i - 1]) ? 'L' : 'M'}${across(times[i])} ${down(v)}` : '').join('');
+  const all = times.map((_, i) => mean(people.map(p => p.course[i]).filter(Number.isFinite)));
+  const ticks = (a, b, step) => Array.from({ length: Math.floor(b / step) - Math.ceil(a / step) + 1 }, (_, i) => (Math.ceil(a / step) + i) * step);
+  const chart = `<svg viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true">${ticks(low, high, 10).map(v => `<path d="M0 ${down(v)}H1000" stroke="${GRID}"/>`).join('')}<path d="M${across(0)} 0V1000" stroke="${LINE}"/>`
+    + `${people.map(p => `<path d="${line(p.course)}" stroke="${GREY}" opacity=".45"/>`).join('')}<path d="${line(all)}" stroke="${RED}" stroke-width="3"/><path id="own" stroke="${BLUE}" stroke-width="2.5"/></svg><i id="now"></i>`
+    + ticks(low, high, 10).map(v => `<span class="y" style="top:${down(v) / 10}%">${v}</span>`).join('') + ticks(from, to, 60).map(t => `<span class="x" style="left:${across(t) / 10}%">${t} s</span>`).join('');
+  const data = people.map(({ name, long, rows, course }) => {
     const colours = rows.map((r, i) => `${shade(mean(r.filter(Number.isFinite)) / limit)} ${+(100 * i / (rows.length - 1)).toFixed(1)}%`).join(',');
-    return { name, long, colours: `linear-gradient(90deg,${colours})`, rows: rows.map(r => r.map(v => Math.round(10 * v) / 10)) };
+    return { name, long, course: course.map(v => Math.round(10 * v) / 10), line: line(course), colours: `linear-gradient(90deg,${colours})`, rows: rows.map(r => r.map(v => Math.round(10 * v) / 10)) };
   });
   return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>${text(title)}</title>
@@ -175,8 +184,12 @@ main{max-width:1100px;margin:auto;padding:20px 16px 28px;display:grid;grid-templ
 @media(min-width:880px){main{grid-template-columns:minmax(0,560px) minmax(0,1fr)}}
 h1,h2{font-size:19px;line-height:1.3;font-weight:600;margin:0}h2{font-size:16px;margin-bottom:8px}
 #stage{background:${PAPER}}
+#course{grid-column:1/-1}#course p{margin:0;font-size:14px;color:${SOFT}}#course p b{font-weight:400;color:#ff5a70}#course p b:first-child{color:${BLUE}}
+#chart{position:relative;height:220px;margin:12px 14px 26px 34px;cursor:pointer}#chart svg{position:absolute;width:100%;height:100%}#chart path{fill:none;vector-effect:non-scaling-stroke;stroke-linejoin:round}
+#chart span{position:absolute;font-size:13px;color:${SOFT};white-space:nowrap;pointer-events:none}#chart .y{right:100%;margin-right:8px;transform:translateY(-50%)}#chart .x{top:100%;margin-top:4px;transform:translateX(-50%)}
+#now{position:absolute;top:0;bottom:0;width:2px;margin-left:-1px;background:${INK};pointer-events:none}
 #time{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin-top:10px}
-#second{font-size:40px;line-height:1.1;font-variant-numeric:tabular-nums}
+#second{white-space:nowrap;font-size:40px;line-height:1.1;font-variant-numeric:tabular-nums}
 #phase{color:${SOFT};text-align:right}#phase.on{color:#ff5a70}
 #head{position:relative;max-width:500px;margin:0 auto}#head svg{display:block;width:100%;height:auto}
 #head span{position:absolute;bottom:4%;color:${SOFT};font-size:14px}#head span:first-child{left:0}#head span:nth-child(2){right:0}
@@ -192,10 +205,11 @@ button{font:inherit;border:0;border-radius:4px;cursor:pointer}button:focus-visib
 #play{min-width:96px;min-height:44px;color:${PAPER};background:${INK}}
 #scale{flex:1 1 220px;font-size:13px;color:${SOFT}}#scale div{height:10px;background:linear-gradient(90deg,${scale})}#scale p{display:flex;justify-content:space-between;margin:4px 0 0}
 #list button{display:grid;grid-template-columns:3ch 5ch minmax(0,1fr);gap:10px;align-items:center;width:100%;height:30px;padding:0 8px;text-align:right;font-size:14px;color:${SOFT};background:none}
-#list button:hover{background:#1a1a1a}#list button[aria-pressed=true]{color:${PAPER};background:${INK}}
+#list button:hover{background:#1a1a1a}#list button[aria-pressed=true]{color:${PAPER};background:${BLUE}}
 #list span:last-child{position:relative;display:block;height:16px}#list i{position:absolute;top:-3px;bottom:-3px;width:2px;background:${RED}}
 #note{color:${SOFT};font-size:14px;max-width:76ch;margin:0;grid-column:1/-1}
 </style></head><body><main>
+<div id="course"><h2>Power around the start of the seizure, dB</h2><p><b id="whose"></b>, <b>the mean of all ${people.length} in red</b>, everyone else in grey. Click a line to choose it.</p><div id="chart">${chart}</div></div>
 <div><div id="stage"><h1>${text(title)}</h1>
 <div id="time"><span id="second"></span><span id="phase"></span></div>
 <div id="head"><span>left</span><span>right</span>${head}</div>
@@ -206,13 +220,15 @@ button{font:inherit;border:0;border-radius:4px;cursor:pointer}button:focus-visib
 </main><script>${engine}</script><script>{
 const PEOPLE = ${JSON.stringify(data)};
 const PLACES = ${JSON.stringify(places.map(({ label, place: q }) => ({ label, place: { x: +q.x.toFixed(4), y: +q.y.toFixed(4), z: +q.z.toFixed(4) } })))};
-const START = ${start}, LIMIT = ${limit}, LONGEST = ${longest}, $ = id => document.getElementById(id), bar = $('t');
+const START = ${start}, LIMIT = ${limit}, LONGEST = ${longest}, FROM = ${from}, TO = ${to}, LOW = ${low}, HIGH = ${high}, $ = id => document.getElementById(id), bar = $('t');
 let who = PEOPLE.find(p => p.name === ${JSON.stringify(chosen)}), clock = null, wanted = 0;
 const at = (t, seconds) => 100 * (t - START) / (seconds - 1) + '%';
 
 async function show() {
   const t = +bar.value, mine = ++wanted;
   $('second').textContent = t + ' s';
+  $('now').style.left = 100 * (t - FROM) / (TO - FROM) + '%';
+  $('now').hidden = t > TO;
   $('phase').textContent = 'person ' + who.name + ', ' + (t < 0 ? 'before the seizure' : t <= who.long ? 'seizure' : 'after the seizure');
   $('phase').className = t >= 0 && t <= who.long ? 'on' : '';
   bar.setAttribute('aria-valuetext', t + ' seconds, ' + $('phase').textContent);
@@ -234,12 +250,20 @@ function choose(p) {
   who = p;
   bar.min = START; bar.max = START + p.rows.length - 1; bar.value = START;
   bar.style.background = p.colours;
+  $('own').setAttribute('d', p.line);
+  $('whose').textContent = 'Person ' + p.name + ' in blue';
   document.querySelectorAll('#bar i, #bar b').forEach((e, i) => { e.style.left = at(i % 2 ? p.long : 0, p.rows.length); });
   [...$('list').children].forEach((b, i) => b.setAttribute('aria-pressed', PEOPLE[i] === p));
   show();
 }
 $('list').innerHTML = PEOPLE.map(p => '<button aria-label="Person ' + p.name + ', ' + p.long + ' seconds"><span>' + p.name + '</span><span>' + p.long + ' s</span><span><span style="display:block;height:100%;width:' + 100 * p.rows.length / LONGEST + '%;background:' + p.colours + '"></span><i style="left:' + at(0, LONGEST) + '"></i><i style="left:' + at(p.long, LONGEST) + '"></i></span></button>').join('');
 [...$('list').children].forEach((b, i) => b.addEventListener('click', () => { choose(PEOPLE[i]); play(true); }));
+$('chart').addEventListener('click', e => {
+  const box = $('chart').getBoundingClientRect(), i = Math.round((e.clientX - box.left) / box.width * (PEOPLE[0].course.length - 1)), v = HIGH - (e.clientY - box.top) / box.height * (HIGH - LOW);
+  const far = p => Math.abs((p.course[i] ?? Infinity) - v);
+  choose(PEOPLE.reduce((a, b) => far(b) < far(a) ? b : a));
+  play(true);
+});
 bar.addEventListener('pointerdown', () => play(false));
 bar.addEventListener('input', () => { play(false); show(); });
 $('play').addEventListener('click', () => play(!clock));

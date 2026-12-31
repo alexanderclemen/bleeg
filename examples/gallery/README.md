@@ -47,14 +47,14 @@ p = 0.047), so the front gains more in 19 of 20. The cluster test finds one clus
 
 ![Power around the start of a seizure](figures/seizures.svg)
 
-Mean power from 1 to 30 Hz of all bipolar lines, around the start that experts marked. In the first 20 seconds it is 5.7 dB above the level of three to one
+Mean power from 1 to 30 Hz of all bipolar lines, around the start that experts marked. The blue line is the person whose head moves below. In the first 20 seconds it is 5.7 dB above the level of three to one
 minutes before (19 of 22 people, p = 0.00002). In the last 20 seconds before the start there is no clear change (0.5 dB, p = 0.27). In three people the
 power doesn't rise, and movement raises power too, so this is no detector. [`seizures.mjs`](seizures.mjs), `spectrum` piece by piece.
 
 ![One head from above: the colours change second by second through a seizure](figures/seizure-moving.gif)
 
-One seizure of 115 seconds, second by second. To look at the seizures of all 22 people, download [`seizure-moving.html`](figures/seizure-moving.html) and open it: a list chooses the seizure, and
-the bar under the head moves through time by hand. They differ a lot. In person 11 the power rises mostly on the left, in person 9 everywhere within seconds, and in person 14 it falls.
+One seizure of 115 seconds, second by second. To look at the seizures of all 22 people, download [`seizure-moving.html`](figures/seizure-moving.html) and open it. Choose a person in the
+list or click a line of the chart, and that person's line turns blue while the head shows the same seizure. The bar under the head moves through time by hand. They differ a lot. In person 11 the power rises mostly on the left, in person 9 everywhere within seconds, and in person 14 it falls.
 Red is more power than in the minutes before, up to 18 dB, and blue is less. Neighbouring seconds are blended here, and at the rim, beyond the outer dots, the colours are only a guess.
 Loose electrodes show as sudden blue, as in persons 8 and 19.
 
