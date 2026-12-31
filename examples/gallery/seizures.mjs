@@ -68,7 +68,7 @@ await run(import.meta.url, {
     await againstZero('the same for the last 20 seconds before it', over(-20, 0), 'dB');
     numbers([0, 11].map(i => ({ path: paths[i], start: got[i].start, values: got[i].course.slice(0, 60) })));
     save(figure([{ title: `Grey: each of ${got.length} people. Red: their mean. Blue: person ${parseInt(SHOWN.slice(3))}, shown below`, xlabel: 'Time after the marked start of the seizure, s', zero: true, xlim: [-BEFORE, AFTER],
-      draw: [...all.map(y => ({ x: t, y, color: GREY, width: 1, opacity: .55 })), { x: t, y: t.map((_, i) => mean(all.map(x => x[i]).filter(Number.isFinite))), color: RED, width: 3 }, { x: t, y: all[paths.findIndex(p => p.includes(`/${SHOWN}/`))], color: BLUE, width: 2 }] }], { ylabel: 'Power 1 to 30 Hz, dB' }), 'seizures');
+      draw: [...all.map(y => ({ x: t, y, color: GREY, width: 1, opacity: .55 })), { x: t, y: all[paths.findIndex(p => p.includes(`/${SHOWN}/`))], color: BLUE, width: 2 }, { x: t, y: t.map((_, i) => mean(all.map(x => x[i]).filter(Number.isFinite))), color: RED, width: 3 }] }], { ylabel: 'Power 1 to 30 Hz, dB' }), 'seizures');
     savePage(await drawMoving(got, t), 'seizure-moving');
   },
 });

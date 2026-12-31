@@ -167,7 +167,7 @@ export function moving(people, { times, places, frame, start, limit, chosen, tit
   const all = times.map((_, i) => mean(people.map(p => p.course[i]).filter(Number.isFinite)));
   const ticks = (a, b, step) => Array.from({ length: Math.floor(b / step) - Math.ceil(a / step) + 1 }, (_, i) => (Math.ceil(a / step) + i) * step);
   const chart = `<svg viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true">${ticks(low, high, 10).map(v => `<path d="M0 ${down(v)}H1000" stroke="${GRID}"/>`).join('')}<path d="M${across(0)} 0V1000" stroke="${LINE}"/>`
-    + `${people.map(p => `<path d="${line(p.course)}" stroke="${GREY}" opacity=".45"/>`).join('')}<path d="${line(all)}" stroke="${RED}" stroke-width="3"/><path id="own" stroke="${BLUE}" stroke-width="2"/></svg><i id="lasts"></i><i id="now"></i>`
+    + `${people.map(p => `<path d="${line(p.course)}" stroke="${GREY}" opacity=".45"/>`).join('')}<path id="own" stroke="${BLUE}" stroke-width="2"/><path d="${line(all)}" stroke="${RED}" stroke-width="3"/></svg><i id="lasts"></i><i id="now"></i>`
     + ticks(low, high, 10).map(v => `<span class="y" style="top:${down(v) / 10}%">${v}</span>`).join('') + ticks(from, to, 60).map(t => `<span class="x" style="left:${across(t) / 10}%">${t} s</span>`).join('');
   const data = people.map(({ name, long, rows, course }) => {
     const colours = rows.map((r, i) => `${shade(mean(r.filter(Number.isFinite)) / limit)} ${+(100 * i / (rows.length - 1)).toFixed(1)}%`).join(',');
