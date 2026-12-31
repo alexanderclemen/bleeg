@@ -7,12 +7,12 @@
 // This is a description of recordings whose seizures were marked by experts. It is no detector, and bleeg isn't for diagnosis.
 import { readFileSync } from 'node:fs';
 import { bandPower, place, topography } from '../../js/dist/index.js';
-import { againstZero, figure, files, GREY, mean, middle, moving, numbers, opened, range, RED, run, save, savePage, spread, sum } from './common.mjs';
+import { againstZero, figure, files, GREY, mean, middle, moving, numbers, opened, range, RED, run, save, savePage, sum } from './common.mjs';
 
 const BEFORE = 180, AFTER = 60, STEP = 4;
 /** Whose seizure is shown spreading over the head. Of the 22 it is one where this shows well; in many the power rises everywhere at once. */
 const SHOWN = 'chb05', WINDOW = 2, SPAN = 15;
-/** The rows of the heatmap: from front to back along the left, the middle and the right, then below the temples. */
+/** The pairs of electrodes: from front to back along the left, the middle and the right, then below the temples. */
 const ROWS = ['FP1-F7 F7-T7 T7-P7 P7-O1', 'FP1-F3 F3-C3 C3-P3 P3-O1', 'FZ-CZ CZ-PZ', 'FP2-F4 F4-C4 C4-P4 P4-O2', 'FP2-F8 F8-T8 T8-P8 P8-O2', 'T7-FT9 FT9-FT10 FT10-T8'].map(g => g.split(' '));
 
 /** Start and end of the first seizure of 20 seconds or more with three minutes before it, from the summary beside the recording. */
@@ -32,15 +32,8 @@ async function closely(recording, start, end) {
 
 /** Where the pairs of electrodes sit: halfway between the two. */
 const places = () => Promise.all(ROWS.flat().map(async label => { const [a, b] = await Promise.all(label.split('-').map(place)); return { label, place: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, z: (a.z + b.z) / 2 } }; }));
-/** The middle between the two temples is inside the head, so that pair is only in the heatmap. */
+/** The middle between the two temples is inside the head, so that pair stays out. */
 const onHead = values => values.map((v, i) => ROWS.flat()[i] === 'FT9-FT10' ? NaN : v);
-
-/** Eight maps of the head, each the mean of SPAN seconds, above the heatmap. */
-async function drawSpread(lines, long) {
-  const limit = Math.ceil(Math.max(...lines.flat().map(Math.abs))), where = await places(), maps = [];
-  for (let k = 0; k < 8; k++) maps.push({ title: `${(k - 1) * SPAN} to ${k * SPAN} s`, svg: await topography(onHead(lines.map(l => mean(l.slice(k * SPAN, (k + 1) * SPAN)))), where, { limit, unit: 'dB' }) });
-  return spread(maps, lines, { groups: ROWS, start: -SPAN, limit, marks: [0, long], xlabel: 'Time after the marked start of the seizure, s', title: `One seizure of ${long} seconds: power 1 to 30 Hz against the minutes before` });
-}
 
 /** The page with one moving head and a list of all seizures. Neighbouring seconds are blended, so that it moves instead of flickering. */
 async function drawMoving(all) {
@@ -75,10 +68,6 @@ await run(import.meta.url, {
     numbers([0, 11].map(i => ({ path: paths[i], start: got[i].start, values: got[i].course })));
     save(figure([{ title: `Grey: each of ${got.length} people. Red: their mean`, xlabel: 'Time after the marked start of the seizure, s', zero: true, xlim: [-BEFORE, AFTER],
       draw: [...all.map(y => ({ x: t, y, color: GREY, width: 1, opacity: .55 })), { x: t, y: t.map((_, i) => mean(all.map(x => x[i]).filter(Number.isFinite))), color: RED, width: 3 }] }], { ylabel: 'Power 1 to 30 Hz, dB' }), 'seizures');
-    const one = got.find(g => g.who === SHOWN);
-    if (one) {
-      save(await drawSpread(one.lines, one.long), 'seizures-spread');
-      savePage(await drawMoving(got), 'seizure-moving');
-    }
+    savePage(await drawMoving(got), 'seizure-moving');
   },
 });

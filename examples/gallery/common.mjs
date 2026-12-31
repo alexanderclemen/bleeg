@@ -150,20 +150,6 @@ export function figure(panels, { ylabel, legend, width = 720, height = 340 }) {
 
 /** The colours of the maps: blue below 0, white at 0, red above; `v` from -1 to 1. */
 const shade = v => `#${(v < 0 ? [33, 102, 172] : [178, 24, 43]).map(c => Math.round(247 + Math.min(1, Math.abs(v)) * (c - 247)).toString(16).padStart(2, '0')).join('')}`;
-/** Maps of the head, { svg, title }, in two rows, and below them a heatmap with a row for each name in `groups` and a column per second from `start` on. `marks` are times with a line. */
-export function spread(maps, lines, { groups, start, limit, marks, xlabel, title }) {
-  const width = 720, left = 82, tall = 14, between = 7, half = maps.length / 2, each = (width - 24) / half, wide = width - left - 14, f = v => +v.toFixed(2);
-  const [w, h] = maps[0].svg.match(/width="([\d.]+)" height="([\d.]+)"/).slice(1).map(Number), high = each * h / w + 16, top = 60 + 2 * high + 20;
-  const rows = groups.flatMap((g, k) => g.map((name, i) => ({ name, y: top + groups.slice(0, k).reduce((s, q) => s + q.length * tall + between, 0) + i * tall }))), end = rows.at(-1).y + tall, height = end + 54;
-  const many = lines[0].length, one = wide / many, X = t => left + (t - start) * one;
-  const out = [`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${f(height)}" width="${width}" height="${f(height)}" font-family="${FONT}" font-size="12"><rect width="100%" height="100%" fill="${PAPER}"/><text x="12" y="25" fill="${INK}" font-size="13">${text(title)}</text>`];
-  maps.forEach(({ svg, title }, k) => out.push(dark(svg).replace(/<svg [^>]*>/, `<svg x="${f(12 + k % half * each)}" y="${f(60 + Math.floor(k / half) * high)}" width="${f(each)}" height="${f(high - 16)}" viewBox="0 0 ${w} ${h}" fill="${INK}">`), `<text x="${f(12 + (k % half + .5) * each)}" y="${f(58 + Math.floor(k / half) * high)}" fill="${INK}" text-anchor="middle">${text(title)}</text>`));
-  out.push(`<g fill="${SOFT}" text-anchor="end" font-size="11">${rows.map(r => `<text x="${left - 8}" y="${f(r.y + 11)}">${text(r.name)}</text>`).join('')}</g><g shape-rendering="crispEdges">`);
-  lines.forEach((l, r) => l.forEach((v, i) => out.push(`<path d="M${f(left + i * one)} ${f(rows[r].y)}h${f(one + .1)}v${tall}h-${f(one + .1)}z" fill="${shade(v / limit)}"/>`)));
-  out.push('</g>', ...marks.map(t => `<path d="M${f(X(t))} ${f(top - 7)}V${f(end + 5)}" stroke="${RED}" stroke-width="2"/>`));
-  out.push(`<g fill="${SOFT}" text-anchor="middle">${ticks([start, start + many], 9).map(t => `<text x="${f(X(t))}" y="${f(end + 19)}">${t}</text>`).join('')}<text x="${left + wide / 2}" y="${f(end + 41)}">${text(xlabel)}</text></g>`);
-  return out.join('\n') + '\n</svg>\n';
-}
 
 /**
  * A page with one head that moves through time by itself or by a bar, and a list to choose from. Each of `people` is { name, long, rows }: `rows` holds the values

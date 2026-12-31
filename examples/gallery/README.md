@@ -51,16 +51,14 @@ Mean power from 1 to 30 Hz of all bipolar lines, around the start that experts m
 minutes before (19 of 22 people, p = 0.00002). In the last 20 seconds before the start there is no clear change (0.5 dB, p = 0.27). In three people the
 power doesn't rise, and movement raises power too, so this is no detector. [`seizures.mjs`](seizures.mjs), `spectrum` piece by piece.
 
-![Eight maps of the head and a heatmap of all pairs of electrodes during one seizure](figures/seizures-spread.svg)
-
 ![One head from above: the colours change second by second through a seizure](figures/seizure-moving.gif)
 
-The same seizure as one moving head. To look at the seizures of all 22 people, download [`seizure-moving.html`](figures/seizure-moving.html) and open it: a list chooses the seizure, and
+One seizure of 115 seconds, second by second. To look at the seizures of all 22 people, download [`seizure-moving.html`](figures/seizure-moving.html) and open it: a list chooses the seizure, and
 the bar under the head moves through time by hand. They differ a lot. In person 11 the power rises mostly on the left, in person 9 everywhere within seconds, and in person 14 it falls.
 Red is more power than in the minutes before, up to 18 dB, and blue is less. Neighbouring seconds are blended here, and at the rim, beyond the outer dots, the colours are only a guess.
 Loose electrodes show as sudden blue, as in persons 8 and 19.
 
-How this seizure spreads: in the heatmap each row is a pair of neighbouring electrodes, and the red lines are the marked start and end. From 15 to 45 seconds the power at the
+How the seizure in the picture spreads: from 15 to 45 seconds the power at the
 left temple (F7-T7) is 8 to 9 dB above the minutes before, at the right one (F8-T8) only 1 to 2 dB. After 45 seconds the right side follows, and both reach about 12 dB. At the end
 it stops everywhere at once. This person (chb05) was picked from the 22 because the spread shows well; in many others the power rises everywhere at nearly the same time. The scalp
 shows where the signals arrive, not where in the brain they begin.
