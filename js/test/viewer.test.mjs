@@ -412,6 +412,15 @@ test('contacts inside the skull: electrodes as a whole, pairs, and the mean of t
 /** Made Files as the browser takes them. */
 const taken = files => Promise.all(files.map(async f => ({ name: f.name, mimeType: '', buffer: Buffer.from(await f.arrayBuffer()) })));
 
+test('an EEGLAB recording opens from its two files', async () => {
+  const p = await page(new URL('eeg-viewer.html', dist).href), at = name => fileURLToPath(new URL(`../../tests/eeglab/${name}`, import.meta.url));
+  await p.setInputFiles('#pick', [at('beside.fdt'), at('beside.set')]);
+  await named(p, 'beside.set');
+  assert.equal(await p.locator('#channels input').count(), 4);
+  assert.ok(await ink(p) > 1000);
+  assert.deepEqual(p.faults, []);
+});
+
 test('MEG: one kind of sensor at a time, with the noise of the room taken out', async () => {
   const p = await page(new URL('eeg-viewer.html', dist).href);
   await p.setInputFiles('#pick', await taken([fif({ shield: true })]));
