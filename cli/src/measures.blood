@@ -1,0 +1,227 @@
+namespace bleeg_cli
+
+// What a long recording does over time, one piece after another on all processors. Finished pieces are kept beside the
+// result, so that a run that stopped goes on where it was.
+
+/// What one piece may need at once, as lines × samples.
+const MOST_VALUES: f64 = 100000000.0
+
+/// What `measures` writes: one row per piece, one per window of 20 seconds, or one per two channels.
+@derive(Eq, Copy)
+priv enum Rows {
+    Pieces
+    Tangents
+    Pairs
+}
+
+priv struct Plan {
+    names: Vec<str>
+    rate: f64
+    hum: f64
+    /// Set every line against the mean of all used ones.
+    average: bool
+    length: f64
+    rows: Rows
+}
+
+priv struct Piece {
+    from: f64
+    x: Vec<f32>
+}
+
+priv fn head(p: Plan) -> str {
+    let o = std.bytes.Bytes.new()
+    o.push_str("from,to")
+    match p.rows {
+        .Pieces => {
+            o.push_str(",seconds")
+            for n in bleeg.shared_names() { o.push_str(",$n") }
+            for l in p.names {
+                for n in bleeg.measure_names() { o.push_str(",${cell("$l $n")}") }
+            }
+        },
+        .Tangents => {
+            o.push_str(",window")
+            for l in p.names {
+                for n in bleeg.tangent_names() { o.push_str(",${cell("$l $n")}") }
+            }
+        },
+        .Pairs => {
+            o.push_str(",first,second")
+            for n in bleeg.pair_names() { o.push_str(",$n") }
+        },
+    }
+    o.push_str("\n")
+    o.to_str() ?? ""
+}
+
+/// Rounded to 32 bits, which is as exact as they are measured. An empty field is a missing value.
+priv fn push_value(mut o: std.bytes.Bytes, v: f64) { o.push_str(if v.is_finite() { ",${v.to_f32()}" } else { "," }) }
+
+/// The rows of one piece.
+priv fn measured(p: Plan, one: Piece) -> Vec<u8> fails { bleeg.Bad } {
+    let o = std.bytes.Bytes.new()
+    let lines = p.names.len()
+    let start = "${one.from},${one.from + p.length}"
+    if p.rows is .Tangents {
+        let t = bleeg.tangents(one.x, lines, p.rate, p.average)?
+        let names = bleeg.tangent_names().len()
+        let windows = t.values.len() / lines / names
+        for w in 0..windows {
+            o.push_str("$start,${w + 1}")
+            for l in 0..lines {
+                for k in 0..names { push_value(mut o, t.values[(l * windows + w) * names + k]) }
+            }
+            o.push_str("\n")
+        }
+        return std.bytes.Bytes.into_vec(move o)
+    }
+    let m = bleeg.measure(one.x, lines, p.rate, p.hum, p.average)?
+    if p.rows is .Pairs {
+        let all = lines * (lines - 1) / 2
+        let q: u64 = 0
+        for i in 0..lines {
+            for j in i + 1..lines {
+                o.push_str("$start,${cell(p.names[i])},${cell(p.names[j])}")
+                for k in 0..bleeg.pair_names().len() { push_value(mut o, m.pairs[k * all + q]) }
+                o.push_str("\n")
+                q += 1
+            }
+        }
+        return std.bytes.Bytes.into_vec(move o)
+    }
+    o.push_str("$start,${if m.used.contains(true) { m.seconds } else { 0.0 }}")
+    for v in m.shared { push_value(mut o, v) }
+    for v in m.each { push_value(mut o, v) }
+    o.push_str("\n")
+    std.bytes.Bytes.into_vec(move o)
+}
+
+priv fn add_to(path: str, body: [u8]) needs { std.sys.Fs } fails { Wrong } {
+    let fd = std.sys.Fs.open(path, .Append) catch { _ => fail Wrong { why: "could not write $path" } }
+    let done = try std.sys.Fs.write_all(fd, body)
+    std.sys.Fs.close(move fd) catch { _ => fail Wrong { why: "could not write $path" } }
+    if done is .Err(_) { fail Wrong { why: "could not write $path; is the disk full?" } }
+}
+
+const CHUNK: u64 = 8388608
+
+/// How many whole pieces a stopped run left behind this beginning, and where the last of them ends.
+priv fn left_over(path: str, begin: Vec<u8>, rows: u64) -> (u64, u64) needs { std.sys.Fs } fails { Wrong } {
+    let size = length(path)?
+    let there = piece(path, 0, std.num.min(size, begin.len()))?
+    if there != begin[0..there.len()].to_vec() { fail Wrong { why: "$path holds measures of another recording or with other options; delete it, or give the result another name" } }
+    if there.len() < begin.len() { return (0, 0) }
+    let lines: u64 = 0
+    let end = begin.len()
+    let at = begin.len()
+    while at < size {
+        let part = piece(path, at, std.num.min(CHUNK, size - at))?
+        for i in 0..part.len() {
+            if part[i] != '\n' { continue }
+            lines += 1
+            if lines % rows == 0 { end = at + i + 1 }
+        }
+        at += part.len()
+    }
+    (lines / rows, end)
+}
+
+/// The command. `lines` are all of one rate.
+fn measures(path: str, to: str, file: Opened, m: bleeg.Montage, o: Options) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let r = file.r.clone()
+    let c = m.traces[0].plus.to_u64()
+    for t in m.traces {
+        if r.channels[t.plus.to_u64()].count != r.channels[c].count { fail Wrong { why: "these channels have different sample rates; choose some of one rate with --channels" } }
+    }
+    let rate = r.rate(c)
+    if rate < 80.0 { fail Wrong { why: "measures need 80 samples per second or more" } }
+    if o.length < 10.0 { fail Wrong { why: "--length has to be 10 seconds or more" } }
+    let lines = m.traces.len()
+    if o.pairs && lines < 2 { fail Wrong { why: "--pairs needs two channels or more" } }
+    if lines > bleeg.MOST_LINES { fail Wrong { why: "that is more than ${bleeg.MOST_LINES} channels; choose some with --channels" } }
+    if o.length * rate * lines.to_f64() > MOST_VALUES { fail Wrong { why: "this is too much to measure at once; take a shorter --length or fewer channels" } }
+    let every = if o.every > 0.0 { o.every } else { o.length }
+    let end = if o.seconds > 0.0 { std.f64.min(o.from + o.seconds, r.seconds()) } else { r.seconds() }
+    if o.length > end - o.from + 0.000001 { fail Wrong { why: "this part of the recording is shorter than one piece of ${o.length} s" } }
+    if (end - o.from) / every > 10000000.0 { fail Wrong { why: "--every is too short" } }
+
+    // No piece runs across a pause.
+    let runs = r.split(0.0, r.seconds())
+    let starts: Vec<f64> = []
+    let run: u64 = 0
+    for k in 0..((end - o.from - o.length) / every + 0.000001).to_u64() + 1 {
+        let a = o.from + k.to_f64() * every
+        while run + 1 < runs.len() && runs[run].1 <= a + 0.000001 { run += 1 }
+        if runs[run].0 - 0.000001 <= a && a + o.length <= runs[run].1 + 0.000001 { starts.push(a) }
+    }
+    if starts.len() == 0 { fail Wrong { why: "no stretch between two pauses is as long as a piece; take a shorter --length" } }
+
+    let rows: Rows = if o.tangents { .Tangents } else if o.pairs { .Pairs } else { .Pieces }
+    let plan = Plan { names: [r.trace_name(t) for t in m.traces], rate, hum: o.hum, average: o.reference.len() == 0 || o.reference == "average", length: o.length, rows }
+    // `bleeg.measure` takes the mean of the lines that hold a signal, piece by piece.
+    let raw = m.clone()
+    if plan.average {
+        raw.average = false
+        raw.refs = []
+    }
+    let each: u64 = match rows {
+        .Pieces => 1,
+        .Pairs => lines * (lines - 1) / 2,
+        .Tangents => bleeg.tangent_windows((o.length * rate).round().to_u64(), rate),
+    }
+    let part = "$to.part"
+    spare(part, parts_of(path, file))?
+    let who = std.text.join(["${t.plus}-${t.minus}" for t in m.traces], " ")
+    let against = std.text.join(["$v" for v in raw.refs], " ")
+    let about = "bleeg measures 1: recording ${r.records} × ${r.size} ${std.hash.crc32(file.head)}, channels $who, against ${if plan.average { "average" } else { against }}, projections ${o.projections}, hum ${o.hum}, from ${o.from} every $every\n"
+    let names = head(plan)
+    let begin = std.bytes.of_str("$about$names")
+    let done: u64 = 0
+    if std.sys.Fs.exists(part) catch { _ => false } {
+        let (n, stop) = left_over(part, begin, each)?
+        done = std.num.min(n, starts.len())
+        if stop > 0 {
+            let fd = std.sys.Fs.open(part, .ReadWrite) catch { _ => fail Wrong { why: "could not write $part" } }
+            let cut = try std.sys.Fs.truncate(fd, stop)
+            std.sys.Fs.close(move fd) catch { _ => fail Wrong { why: "could not write $part" } }
+            if cut is .Err(_) { fail Wrong { why: "could not write $part" } }
+        } else { save(part, begin.clone())? }
+        if done > 0 { tell("$done of ${starts.len()} pieces were there already") }
+    } else { save(part, begin.clone())? }
+
+    // Twice as many as there are processors, so that they seldom wait for each other, but never more than fits in memory.
+    let room = (MOST_VALUES / (o.length * rate * lines.to_f64())).to_u64()
+    let many = std.num.max(std.num.min(2 * std.tasks.Tasks.width(), room), 1)
+    while done < starts.len() {
+        let some: Vec<Piece> = []
+        for a in starts[done..std.num.min(done + many, starts.len())] {
+            let x: Vec<f32> = []
+            for l in values(path, r, raw, a, std.f64.min(a + o.length, end), bleeg.Look {})? {
+                for v in l { x.push(v.to_f32()) }
+            }
+            some.push(Piece { from: a, x: move x })
+        }
+        let got = std.tasks.par_map_dynamic(some, 1, { p => try measured(plan, p) })
+        let body = std.bytes.Bytes.new()
+        for g in got {
+            match g {
+                .Ok(b) => body.push_bytes(b),
+                .Err(e) => fail wrong(e),
+            }
+        }
+        add_to(part, body)?
+        done += some.len()
+    }
+
+    // The result is the same without its first line, which only says what the pieces were made from.
+    let size = length(part)?
+    let at = std.bytes.of_str(about).len()
+    save(to, [])?
+    while at < size {
+        let n = std.num.min(CHUNK, size - at)
+        add_to(to, piece(part, at, n)?)?
+        at += n
+    }
+    std.sys.Fs.remove(part) catch { _ => tell("could not delete $part, which isn't needed any more") }
+}

@@ -82,17 +82,7 @@ tenth of the time. `pairs=True` keeps the values of every two lines. `bleeg.meas
 `tangents=True` adds what helped win the [seizure prediction contest of Melbourne University](https://github.com/epilepsyecosystem/1stplace_notsorandomanymore):
 every 20 seconds, how each line goes on from its own past and how its rhythms go together, as logarithms of matrices, so that differences between them can be added up.
 
-| Name | What it tells |
-|---|---|
-| `delta_db`, … `ripple_db` | power in seven bands, in dB of 1 µV²/Hz: the usual ones and, away from the mains, 53–97 Hz (`high`) and 103–145 Hz (`ripple`); at 60 Hz mains 63–117 and 123–175 |
-| `…_spread_db`, `…_persistence` | how much it changes from second to second, and how much one second is like the next |
-| `delta_with_theta`, … | whether two bands of a line rise and fall together |
-| `slope`, `memory_ms` | how steeply power falls with frequency, and how long the signal stays like itself |
-| `line_length`, `skewness`, `kurtosis`, `irreversibility`, `disorder_8ms`, `disorder_31ms` | shape of the waves |
-| `spikes`, `large_spikes`, `ripples`, `spindles` | short events per minute, those that stand 6, 10, 5 and 3 times above the usual size of their band. Artefacts count too |
-| `delta_phase_high`, `theta_phase_high`, `slow_phase_spindle`, `slow_phase_high` | how far fast activity keeps to a phase of slow waves |
-| `…_power_together`, `…_coherence`, `correlation`, `…_dimensions` | what lines share, on average over all pairs, and in how many independent directions |
-| `spike_moments`, `spike_spread`, … | sharp events of all lines pooled: how often, and over what share of the lines |
+[What each measure tells](../docs/BLOOD.md#days-of-recording). `bleeg measures` on the command line gives the same numbers.
 
 ## Does it foretell seizures?
 

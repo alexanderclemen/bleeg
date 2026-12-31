@@ -3,7 +3,7 @@ namespace bleeg_cli
 // Maps of the head from the tables that the other commands write.
 
 /// The fields of a table, line by line.
-priv fn fields(s: str) -> Vec<Vec<str>> {
+fn fields(s: str) -> Vec<Vec<str>> {
     let b = std.bytes.of_str(s)
     let out: Vec<Vec<str>> = []
     let line: Vec<str> = []
@@ -92,7 +92,7 @@ priv fn unit_of(s: str) -> (str, str) {
     (s[0..s.len() - u.len() - 2].clone(), u[0..u.len() - 1].clone())
 }
 
-priv fn where_is(head: Vec<str>, name: str) -> Option<u64> {
+fn where_is(head: Vec<str>, name: str) -> Option<u64> {
     for i in 0..head.len() {
         if std.text.eq_ignore_ascii_case(head[i].trim(), name.trim()) { return .Some(i) }
     }

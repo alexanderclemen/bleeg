@@ -1,0 +1,189 @@
+namespace bleeg_cli
+
+// Does a table of measures tell of seizures ahead, and how good is a forecast?
+
+/// A table of numbers. A field that isn't one is NaN.
+priv struct Numbers {
+    names: Vec<str>
+    /// Row after row.
+    values: Vec<f64>
+}
+
+priv fn Numbers.rows(t: Numbers) -> u64 { t.values.len() / t.names.len() }
+
+priv fn Numbers.column(t: Numbers, name: str) -> u64 fails { Wrong } { where_is(t.names, name) ?? fail Wrong { why: "this table has no column called $name" } }
+
+/// These tables can have thousands of columns, so numbers are read without making a text of each.
+priv fn numbers(path: str) -> Numbers needs { std.sys.Fs } fails { Wrong } {
+    length(path)?
+    let s = std.sys.Fs.read_text(path) catch { _ => fail Wrong { why: "could not read $path as a table" } }
+    let end: u64 = 0
+    let quoted = false
+    while end < s.len() && (quoted || s.byte(end) != '\n') {
+        if s.byte(end) == '"' { quoted = !quoted }
+        end += 1
+    }
+    let top = fields(s[0..end])
+    if top.len() == 0 { fail Wrong { why: "$path is empty" } }
+    let names = top[0].clone()
+    let out: Vec<f64> = []
+    let i = end + 1
+    while i < s.len() {
+        let from = i
+        let n: u64 = 0
+        let any = false
+        loop {
+            if i < s.len() && s.byte(i) != ',' && s.byte(i) != '\n' {
+                any = any || s.byte(i) > 32
+                i += 1
+                continue
+            }
+            out.push(std.num.parse_f64(s[from..i].trim()) ?? std.f64.NAN)
+            n += 1
+            i += 1
+            from = i
+            if i > s.len() || s.byte(i - 1) == '\n' { break }
+        }
+        if n == 1 && !any && names.len() > 1 {
+            out.truncate(out.len() - 1)
+            continue
+        }
+        if n != names.len() { fail Wrong { why: "$path is not a table that can be used: its lines have different numbers of fields" } }
+    }
+    if out.len() == 0 { fail Wrong { why: "$path has no rows" } }
+    Numbers { names: move names, values: move out }
+}
+
+/// "60:5".
+priv fn two(option: str, s: str) -> (f64, f64) fails { Wrong } {
+    let p = s.split(":")
+    let a = std.num.parse_f64(p[0].trim()) ?? std.f64.NAN
+    let b = if p.len() == 2 { std.num.parse_f64(p[1].trim()) ?? std.f64.NAN } else { std.f64.NAN }
+    if !(a > b) || !(b >= 0.0) || !a.is_finite() { fail Wrong { why: "$option needs two times in minutes, the longer one first, such as 60:5" } }
+    (a, b)
+}
+
+priv fn hundredths(x: f64) -> str {
+    if !x.is_finite() { return "unknown" }
+    let n = (x * 1000.0).round().to_u64()
+    let rest = "${n % 1000}"
+    while rest.len() < 3 { rest = "0$rest" }
+    "${n / 1000}.$rest"
+}
+
+/// foretell TABLE OUT --seizures TABLE
+fn foretell(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let seizures = ""
+    let how = bleeg.Watch {}
+    let draws: u64 = 100
+    let i: u64 = 3
+    while i < a.len() {
+        match a[i] {
+            "--seizures" => { seizures = word(a, i + 1)? },
+            "--ahead" => {
+                let (early, late) = two(a[i], word(a, i + 1)?)?
+                how.early = 60.0 * early
+                how.late = 60.0 * late
+            },
+            "--quiet" => { how.quiet = 3600.0 * above(a, i + 1)? },
+            "--draws" => { draws = whole(a, i + 1, 0, 100000)? },
+            "--seed" => { how.seed = whole(a, i + 1, 0, 9007199254740991)? },
+            _ => fail Wrong { why: "foretell doesn't know ${a[i]}" },
+        }
+        i += 2
+    }
+    if seizures.len() == 0 { fail Wrong { why: "say with --seizures which table holds the start and the end of each, in seconds, in columns called from and to" } }
+    if how.quiet < how.early { fail Wrong { why: "--quiet is in hours and has to reach at least as far as --ahead" } }
+    spare(a[2], [a[1].clone(), seizures.clone()])?
+
+    let t = numbers(a[1])?
+    let from = t.column("from")?
+    let to = t.column("to")?
+    if where_is(t.names, "first") is .Some(_) { fail Wrong { why: "a table with a row per pair can't be used; make one without --pairs" } }
+    let use: Vec<u64> = [k for k in 0..t.names.len() if t.names[k] != "from" && t.names[k] != "to" && t.names[k] != "seconds" && t.names[k] != "window"]
+    if use.len() == 0 { fail Wrong { why: "this table has no measures" } }
+    let wide = t.names.len()
+    let start: Vec<f64> = []
+    let x: Vec<f64> = Vec.with_capacity(t.rows() * use.len())
+    how.length = t.values[to] - t.values[from]
+    for r in 0..t.rows() {
+        let at = t.values[r * wide + from]
+        if !at.is_finite() || !((t.values[r * wide + to] - at - how.length).abs() < 0.001) || !(how.length > 0.0) { fail Wrong { why: "from and to have to be seconds, equally far apart in every row" } }
+        if start.len() > 0 && at < start[start.len() - 1] { fail Wrong { why: "the rows have to be in the order of time" } }
+        // Rows of the same piece are its windows.
+        if start.len() == 0 || at > start[start.len() - 1] { start.push(at) }
+        for k in use { x.push(t.values[r * wide + k]) }
+    }
+    let windows = t.rows() / start.len()
+    for r in 0..t.rows() {
+        if t.rows() % start.len() != 0 || t.values[r * wide + from] != start[r / windows] { fail Wrong { why: "every piece needs the same number of rows" } }
+    }
+    let s = numbers(seizures)?
+    let (begin, over): (u64, u64) = (s.column("from")?, s.column("to")?)
+    let fits: Vec<(f64, f64)> = []
+    for r in 0..s.rows() {
+        let one = (s.values[r * s.names.len() + begin], s.values[r * s.names.len() + over])
+        if !one.0.is_finite() || !(one.1 >= one.0) || !one.1.is_finite() { fail Wrong { why: "row ${r + 1} of $seizures needs the start and the end of a seizure, in seconds" } }
+        fits.push(one)
+    }
+    let f = bleeg.foretell(x, windows, start, fits, how) catch {
+        bleeg.Bad.TooFew => fail Wrong { why: "this needs two or more seizures that come long after the one before, with quiet time ahead of them" },
+        e => fail wrong(e),
+    }
+    let all: Vec<u64> = [k for k in 0..draws]
+    let got = std.tasks.par_map_dynamic(all, 1, { k => f.luck(x, windows, start, how, k) catch { _ => std.f64.NAN } })
+    let chance = got.filter { v => v.is_finite() }
+    let mean = 0.0f64
+    let better = 1.0f64
+    for v in chance {
+        mean += v / chance.len().to_f64()
+        if v >= f.auc - 0.000000000001 { better += 1.0 }
+    }
+
+    let o = std.bytes.Bytes.new()
+    o.push_str("from,to,risk,before\n")
+    for k in 0..start.len() {
+        o.push_str("${start[k]},${start[k] + how.length}")
+        for v in [f.risk[k], f.before[k]] { o.push_str(if v.is_finite() { ",$v" } else { "," }) }
+        o.push_str("\n")
+    }
+    save(a[2], std.bytes.Bytes.into_vec(move o))?
+    let tellers = std.bytes.Bytes.new()
+    tellers.push_str("seizures scored\t${f.seizures}\n")
+    tellers.push_str("score\t${hundredths(f.auc)}\t(0.5 is a coin flip, 1 is perfect)\n")
+    tellers.push_str("warned of\t${hundredths(f.warned)}\tof the seizures, with a quarter of the quiet time under a warning (0.25 is luck)\n")
+    if chance.len() > 0 { tellers.push_str("luck\t${hundredths(mean)}\tis the score of random quiet hours on average, and p = ${hundredths(better / (1.0 + chance.len().to_f64()))} to do as well by luck, from ${chance.len()} draws\n") }
+    tellers.push_str("rivals\t${hundredths(f.recent)}\tfrom the time since the last seizure alone\n")
+    tellers.push_str("\t${hundredths(f.clock)}\tfrom the time of day alone\n")
+    say(tellers.to_str() ?? "")
+}
+
+/// score TABLE
+fn score(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+    let apart: u64 = 7
+    let shifts: u64 = 1000
+    let seed: u64 = 0
+    let i: u64 = 2
+    while i < a.len() {
+        match a[i] {
+            "--apart" => { apart = whole(a, i + 1, 1, 1000000000)? },
+            "--shifts" => { shifts = whole(a, i + 1, 1, 100000000)? },
+            "--seed" => { seed = whole(a, i + 1, 0, 9007199254740991)? },
+            _ => fail Wrong { why: "score doesn't know ${a[i]}" },
+        }
+        i += 2
+    }
+    let t = numbers(a[1])?
+    let (risk, happened): (u64, u64) = (t.column("risk")?, t.column("happened")?)
+    let wide = t.names.len()
+    let s = bleeg.score_forecast([t.values[r * wide + risk] for r in 0..t.rows()], [t.values[r * wide + happened] for r in 0..t.rows()], apart, shifts, seed) catch {
+        bleeg.Bad.TooFew => fail Wrong { why: "a forecast can be scored when there are times with and without an event, and at least twice as many as they are moved apart" },
+        e => fail wrong(e),
+    }
+    let o = std.bytes.Bytes.new()
+    o.push_str("events\t${s.events}\tin ${s.count} times that were scored\n")
+    o.push_str("score\t${hundredths(s.auc)}\t(0.5 is a coin flip, 1 is perfect)\n")
+    o.push_str("caught\t${hundredths(s.caught)}\tof the events in the quarter of the time with the highest risk (0.25 is luck)\n")
+    o.push_str("luck\t${hundredths(s.chance)}\tis the score on average with the events moved, and p = ${hundredths(s.p)} to do as well by luck\n")
+    say(o.to_str() ?? "")
+}

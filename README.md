@@ -5,14 +5,14 @@
 <p align="center">
 <a href="#use-it">Use it</a> ·
 <a href="examples/gallery/README.md">Ten worked examples</a> ·
+<a href="docs/BLOOD.md">Command line and Blood</a> ·
 <a href="docs/API.md">JavaScript and the viewer</a> ·
 <a href="python/README.md">Python</a> ·
-<a href="docs/BLOOD.md">Command line and Blood</a> ·
 <a href="docs/COMPARED.md">Next to MNE</a>
 </p>
 
-Read, show, filter, analyse, convert and de-identify EEG recordings (EDF, EDF+, BDF and BrainVision) and MEG recordings (FIF and CTF, all but de-identifying) in the browser, in Node, in Python, from the
-command line and from Blood. The analyses are power spectra, epochs and averages, t-tests, analysis of variance, cluster tests, effect sizes, head maps and ICA. Recordings from inside the skull (iEEG) have montages along each electrode and high gamma power. The project is
+Read, show, filter, analyse, convert and de-identify EEG recordings (EDF, EDF+, BDF and BrainVision) and MEG recordings (FIF and CTF, all but de-identifying) in the browser, from the
+command line, in Node and from Blood. None of it needs Python, though there is a Python package for those who work there. The analyses are power spectra, epochs and averages, t-tests, analysis of variance, cluster tests, effect sizes, head maps and ICA. Recordings from inside the skull (iEEG) have montages along each electrode and high gamma power. The project is
 laid out like [3Bloodicom](https://github.com/threebdev/3Bloodicom), which does this for DICOM.
 
 <picture>
@@ -41,6 +41,14 @@ build/bleeg bands S001R02.edf closed.csv --channels O1,Oz,O2
 Alpha power at Oz is 233 µV² with open eyes and 2885 µV² with closed eyes. [More examples with their numbers](examples/README.md) show a night by sleep
 stage, an averaged response to tones, and taking blinks out.
 
+For days of recording, `measures` writes down what the brain does piece by piece, and `foretell` tests whether that would have foretold seizures
+([how](docs/BLOOD.md#days-of-recording)):
+
+```
+build/bleeg measures days.edf days.csv --length 60 --every 600
+build/bleeg foretell days.csv risk.csv --seizures seizures.csv
+```
+
 **In JavaScript**, with the folder [`js/dist`](js/dist), in the browser or Node 20 and later:
 
 ```js
@@ -51,7 +59,7 @@ const erp = await recording.average({ events: 'T1', reference: 'average', low: 1
 const clean = await recording.deidentify({ removeNotes: true });        // a Blob without the person
 ```
 
-**In Python** 3.10 and later, where it can hand data over to MNE:
+**In Python** 3.10 and later, if you like, for example to hand data over to MNE:
 
 ```
 pip install "bleeg @ git+https://github.com/alexanderclemen/bleeg#subdirectory=python"
@@ -98,8 +106,8 @@ All [ten worked examples](examples/gallery/README.md) use public recordings and 
 - **MEG** is read from FIF files (Elekta, MEGIN, and whatever MNE wrote) and CTF folders, in fT and fT/cm. The codes on the trigger channel become annotations named by their number,
   channels that the file marks as bad stay out unless you name them, and `mag`, `grad` and `eeg` stand for all good channels of a kind. `--projections` takes out the outside noise that a FIF file
   describes; the viewer does so by itself and says it. [What this can't do](docs/COMPARED.md#limits).
-- **Days of recording** go through `rec.measures()` in Python, which writes 115 numbers per piece about rhythms, spikes, ripples and how lines go together, and
-  goes on where it stopped. [What it measures](python/README.md#days-of-recording).
+- **Days of recording** go through `bleeg measures`, which writes 58 numbers per channel and 57 for all together, for every piece, about rhythms, spikes, ripples and how lines go together, and
+  goes on where it stopped. [What it measures](docs/BLOOD.md#days-of-recording).
 - **Interrupted recordings** (EDF+D, breaks in BrainVision, FIF and CTF) are read with their pauses. All times count recorded signal only. No filter, spectrum
   segment or epoch runs across a pause.
 - **De-identifying** (EDF and BDF only) clears patient, staff, equipment and date in the header, keeps the time of day, and drops anything behind the last record. Annotations stay unless you remove

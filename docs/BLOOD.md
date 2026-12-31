@@ -20,6 +20,7 @@ each function are the reference.
 | `stats.blood`, `effect.blood`, `anova.blood` | `t_test`, `fdr`, `cluster_test`; `effects`; `anova`, `anova_clusters` |
 | `measures.blood` | many measures of a long recording at once: `measure`, `measure_names` |
 | `tangents.blood` | a line against its own past and its rhythms against each other: `tangents` |
+| `forecast.blood` | whether measures foretell seizures, and how good a forecast is: `foretell`, `score_forecast` |
 | `ica.blood` | independent components: `ica` |
 | `places.blood`, `topography.blood` | electrode places, `neighbours`, and maps of the head: `topography` |
 | `picture.blood` | a page as SVG: `Recording.svg` |
@@ -64,6 +65,51 @@ gives each kind its limit. The sensors have no standard places, so `map` and its
 
 Of a BrainVision recording name the `.vhdr`; the other two files have to lie beside it under the names that it gives. A recording has to be a real file, not a pipe. [Examples with their results](../examples/README.md)
 
+### Days of recording
+
+`measures` goes through a long recording piece by piece, on all processors, and writes one row for each piece: what all channels share, then 58 measures of every channel.
+
+```
+bleeg measures days.edf days.csv --length 60 --every 600
+```
+
+This looks at one minute out of ten. Finished pieces are kept in `days.csv.part` until the table is complete, so when a run stops, repeat the same line and it goes on where it was.
+Every channel is set against the average of all chosen ones; `--reference none` leaves them as they are. No piece runs across a pause.
+
+| Name | What it tells |
+|---|---|
+| `delta_db`, … `ripple_db` | power in seven bands, in dB of 1 µV²/Hz: the usual ones and, away from the mains, 53–97 Hz (`high`) and 103–145 Hz (`ripple`); at 60 Hz mains 63–117 and 123–175 |
+| `…_spread_db`, `…_persistence` | how much it changes from second to second, and how much one second is like the next |
+| `delta_with_theta`, … | whether two bands of a line rise and fall together |
+| `slope`, `memory_ms` | how steeply power falls with frequency, and how long the signal stays like itself |
+| `line_length`, `skewness`, `kurtosis`, `irreversibility`, `disorder_8ms`, `disorder_31ms` | shape of the waves |
+| `spikes`, `large_spikes`, `ripples`, `spindles` | short events per minute, those that stand 6, 10, 5 and 3 times above the usual size of their band. Artefacts count too |
+| `delta_phase_high`, `theta_phase_high`, `slow_phase_spindle`, `slow_phase_high` | how far fast activity keeps to a phase of slow waves |
+| `…_power_together`, `…_coherence`, `correlation`, `…_dimensions` | what lines share, on average over all pairs, and in how many independent directions |
+| `spike_moments`, `spike_spread`, … | sharp events of all lines pooled: how often, and over what share of the lines |
+
+`--pairs` writes a row for every two channels instead. `--tangents` writes what helped win the
+[seizure prediction contest of Melbourne University](https://github.com/epilepsyecosystem/1stplace_notsorandomanymore): every 20 seconds, how each channel goes on from
+its own past and how its rhythms go together, as logarithms of matrices, so that differences between them can be added up.
+
+`foretell` asks whether such a table, with or without `--tangents`, would have foretold the seizures of one person. `seizures.csv` has the columns `from` and `to`, in seconds of recorded time:
+
+```
+bleeg foretell days.csv risk.csv --seizures seizures.csv
+```
+
+After each seizure it learns a rule from everything up to then and uses it until the next, so it needs two or more seizures that come long after the one before. The terminal shows
+the score (0.5 is a coin flip), what random quiet hours reach in place of those before seizures, and what the time since the last seizure and the time of day tell without any
+EEG. A predictor is of use when it beats all of these. `risk.csv` has the risk that was told for each piece. On 1,000 made-up people without any sign, p was 0.05 or less in 2.6 %.
+
+`score` judges any other forecast, such as a risk for each day. Its table needs the columns `risk` and `happened`, with a row for every day, and empty fields where nothing is known:
+
+```
+bleeg score days.csv
+```
+
+For luck it moves the events in a circle by seven rows or more. Of a forecast that rises and falls like clockwork p can't become small, since events moved by a whole cycle fit it again.
+
 ## Building
 
 Blood 0.0.28 and clang with wasm-ld. On Ubuntu:
@@ -91,4 +137,4 @@ pytest python/tests                          # the Python package, after pip ins
 
 The viewer's tests need `playwright-core` and a Chromium, and the outside checks need Python; they say how at the top:
 [`js/test/viewer.test.mjs`](../js/test/viewer.test.mjs), and the `compare_*.py` in
-[`tests`](../tests). Whole questions on public recordings, answered by MNE and by bleeg, are in [`demos`](../demos).
+[`tests`](../tests). `compare_forecast.py` sets `measures`, `foretell` and `score` against the Python package. Whole questions on public recordings, answered by MNE and by bleeg, are in [`demos`](../demos).

@@ -1,0 +1,437 @@
+namespace bleeg
+
+// Whether measures of a long recording tell of seizures ahead, and how good a forecast is. Everything is learned from the
+// past alone, and everything is set against luck.
+
+const HOUR: f64 = 3600.0
+
+/// From 1, with the mean rank for equal values.
+priv fn ranks(x: [f64]) -> Vec<f64> {
+    let order: Vec<u64> = [i for i in 0..x.len()]
+    order.sort_by { a, b => if x[a] < x[b] { .Less } else if x[a] > x[b] { .Greater } else { .Equal } }
+    let out: Vec<f64> = Vec.filled(x.len(), 0.0)
+    let i: u64 = 0
+    while i < order.len() {
+        let end = i + 1
+        while end < order.len() && x[order[end]] == x[order[i]] { end += 1 }
+        for k in i..end { out[order[k]] = (i + 1 + end).to_f64() / 2.0 }
+        i = end
+    }
+    out
+}
+
+/// How often a time with an event has a higher risk than one without; NaN when there are only times of one kind.
+priv fn ahead_of(risk: [f64], hit: [bool]) -> f64 {
+    let n = 0.0f64
+    let sum = 0.0f64
+    let r = ranks(risk)
+    for i in 0..hit.len() {
+        if hit[i] {
+            n += 1.0
+            sum += r[i]
+        }
+    }
+    let rest = hit.len().to_f64() - n
+    if n == 0.0 || rest == 0.0 { return std.f64.NAN }
+    (sum - n * (n + 1.0) / 2.0) / (n * rest)
+}
+
+/// The value below which this share of the numbers lies, in a straight line between the two nearest.
+priv fn share_below(x: [f64], share: f64) -> f64 {
+    let s: Vec<f64> = [v for v in x]
+    s.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    let at = share * (s.len() - 1).to_f64()
+    let i = at.floor().to_u64()
+    if i + 1 >= s.len() { return s[s.len() - 1] }
+    s[i] + (at - i.to_f64()) * (s[i + 1] - s[i])
+}
+
+/// The first `many` of `n` numbers in a random order. `from` is where in the row of random numbers to start.
+@overflow(wrap)
+priv fn some_of(n: u64, many: u64, seed: u64, from: u64) -> Vec<u64> {
+    let all: Vec<u64> = [i for i in 0..n]
+    let most = std.num.min(many, n)
+    for i in 0..most {
+        let j = i + std.rand.splitmix_word(seed, from + i) % (n - i)
+        let v = all[i]
+        all[i] = all[j]
+        all[j] = v
+    }
+    all.truncate(most)
+    all
+}
+
+/// How well a forecast did, next to what it would have reached by luck.
+pub struct ForecastScore {
+    /// How often a time with an event had a higher risk than one without: 0.5 is a coin flip, 1 is perfect.
+    pub auc: f64
+    /// The share of events that fell into the quarter of the time with the highest risk; 0.25 is luck.
+    pub caught: f64
+    /// What the forecast reaches on average when the events are moved against it, and the chance to do as well as it did.
+    pub chance: f64
+    pub p: f64
+    /// Times with an event, and times in all, that were scored.
+    pub events: u64
+    pub count: u64
+}
+
+/// Score a forecast for one stretch of time after another, such as days, of one person: the risk that was told, and a
+/// number above 0 where an event came. Times where either is NaN aren't scored. For luck the events are moved in a circle
+/// by `apart` steps or more, at most `shifts` times, so that events that come in groups stay in groups. Of a forecast that
+/// rises and falls like clockwork p can't become small, since events moved by a whole cycle fit it again.
+pub fn score_forecast(risk: [f64], happened: [f64], apart: u64, shifts: u64, seed: u64) -> ForecastScore fails { Bad } {
+    let n = risk.len()
+    if happened.len() != n || apart < 1 || shifts < 1 { fail Bad.BadShape }
+    if n < 2 || apart > n / 2 { fail Bad.TooFew }
+    let told: Vec<f64> = []
+    let hit: Vec<bool> = []
+    for i in 0..n {
+        if risk[i].is_nan() || !happened[i].is_finite() { continue }
+        told.push(risk[i])
+        hit.push(happened[i] > 0.0)
+    }
+    let auc = ahead_of(told, hit)
+    if auc.is_nan() { fail Bad.TooFew }
+    let line = share_below(told, 0.75)
+    let events: u64 = 0
+    let caught = 0.0f64
+    for i in 0..hit.len() {
+        if !hit[i] { continue }
+        events += 1
+        if told[i] > line { caught += 1.0 }
+    }
+    let sum = 0.0f64
+    let many = 0.0f64
+    let better = 0.0f64
+    for k in some_of(n - 2 * apart + 1, shifts, seed, 0) {
+        // Moved on the calendar, so that gaps stay where they were.
+        let r: Vec<f64> = []
+        let h: Vec<bool> = []
+        for i in 0..n {
+            let v = happened[(i + n - apart - k) % n]
+            if risk[i].is_nan() || !v.is_finite() { continue }
+            r.push(risk[i])
+            h.push(v > 0.0)
+        }
+        let a = ahead_of(r, h)
+        if a.is_nan() { continue }
+        sum += a
+        many += 1.0
+        if a >= auc - 0.000000000001 { better += 1.0 }
+    }
+    if many == 0.0 { fail Bad.TooFew }
+    ForecastScore { auc, caught: caught / events.to_f64(), chance: sum / many, p: (1.0 + better) / (1.0 + many), events, count: hit.len() }
+}
+
+/// What `foretell` looks at and how, all times in seconds.
+pub struct Watch {
+    /// How long each piece lasts.
+    pub length: f64 = 60.0
+    /// A piece counts as before a seizure when all of it lies between these times ahead of it.
+    pub early: f64 = 3600.0
+    pub late: f64 = 300.0
+    /// A piece is quiet when it is further than this from all seizures. Seizures that follow another within that time aren't scored.
+    pub quiet: f64 = 14400.0
+    pub seed: u64 = 0
+}
+
+/// A predictor that learned from the past only, and how it did.
+pub struct Foretold {
+    /// The risk of each piece as told before anything after it was known; NaN until enough was there to learn from.
+    pub risk: Vec<f64>
+    /// For each piece 1 in the time before a seizure, 0 far from all, NaN for what isn't scored.
+    pub before: Vec<f64>
+    /// How often a piece before a seizure had a higher risk than a quiet one: 0.5 is a coin flip.
+    pub auc: f64
+    /// The share of seizures warned of when a quarter of the quiet time is under a warning.
+    pub warned: f64
+    /// How many seizures could be scored; the first ones are only there to learn from.
+    pub seizures: u64
+    /// What needs no brain signal, scored on the same pieces: how short ago the last seizure was, and the hours at which
+    /// seizures came so far. A predictor is of use when it beats them.
+    pub recent: f64
+    pub clock: f64
+    // What `luck` needs again.
+    leads: Vec<f64>
+    /// Pieces that hold any value, and those of them that are quiet.
+    there: Vec<bool>
+    calm: Vec<bool>
+    which: Vec<i64>
+}
+
+/// Measures of one piece of time after another: pieces × windows × measures. Of the windows of a piece the most alarming counts.
+struct Watched {
+    x: [f64]
+    start: [f64]
+    windows: u64
+    wide: u64
+    how: Watch
+}
+
+/// The weights b that make |a b - y|² + penalty |b|² smallest, for a matrix of `wide` columns, by conjugate gradients. The
+/// penalty is strong, so a few dozen rounds are enough where solving at once would need the square of the matrix.
+priv fn ridge(a: [f64], wide: u64, y: [f64], penalty: f64) -> Vec<f64> {
+    let rows = y.len()
+    let b: Vec<f64> = Vec.filled(wide, 0.0)
+    let r: Vec<f64> = Vec.filled(wide, 0.0)
+    for i in 0..rows { add(mut r.items.slice_mut(0, wide), y[i], a[i * wide..(i + 1) * wide]) }
+    let d = r.clone()
+    let size = dot(r, r)
+    let enough = size * 0.000000000000000000000001
+    for _ in 0..1000u64 {
+        if !(size > enough) { break }
+        let next: Vec<f64> = [penalty * v for v in d]
+        let curve = penalty * dot(d, d)
+        for i in 0..rows {
+            let row = a[i * wide..(i + 1) * wide]
+            let q = dot(row, d)
+            curve += q * q
+            add(mut next.items.slice_mut(0, wide), q, row)
+        }
+        let step = size / curve
+        add(mut b.items.slice_mut(0, wide), step, d)
+        add(mut r.items.slice_mut(0, wide), 0.0 - step, next)
+        let now = dot(r, r)
+        let keep = now / size
+        for i in 0..wide { d[i] = r[i] + keep * d[i] }
+        size = now
+    }
+    b
+}
+
+struct Scale {
+    mean: Vec<f64>
+    size: Vec<f64>
+}
+
+/// How unusual a value of a measure is. What is missing counts as average.
+priv fn Scale.of(s: Scale, v: f64, c: u64) -> f64 { if v.is_finite() { std.f64.max(std.f64.min((v - s.mean[c]) / s.size[c], 8.0), -8.0) } else { 0.0 } }
+
+/// A straight-line rule with a strong penalty, learned from the pieces `from`, of which `hit` came before a seizure, both
+/// kinds weighing the same. Gives the risk of the pieces `to`.
+priv fn learn(w: Watched, from: Vec<u64>, hit: Vec<bool>, to: Vec<u64>) -> Vec<f64> {
+    let rows = from.len() * w.windows
+    let each = w.windows * w.wide
+    let many: Vec<f64> = Vec.filled(w.wide, 0.0)
+    let mean: Vec<f64> = Vec.filled(w.wide, 0.0)
+    let size: Vec<f64> = Vec.filled(w.wide, 0.0)
+    for square in [false, true] {
+        for p in from {
+            for k in 0..each {
+                let v = w.x[p * each + k]
+                let c = k % w.wide
+                if !v.is_finite() { continue }
+                if square { size[c] += (v - mean[c]) * (v - mean[c]) } else {
+                    many[c] += 1.0
+                    mean[c] += v
+                }
+            }
+        }
+        for c in 0..w.wide {
+            let n = std.f64.max(many[c], 1.0)
+            if square { size[c] = (size[c] / n).sqrt() } else { mean[c] = mean[c] / n }
+        }
+    }
+    // Measures that are often missing or always the same tell nothing.
+    let use: Vec<u64> = [c for c in 0..w.wide if many[c] > 0.9 * rows.to_f64() && size[c] > 0.000000000001 * mean[c].abs()]
+    let k = use.len()
+    if k == 0 { return Vec.filled(to.len(), 0.0) }
+    let scale = Scale { mean, size }
+    let hits = hit.filter { h => h }.len().to_f64()
+    let weights: Vec<f64> = [0.5 / (if h { hits } else { hit.len().to_f64() - hits }) / w.windows.to_f64() for h in hit]
+    let middle: Vec<f64> = Vec.filled(k, 0.0)
+    let a: Vec<f64> = Vec.with_capacity(rows * k)
+    let y: Vec<f64> = Vec.with_capacity(rows)
+    for i in 0..from.len() {
+        for q in 0..w.windows {
+            for j in 0..k {
+                let v = scale.of(w.x[(from[i] * w.windows + q) * w.wide + use[j]], use[j])
+                middle[j] += weights[i] * v
+                a.push(v)
+            }
+        }
+    }
+    for i in 0..rows {
+        let root = weights[i / w.windows].sqrt()
+        for j in 0..k { a[i * k + j] = (a[i * k + j] - middle[j]) * root }
+        y.push(if hit[i / w.windows] { root } else { 0.0 - root })
+    }
+    let b = ridge(a, k, y, 0.3 * dot(a, a) / rows.to_f64() + 0.000000000001)
+    let out: Vec<f64> = []
+    for p in to {
+        let most = std.f64.NEG_INFINITY
+        for q in 0..w.windows {
+            let sum = 0.0f64
+            for j in 0..k { sum += b[j] * (scale.of(w.x[(p * w.windows + q) * w.wide + use[j]], use[j]) - middle[j]) }
+            most = std.f64.max(most, sum)
+        }
+        out.push(most)
+    }
+    out
+}
+
+/// Learn anew after every seizure, from what was there by then, and tell the risk until the next one.
+priv fn walk(w: Watched, known: Vec<f64>, which: Vec<i64>, quiet: Vec<bool>) -> Vec<f64> {
+    let risk: Vec<f64> = Vec.filled(w.start.len(), std.f64.NAN)
+    for j in 0..known.len() {
+        let from: Vec<u64> = []
+        let hit: Vec<bool> = []
+        let to: Vec<u64> = []
+        let hits: u64 = 0
+        for i in 0..w.start.len() {
+            let mine = which[i]
+            if w.start[i] + w.how.length <= known[j] + 0.000001 && (quiet[i] || mine >= 0 && mine <= j.to_i64()) {
+                from.push(i)
+                hit.push(mine >= 0)
+                if mine >= 0 { hits += 1 }
+            }
+            if w.start[i] > known[j] && (j + 1 == known.len() || w.start[i] <= known[j + 1]) && (quiet[i] || mine > j.to_i64()) { to.push(i) }
+        }
+        if hits < 1 || from.len() - hits < 8 || to.len() == 0 { continue }
+        let got = learn(w, from, hit, to)
+        for i in 0..to.len() { risk[to[i]] = got[i] }
+    }
+    risk
+}
+
+/// The share of right orders, the share of seizures warned of, and how many seizures were scored; 0 when nothing could be.
+priv fn judge(risk: Vec<f64>, which: Vec<i64>, quiet: Vec<bool>) -> (f64, f64, u64) {
+    let told: Vec<f64> = []
+    let hit: Vec<bool> = []
+    let calm: Vec<f64> = []
+    let last: i64 = -1
+    for i in 0..risk.len() {
+        if !risk[i].is_finite() { continue }
+        if quiet[i] { calm.push(risk[i]) }
+        if quiet[i] || which[i] >= 0 {
+            told.push(risk[i])
+            hit.push(which[i] >= 0)
+            last = std.num.max(last, which[i])
+        }
+    }
+    let auc = ahead_of(told, hit)
+    if auc.is_nan() || calm.len() == 0 { return (std.f64.NAN, std.f64.NAN, 0) }
+    let line = share_below(calm, 0.75)
+    let each: Vec<Vec<f64>> = [[] for _ in 0..(last + 1).to_u64()]
+    for i in 0..risk.len() {
+        if risk[i].is_finite() && which[i] >= 0 { each[which[i].to_u64()].push(risk[i]) }
+    }
+    let count: u64 = 0
+    let warned = 0.0f64
+    for e in each {
+        if e.len() == 0 { continue }
+        count += 1
+        if share_below(e, 0.5) > line { warned += 1.0 }
+    }
+    (auc, warned / count.to_f64(), count)
+}
+
+/// Is a piece inside the time before something at `at`?
+priv fn Watched.ahead(w: Watched, i: u64, at: f64) -> bool { w.start[i] >= at - w.how.early - 0.000001 && w.start[i] + w.how.length <= at - w.how.late + 0.000001 }
+
+priv fn watched(x: [f64], windows: u64, start: [f64], how: Watch) -> Watched from { x, start } fails { Bad } {
+    let n = start.len()
+    if n == 0 || windows == 0 || x.len() == 0 || x.len() % (n * windows) != 0 { fail Bad.BadShape }
+    for i in 0..n {
+        if !start[i].is_finite() || i > 0 && start[i] < start[i - 1] { fail Bad.BadShape }
+    }
+    if !(how.early > how.late) || !(how.late >= 0.0) || !(how.quiet >= how.early) || !how.quiet.is_finite() || !(how.length > 0.0) || !how.length.is_finite() { fail Bad.BadShape }
+    Watched { x, start, windows, wide: x.len() / (n * windows), how: how.clone() }
+}
+
+/// Would these values have foretold the seizures of one person? `x` is pieces × windows × measures, `start` when each piece
+/// begins, in order, and `seizures` start and end of every one, in seconds. After each seizure a simple rule is learned
+/// from everything up to then, and used until the next. What isn't finite counts as missing.
+pub fn foretell(x: [f64], windows: u64, start: [f64], seizures: Vec<(f64, f64)>, how: Watch) -> Foretold fails { Bad } {
+    let w = watched(x, windows, start, how)?
+    let n = start.len()
+    let fits = seizures.clone()
+    for (a, b) in fits {
+        if !a.is_finite() || !b.is_finite() || b < a { fail Bad.BadShape }
+    }
+    fits.sort_by { p, q => if p.0 < q.0 { .Less } else if p.0 > q.0 { .Greater } else { .Equal } }
+    let leads: Vec<f64> = []
+    let ended = std.f64.NEG_INFINITY
+    for (a, b) in fits {
+        if a - ended >= how.quiet { leads.push(a) }
+        ended = std.f64.max(ended, b)
+    }
+    let each = x.len() / n
+    let there: Vec<bool> = [x[i * each..(i + 1) * each].any { v => v.is_finite() } for i in 0..n]
+    let calm = there.clone()
+    let which: Vec<i64> = Vec.filled(n, -1i64)
+    for i in 0..n {
+        for (a, b) in fits { calm[i] = calm[i] && (start[i] + how.length < a - how.quiet || start[i] > b + how.quiet) }
+        for j in 0..leads.len() {
+            if there[i] && w.ahead(i, leads[j]) { which[i] = j.to_i64() }
+        }
+    }
+    let risk = walk(w, leads, which, calm)
+    let (auc, warned, count): (f64, f64, u64) = judge(risk, which, calm)
+    if count == 0 { fail Bad.TooFew }
+
+    let hit: Vec<bool> = []
+    let since: Vec<f64> = []
+    let hours: Vec<f64> = []
+    for i in 0..n {
+        if !risk[i].is_finite() || !calm[i] && which[i] < 0 { continue }
+        hit.push(which[i] >= 0)
+        let last = std.f64.NEG_INFINITY
+        let like = 0.0f64
+        let past = 0.0f64
+        for (a, b) in fits {
+            if a > start[i] { break }
+            last = std.f64.max(last, b)
+            past += 1.0
+            like += (2.0 * (std.f64.TAU * (start[i] - a) / HOUR / 24.0).cos()).exp()
+        }
+        since.push(last - start[i])
+        hours.push(like / past)
+    }
+    let before: Vec<f64> = [if which[i] >= 0 { 1.0 } else if calm[i] { 0.0 } else { std.f64.NAN } for i in 0..n]
+    Foretold { risk, before, auc, warned, seizures: count, recent: ahead_of(since, hit), clock: ahead_of(hours, hit), leads, there, calm, which }
+}
+
+/// What the same predictor reaches when random quiet hours stand in for those before seizures: draw number `k`, always the
+/// same for one seed. NaN when nothing could be scored. The other arguments are those of `foretell`.
+pub fn Foretold.luck(f: Foretold, x: [f64], windows: u64, start: [f64], how: Watch, k: u64) -> f64 fails { Bad } {
+    let w = watched(x, windows, start, how)?
+    let n = start.len()
+    if f.calm.len() != n { fail Bad.BadShape }
+    let free = f.calm.clone()
+    let put: Vec<(f64, Vec<u64>)> = []
+    let seed = std.rand.splitmix_word(how.seed, k)
+    let used: u64 = 0
+    for j in 0..f.leads.len() {
+        if !f.which.contains(j.to_i64()) { continue }
+        // Around the same time, so that what changes over the days stays the same; elsewhere when nothing there was quiet.
+        let low = if j > 0 { f.leads[j - 1] } else { std.f64.NEG_INFINITY }
+        let high = if j + 1 < f.leads.len() { f.leads[j + 1] } else { std.f64.INFINITY }
+        let found = false
+        for near in [true, false] {
+            if found { break }
+            let some: Vec<u64> = [i for i in 0..n if free[i] && (!near || start[i] > low && start[i] + how.length < high)]
+            let tries = some_of(some.len(), 50, seed, used)
+            used += 50
+            for t in tries {
+                let end = start[some[t]] + how.length + how.late
+                let lies: Vec<u64> = [i for i in 0..n if f.there[i] && w.ahead(i, end)]
+                if lies.len() == 0 || lies.any({ i => !free[i] }) { continue }
+                for i in 0..n { free[i] = free[i] && (start[i] + how.length < end - 2.0 * how.early || start[i] > end + how.early) }
+                put.push((end, lies))
+                found = true
+                break
+            }
+        }
+    }
+    put.sort_by { p, q => if p.0 < q.0 { .Less } else if p.0 > q.0 { .Greater } else { .Equal } }
+    let fake: Vec<i64> = Vec.filled(n, -1i64)
+    let rest = f.calm.clone()
+    for j in 0..put.len() {
+        for i in put[j].1 { fake[i] = j.to_i64() }
+        // As much time around it stays out as around a real one. What comes right after resembles what was just learned,
+        // so with it luck would seem worse than it is.
+        for i in 0..n { rest[i] = rest[i] && (start[i] + how.length < put[j].0 - how.quiet || start[i] > put[j].0 + how.quiet) }
+    }
+    judge(walk(w, [p.0 for p in put], fake, rest), fake, rest).0
+}

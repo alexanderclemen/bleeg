@@ -77,7 +77,7 @@ fn dot(a: [f64], b: [f64]) -> f64 {
 
 /// y += by * x
 @overflow(wrap)
-priv fn add(mut y: [f64], by: f64, x: [f64]) {
+fn add(mut y: [f64], by: f64, x: [f64]) {
     let n = std.num.min(y.len(), x.len())
     let b = std.simd.f64x4.splat(by)
     let i: u64 = 0

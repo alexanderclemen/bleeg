@@ -1,0 +1,75 @@
+namespace bleeg
+
+priv fn any_number(i: u64) -> f64 { (std.rand.splitmix_word(5, i) >> 11).to_f64() / 9007199254740992.0 - 0.5 }
+
+/// Four days in pieces of a minute, one every ten, with a seizure every 19 hours and three measures that rise ahead of them.
+priv fn days(sign: f64) -> (Vec<f64>, Vec<f64>, Vec<(f64, f64)>) {
+    let start: Vec<f64> = [600.0 * i.to_f64() for i in 0..576u64]
+    let fits: Vec<(f64, f64)> = [(68400.0 * j.to_f64(), 68400.0 * j.to_f64() + 60.0) for j in 1..6u64]
+    let x: Vec<f64> = []
+    for i in 0..start.len() {
+        let near = fits.any { f => start[i] < f.0 && start[i] >= f.0 - 3600.0 }
+        for k in 0..3u64 { x.push(any_number(3 * i + k) + (if near { sign } else { 0.0 })) }
+    }
+    (x, start, fits)
+}
+
+test "a sign ahead of seizures is found, and luck doesn't reach it" {
+    let (x, start, fits) = days(0.8)
+    let f = foretell(x, 1, start, fits, Watch {}) catch { _ => { assert false; return } }
+    assert f.auc > 0.95
+    assert f.warned == 1.0
+    assert f.seizures == 4
+    assert f.auc > f.recent && f.auc > f.clock
+    for i in 0..start.len() {
+        if start[i] <= fits[0].0 { assert f.risk[i].is_nan() }
+    }
+    for k in 0..3u64 {
+        let a = f.luck(x, 1, start, Watch {}, k) catch { _ => 1.0 }
+        assert a < 0.9
+        assert a == (f.luck(x, 1, start, Watch {}, k) catch { _ => 2.0 })
+    }
+}
+
+test "the future changes nothing that was told before it" {
+    let (x, start, fits) = days(0.4)
+    let f = foretell(x, 1, start, fits, Watch {}) catch { _ => { assert false; return } }
+    let y = x.clone()
+    for i in 0..start.len() {
+        if start[i] > fits[3].0 { for k in 0..3u64 { y[3 * i + k] = 100.0 * any_number(9000 + 3 * i + k) } }
+    }
+    let g = foretell(y, 1, start, fits, Watch {}) catch { _ => { assert false; return } }
+    for i in 0..start.len() {
+        if start[i] <= fits[3].0 { assert f.risk[i] == g.risk[i] || f.risk[i].is_nan() && g.risk[i].is_nan() }
+    }
+}
+
+test "what is missing or never changes does no harm, and wrong questions are refused" {
+    let (x, start, fits) = days(0.8)
+    let y: Vec<f64> = []
+    for i in 0..start.len() {
+        for k in 0..3u64 { y.push(if i % 50 == 0 { std.f64.NAN } else if i == 7 { std.f64.INFINITY } else { x[3 * i + k] }) }
+        y.push(3.0)
+        y.push(std.f64.NAN)
+    }
+    assert (foretell(y, 1, start, fits, Watch {}) catch { _ => { assert false; return } }).auc > 0.95
+    assert (try foretell(x, 1, start, [fits[0]], Watch {})) is .Err(.TooFew)
+    assert (try foretell(x, 1, start, [], Watch {})) is .Err(.TooFew)
+    assert (try foretell(x, 1, start, fits, Watch { early: 60.0 })) is .Err(.BadShape)
+    assert (try foretell(x, 5, start, fits, Watch {})) is .Err(.BadShape)
+    assert (try foretell(x, 1, start, [(5.0, 1.0)], Watch {})) is .Err(.BadShape)
+}
+
+test "a forecast is scored next to luck" {
+    let risk: Vec<f64> = [any_number(i) for i in 0..200u64]
+    let happened: Vec<f64> = [if r > 0.35 { 1.0 } else { 0.0 } for r in risk]
+    let s = score_forecast(risk, happened, 7, 50, 0) catch { _ => { assert false; return } }
+    assert s.auc == 1.0 && s.caught == 1.0 && s.count == 200
+    assert s.p == 1.0 / 51.0
+    assert (s.chance - 0.5).abs() < 0.1
+    let same: Vec<f64> = Vec.filled(200, 2.0)
+    assert (score_forecast(same, happened, 7, 50, 0) catch { _ => { assert false; return } }).auc == 0.5
+    assert (try score_forecast(risk, same, 7, 50, 0)) is .Err(.TooFew)
+    assert (try score_forecast(risk, happened, 101, 50, 0)) is .Err(.TooFew)
+    assert (try score_forecast(risk, [1.0], 7, 50, 0)) is .Err(.BadShape)
+}
