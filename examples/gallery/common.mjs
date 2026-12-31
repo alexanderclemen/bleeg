@@ -88,8 +88,9 @@ export function save(svg, name) {
   writeFileSync(`${FIGURES}${name}.svg`, svg);
 }
 /** A map of the head on the same dark ground as the other figures. The colours of the map itself stay. */
-export const saveMap = (svg, name) => save(svg.replaceAll('fill="#fff"', `fill="${PAPER}"`).replaceAll('fill="#1b1e23"', `fill="${INK}"`).replaceAll('stroke="#1b1e23" stroke-width', `stroke="${INK}" stroke-width`)
-  .replaceAll('<g stroke="#fff"', `<g fill="${PAPER}" stroke="#fff"`).replaceAll('font-family="sans-serif"', `font-family="${FONT}"`).replaceAll('font-size="14.0"', 'font-size="11"'), name);
+const dark = svg => svg.replaceAll('fill="#fff"', `fill="${PAPER}"`).replaceAll('fill="#1b1e23"', `fill="${INK}"`).replaceAll('stroke="#1b1e23" stroke-width', `stroke="${INK}" stroke-width`)
+  .replaceAll('<g stroke="#fff"', `<g fill="${PAPER}" stroke="#fff"`).replaceAll('font-family="sans-serif"', `font-family="${FONT}"`).replaceAll('font-size="14.0"', 'font-size="11"');
+export const saveMap = (svg, name) => save(dark(svg), name);
 
 const FONT = 'JetBrains Mono,ui-monospace,Menlo,Consolas,monospace';
 const text = s => String(s).replaceAll('&', '&amp;').replaceAll('<', '&lt;');
@@ -144,5 +145,22 @@ export function figure(panels, { ylabel, legend, width = 720, height = 340 }) {
     const long = Math.max(...named.map(d => d.label.length)) * 7.3 + 40, x = legend.includes('left') ? left + 12 : width - 16 - long, y = legend.includes('top') ? top + 14 : top + tall - 14 - 21 * (named.length - 1);
     named.forEach((d, i) => out.push(`<path d="M${f(x)} ${y + 21 * i}h26" stroke="${d.color}" stroke-width="3" stroke-linecap="round"/><text x="${f(x + 36)}" y="${y + 21 * i + 4}" fill="${INK}">${text(d.label)}</text>`));
   }
+  return out.join('\n') + '\n</svg>\n';
+}
+
+/** The colours of the maps: blue below 0, white at 0, red above; `v` from -1 to 1. */
+const shade = v => `#${(v < 0 ? [33, 102, 172] : [178, 24, 43]).map(c => Math.round(247 + Math.min(1, Math.abs(v)) * (c - 247)).toString(16).padStart(2, '0')).join('')}`;
+/** Maps of the head, { svg, title }, in two rows, and below them a heatmap with a row for each name in `groups` and a column per second from `start` on. `marks` are times with a line. */
+export function spread(maps, lines, { groups, start, limit, marks, xlabel, title }) {
+  const width = 720, left = 82, tall = 14, between = 7, half = maps.length / 2, each = (width - 24) / half, wide = width - left - 14, f = v => +v.toFixed(2);
+  const [w, h] = maps[0].svg.match(/width="([\d.]+)" height="([\d.]+)"/).slice(1).map(Number), high = each * h / w + 16, top = 60 + 2 * high + 20;
+  const rows = groups.flatMap((g, k) => g.map((name, i) => ({ name, y: top + groups.slice(0, k).reduce((s, q) => s + q.length * tall + between, 0) + i * tall }))), end = rows.at(-1).y + tall, height = end + 54;
+  const many = lines[0].length, one = wide / many, X = t => left + (t - start) * one;
+  const out = [`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${f(height)}" width="${width}" height="${f(height)}" font-family="${FONT}" font-size="12"><rect width="100%" height="100%" fill="${PAPER}"/><text x="12" y="25" fill="${INK}" font-size="13">${text(title)}</text>`];
+  maps.forEach(({ svg, title }, k) => out.push(dark(svg).replace(/<svg [^>]*>/, `<svg x="${f(12 + k % half * each)}" y="${f(60 + Math.floor(k / half) * high)}" width="${f(each)}" height="${f(high - 16)}" viewBox="0 0 ${w} ${h}" fill="${INK}">`), `<text x="${f(12 + (k % half + .5) * each)}" y="${f(58 + Math.floor(k / half) * high)}" fill="${INK}" text-anchor="middle">${text(title)}</text>`));
+  out.push(`<g fill="${SOFT}" text-anchor="end" font-size="11">${rows.map(r => `<text x="${left - 8}" y="${f(r.y + 11)}">${text(r.name)}</text>`).join('')}</g><g shape-rendering="crispEdges">`);
+  lines.forEach((l, r) => l.forEach((v, i) => out.push(`<path d="M${f(left + i * one)} ${f(rows[r].y)}h${f(one + .1)}v${tall}h-${f(one + .1)}z" fill="${shade(v / limit)}"/>`)));
+  out.push('</g>', ...marks.map(t => `<path d="M${f(X(t))} ${f(top - 7)}V${f(end + 5)}" stroke="${RED}" stroke-width="2"/>`));
+  out.push(`<g fill="${SOFT}" text-anchor="middle">${ticks([start, start + many], 9).map(t => `<text x="${f(X(t))}" y="${f(end + 19)}">${t}</text>`).join('')}<text x="${left + wide / 2}" y="${f(end + 41)}">${text(xlabel)}</text></g>`);
   return out.join('\n') + '\n</svg>\n';
 }
