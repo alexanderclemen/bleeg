@@ -1,0 +1,346 @@
+namespace bleeg
+
+// Decoding: can single trials tell which of two events they belong to? A linear discriminant learns from four fifths of the
+// trials and judges the last fifth, five times. How well it does is the share of all pairs, one trial of each event, that
+// it puts in the right order (the area under the ROC curve): a half is luck, 1 is always right.
+
+pub const FOLDS: u64 = 5
+/// Of a covariance, how much is shared out evenly over all lines, so that it can be turned around.
+const EVENED: f64 = 0.05
+
+/// The trials, in order of time, and which are of the second event.
+pub struct Sides {
+    pub second: Vec<bool>
+    /// The fifth of each trial. Fifths are stretches of the recording, so that slow drifts don't pass from one to another.
+    pub fold: Vec<u64>
+    /// Tries × trials, 1 where a trial is of the second event: the truth first, then shuffled inside each fifth.
+    pub orders: Vec<f32>
+}
+
+/// Needs ten or more trials of each event.
+pub fn sides(second: Vec<bool>, tries: u64, seed: u64) -> Sides fails { Bad } {
+    let n = second.len()
+    let many: Vec<u64> = [second.filter { s => s == b }.len() for b in [false, true]]
+    if many[0] < 2 * FOLDS || many[1] < 2 * FOLDS { fail .TooFew }
+    let out = Sides { second: second.clone(), fold: [], orders: Vec.with_capacity(n * std.num.max(tries, 1)) }
+    let seen: Vec<u64> = [0, 0]
+    for s in second {
+        let k: u64 = if s { 1 } else { 0 }
+        out.fold.push(seen[k] * FOLDS / many[k])
+        seen[k] += 1
+    }
+    let random = seed
+    let members: Vec<Vec<u64>> = [[i for i in 0..n if out.fold[i] == f] for f in 0..FOLDS]
+    let now: Vec<f32> = [if s { 1.0 } else { 0.0 } for s in second]
+    for t in 0..std.num.max(tries, 1) {
+        if t > 0 {
+            for m in members {
+                let k = m.len()
+                while k > 1 {
+                    let j = std.num.min((random_unit(mut random) * k.to_f64()).to_u64(), k - 1)
+                    k -= 1
+                    let x = now[m[k]]
+                    now[m[k]] = now[m[j]]
+                    now[m[j]] = x
+                }
+            }
+        }
+        for v in now { out.orders.push(v) }
+    }
+    out
+}
+
+/// Whether the events come in blocks: far fewer changes from one to the other than a random order has. Then anything that
+/// drifts slowly tells them apart too.
+pub fn Sides.blocks(s: Sides) -> bool {
+    let n = s.second.len().to_f64()
+    let b = s.second.filter { x => x }.len().to_f64()
+    let changes: f64 = 0.0
+    for i in 1..s.second.len() {
+        if s.second[i] != s.second[i - 1] { changes += 1.0 }
+    }
+    let usual = 2.0 * b * (n - b) / n
+    changes < usual - 3.0 * (usual * (usual - 1.0) / (n - 1.0)).sqrt()
+}
+
+pub struct Told {
+    /// The share of pairs in the right order, for the true events and then for each shuffled try.
+    pub right: Vec<f64>
+    /// For every trial what the discriminant said that hadn't seen it: below 0 for the first event, above for the second. Its own trials lie around -1 and 1.
+    pub said: Vec<f64>
+}
+
+/// `x` is trials × numbers.
+pub fn Sides.told(s: Sides, x: [f64]) -> Told fails { Bad } {
+    let n = s.second.len()
+    if n == 0 || x.len() == 0 || x.len() % n != 0 { fail .BadShape }
+    let wide = x.len() / n
+    let tries = s.orders.len() / n
+    let out = Told { right: Vec.filled(tries, 0.0), said: Vec.filled(n, 0.0) }
+    for f in 0..FOLDS {
+        let learn: Vec<u64> = [i for i in 0..n if s.fold[i] != f]
+        let judge: Vec<u64> = [i for i in 0..n if s.fold[i] == f]
+        let a = learn.len()
+        let b = judge.len()
+        // Every number in units of its own spread among the trials to learn from.
+        let mean: Vec<f64> = Vec.filled(wide, 0.0)
+        let spread: Vec<f64> = Vec.filled(wide, 0.0)
+        for i in learn { add(mut mean.items.slice_mut(0, wide), 1.0 / a.to_f64(), x[i * wide..(i + 1) * wide]) }
+        for i in learn {
+            for k in 0..wide { spread[k] += (x[i * wide + k] - mean[k]) * (x[i * wide + k] - mean[k]) }
+        }
+        for k in 0..wide {
+            // What never changes but for rounding tells nothing.
+            let d = (spread[k] / a.to_f64()).sqrt()
+            spread[k] = if d > 0.000000001 * mean[k].abs() && d > 0.0 { 1.0 / d } else { 0.0 }
+        }
+        let u: Vec<f64> = Vec.with_capacity(a * wide)
+        for i in learn {
+            for k in 0..wide { u.push((x[i * wide + k] - mean[k]) * spread[k]) }
+        }
+        let v: Vec<f64> = Vec.with_capacity(b * wide)
+        for i in judge {
+            for k in 0..wide { v.push((x[i * wide + k] - mean[k]) * spread[k]) }
+        }
+        let h = answers(u, v, a, b, wide)
+        let count: f64 = learn.filter { i => s.second[i] }.len().to_f64()
+        let one = 1.0 / count
+        let zero = 1.0 / (a.to_f64() - count)
+        // The scale on which the means of the trials it learned from lie at -1 and 1.
+        let means: Vec<f64> = [0.0, 0.0]
+        let truth: Vec<f64> = [if s.second[i] { one } else { 0.0 - zero } for i in learn]
+        for q in 0..a { means[if s.second[learn[q]] { 1 } else { 0 }] += truth[q].abs() * dot(h[(b + q) * a..(b + q + 1) * a], truth) }
+        let half = (means[1] - means[0]) / 2.0
+        for q in 0..b { out.said[judge[q]] = if half > 0.0 { (dot(h[q * a..(q + 1) * a], truth) - (means[0] + means[1]) / 2.0) / half } else { 0.0 } }
+
+        let small: Vec<f32> = [y.to_f32() for y in h[0..b * a]]
+        let weights: Vec<f32> = Vec.filled(a, 0.0)
+        for t in 0..tries {
+            for q in 0..a { weights[q] = if s.orders[t * n + learn[q]] > 0.5 { one.to_f32() } else { 0.0f32 - zero.to_f32() } }
+            let low: Vec<f32> = []
+            let high: Vec<f32> = []
+            for q in 0..b {
+                let y = dot32(small[q * a..(q + 1) * a], weights)
+                if s.orders[t * n + judge[q]] > 0.5 { high.push(y) } else { low.push(y) }
+            }
+            out.right[t] += in_order(low, high) / FOLDS.to_f64()
+        }
+    }
+    out
+}
+
+/// What the discriminant says of every trial, first the `b` in `v` and then the `a` in `u` from which it learns, is a sum
+/// over those with 1 / count for the second event and -1 / count for the first. These are the factors, so that shuffled
+/// events cost next to nothing. The covariance is that of all trials together, which leads to the same direction as the one
+/// inside the events, and is drawn towards an even one as far as Ledoit and Wolf (2004) advise.
+priv fn answers(u: Vec<f64>, v: Vec<f64>, a: u64, b: u64, wide: u64) -> Vec<f64> {
+    let few = wide < a
+    let n = a.to_f64()
+    let k = if few { wide } else { a }
+    // Sums of products of all numbers, or of all trials: whichever are fewer.
+    let m: Vec<f64> = Vec.filled(k * k, 0.0)
+    if few {
+        for q in 0..a {
+            for i in 0..k { add(mut m.items.slice_mut(i * k, (i + 1) * k), u[q * k + i] / n, u[q * k..(q + 1) * k]) }
+        }
+    } else {
+        for i in 0..k {
+            for j in 0..i + 1 {
+                m[i * k + j] = dot(u[i * wide..(i + 1) * wide], u[j * wide..(j + 1) * wide]) / n
+                m[j * k + i] = m[i * k + j]
+            }
+        }
+    }
+    let trace = 0.0
+    for i in 0..k { trace += m[i * k + i] }
+    let squares = dot(m, m)
+    let fourth = 0.0
+    for q in 0..a {
+        let l = dot(u[q * wide..(q + 1) * wide], u[q * wide..(q + 1) * wide])
+        fourth += l * l
+    }
+    let even = trace / wide.to_f64()
+    let far = squares - trace * even
+    let share = if far > 0.0 { std.f64.clamp((fourth / n - squares) / n / far, 0.0, 1.0) } else { 1.0 }
+    for i in 0..k {
+        for j in 0..k { m[i * k + j] *= 1.0 - share }
+        m[i * k + i] += std.f64.max(share, 0.000000001) * even + 0.000000000000000000000000000001
+    }
+    triangle(mut m, k)
+    let out: Vec<f64> = Vec.with_capacity((a + b) * a)
+    let row: Vec<f64> = Vec.filled(k, 0.0)
+    for q in 0..a + b {
+        let x = if q < b { v[q * wide..(q + 1) * wide] } else { u[(q - b) * wide..(q - b + 1) * wide] }
+        for i in 0..k { row[i] = if few { x[i] } else { dot(x, u[i * wide..(i + 1) * wide]) } }
+        solved(m, k, mut row)
+        for i in 0..a { out.push(if few { dot(row, u[i * wide..(i + 1) * wide]) } else { row[i] }) }
+    }
+    out
+}
+
+/// A symmetric matrix as a triangle times its transpose (Cholesky): rows of the triangle, and in the upper half its columns.
+priv fn triangle(mut m: Vec<f64>, k: u64) {
+    for i in 0..k {
+        for j in 0..i {
+            let y = (m[i * k + j] - dot(m[i * k..i * k + j], m[j * k..j * k + j])) / m[j * k + j]
+            m[i * k + j] = y
+        }
+        m[i * k + i] = std.f64.max(m[i * k + i] - dot(m[i * k..i * k + i], m[i * k..i * k + i]), 0.000000000000000000000000000001).sqrt()
+    }
+    for i in 0..k {
+        for j in 0..i { m[j * k + i] = m[i * k + j] }
+    }
+}
+
+priv fn solved(m: Vec<f64>, k: u64, mut x: Vec<f64>) {
+    for i in 0..k { x[i] = (x[i] - dot(m[i * k..i * k + i], x[0..i])) / m[i * k + i] }
+    let i = k
+    while i > 0 {
+        i -= 1
+        x[i] = (x[i] - dot(m[i * k + i + 1..(i + 1) * k], x[i + 1..k])) / m[i * k + i]
+    }
+}
+
+@overflow(wrap)
+priv fn dot32(a: [f32], b: [f32]) -> f32 {
+    let n = std.num.min(a.len(), b.len())
+    let s = std.simd.f32x8.splat(0.0)
+    let t = s
+    let i: u64 = 0
+    while i + 16 <= n {
+        s = s + std.simd.f32x8.load_slice(a, i) * std.simd.f32x8.load_slice(b, i)
+        t = t + std.simd.f32x8.load_slice(a, i + 8) * std.simd.f32x8.load_slice(b, i + 8)
+        i += 16
+    }
+    let sum = std.simd.f32x8.reduce_add(s + t)
+    while i < n {
+        sum += a[i] * b[i]
+        i += 1
+    }
+    sum
+}
+
+/// The share of pairs in which the one of `high` is above the one of `low`; equal ones count half.
+priv fn in_order(low: Vec<f32>, high: Vec<f32>) -> f64 {
+    let sum: f64 = 0.0
+    for h in high {
+        for l in low { sum += if h > l { 1.0 } else if h == l { 0.5 } else { 0.0 } }
+    }
+    sum / (low.len() * high.len()).to_f64()
+}
+
+/// Means over `each` samples, from sample `from` to `to` of each epoch: trials × (lines × means). `data` is trials × lines × `size`.
+pub fn strides(data: [f64], lines: u64, size: u64, from: u64, to: u64, each: u64) -> Vec<f64> fails { Bad } {
+    if lines == 0 || size == 0 || data.len() % (lines * size) != 0 || to > size || from >= to || each == 0 { fail .BadEpoch }
+    let many = std.num.max((to - from) / each, 1)
+    let out: Vec<f64> = Vec.with_capacity(data.len() / size * many)
+    for q in 0..data.len() / size {
+        for k in 0..many {
+            let a = from + k * each
+            let b = std.num.min(a + each, to)
+            let sum = 0.0
+            for v in data[q * size + a..q * size + b] { sum += v }
+            out.push(sum / (b - a).to_f64())
+        }
+    }
+    out
+}
+
+/// How strong a rhythm is on every line and how the lines share it, from sample `from` to `to` of each epoch, for signals that
+/// hold only this rhythm: the covariance of each trial, seen from the mean of all trials (Barachant 2012), as trials × numbers.
+pub fn strengths(data: [f64], lines: u64, size: u64, from: u64, to: u64) -> Vec<f64> fails { Bad } {
+    if lines == 0 || size == 0 || data.len() % (lines * size) != 0 || to > size || from >= to { fail .BadEpoch }
+    let n = data.len() / (lines * size)
+    let all: Vec<f64> = Vec.with_capacity(n * lines * lines)
+    for q in 0..n {
+        let x: Vec<f64> = Vec.with_capacity(lines * (to - from))
+        for l in 0..lines {
+            for v in data[(q * lines + l) * size + from..(q * lines + l) * size + to] { x.push(v) }
+        }
+        for v in products(x, lines) { all.push(v / (to - from).to_f64()) }
+    }
+    // Each line in units of its own usual strength, as they may differ in kind.
+    let unit: Vec<f64> = Vec.filled(lines, 0.0)
+    for q in 0..n {
+        for l in 0..lines { unit[l] += all[(q * lines + l) * lines + l] / n.to_f64() }
+    }
+    for l in 0..lines { unit[l] = if unit[l] > 0.0 { 1.0 / unit[l].sqrt() } else { 0.0 } }
+    let mean: Vec<f64> = Vec.filled(lines * lines, 0.0)
+    for q in 0..n {
+        let c = q * lines * lines
+        let trace = 0.0
+        for i in 0..lines {
+            for j in 0..lines { all[c + i * lines + j] *= unit[i] * unit[j] * (1.0 - EVENED) }
+            trace += all[c + i * lines + i] / (1.0 - EVENED)
+        }
+        // A trial of nothing but zeros has no logarithm.
+        for i in 0..lines { all[c + i * lines + i] += std.f64.max(EVENED * trace / lines.to_f64(), 0.000001) }
+        add(mut mean.items.slice_mut(0, lines * lines), 1.0 / n.to_f64(), all[c..c + lines * lines])
+    }
+    let root = reshaped(mean, lines, { d => 1.0 / std.f64.max(d, 0.000000000001).sqrt() })
+    let out: Vec<f64> = Vec.with_capacity(n * lines * (lines + 1) / 2)
+    for q in 0..n {
+        let c = all[q * lines * lines..(q + 1) * lines * lines].to_vec()
+        let near = reshaped(times(times(root, c, lines, false), root, lines, false), lines, { d => std.f64.max(d, 0.000000000001).ln() })
+        for i in 0..lines {
+            for j in i..lines { out.push(near[i * lines + j] * if i == j { 1.0 } else { 2.0f64.sqrt() }) }
+        }
+    }
+    out
+}
+
+/// A symmetric matrix with this done to its eigenvalues.
+priv fn reshaped(m: Vec<f64>, n: u64, f: fn(f64) -> f64) -> Vec<f64> {
+    let (d, e) = eigen(m, n)
+    let out: Vec<f64> = Vec.filled(n * n, 0.0)
+    for k in 0..n {
+        let by = f(d[k])
+        for i in 0..n { add(mut out.items.slice_mut(i * n, (i + 1) * n), by * e[k * n + i], e[k * n..(k + 1) * n]) }
+    }
+    out
+}
+
+/// How well it goes at every moment, as a picture. Where it is beyond luck, which `p` below 0.05 says, the line is thick; `edge` is where that begins.
+pub fn course(title: str, note: str, seconds: Vec<f64>, right: Vec<f64>, p: Vec<f64>, edge: f64) -> str fails { Bad } {
+    let n = seconds.len()
+    if n < 2 || right.len() != n || p.len() != n || !(seconds[n - 1] > seconds[0]) { fail .BadShape }
+    let low = std.f64.min(right.fold(0.4, { a, v => std.f64.min(a, v) }), 0.4)
+    low = (low * 10.0 + 0.000001).floor() / 10.0
+    let left = 60.0
+    let top = 56.0
+    let wide = 700.0
+    let tall = 260.0
+    let from = seconds[0]
+    let long = seconds[n - 1] - from
+    let o = std.bytes.Bytes.with_capacity(16384)
+    o.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"800\" height=\"370\" font-family=\"sans-serif\" font-size=\"12\" fill=\"#1b1e23\"><rect width=\"100%\" height=\"100%\" fill=\"#fff\"/>\n<text x=\"60\" y=\"22\" font-size=\"14\">${escaped(title)}</text><text x=\"60\" y=\"40\" fill=\"#5d636d\">${escaped(note)}</text>\n")
+    let v = (low * 10.0).round()
+    while v <= 10.01 {
+        let y = top + (1.0 - v / 10.0) / (1.0 - low) * tall
+        o.push_str("<path d=\"M${px(left)} ${px(y)}H${px(left + wide)}\" stroke=\"${if v == 5.0 { "#8a909a" } else { "#e6e6e1" }}\"/><text x=\"${px(left - 6.0)}\" y=\"${px(y + 4.0)}\" text-anchor=\"end\">${(v * 10.0).round().to_u64()} %</text>\n")
+        v += 1.0
+    }
+    let every = 0.05
+    for e in [0.05f64, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 60.0, 600.0] {
+        every = e
+        if e / long * wide >= 45.0 { break }
+    }
+    let k = (from / every - 0.000001).ceil()
+    while k * every <= from + long * 1.000001 {
+        let x = left + (k * every - from) / long * wide
+        o.push_str("<path d=\"M${px(x)} ${px(top)}V${px(top + tall)}\" stroke=\"${if k == 0.0 { "#c2132d" } else { "#e6e6e1" }}\"/><text x=\"${px(x)}\" y=\"${px(top + tall + 17.0)}\" text-anchor=\"middle\">${brief(k * every + 0.0)}</text>\n")
+        k += 1.0
+    }
+    let e = top + (1.0 - edge) / (1.0 - low) * tall
+    if edge >= low && edge < 1.0 { o.push_str("<path d=\"M${px(left)} ${px(e)}H${px(left + wide)}\" stroke=\"#5d636d\" stroke-dasharray=\"5 4\"/><text x=\"${px(left + wide - 4.0)}\" y=\"${px(e - 5.0)}\" text-anchor=\"end\" fill=\"#5d636d\">beyond luck</text>\n") }
+    let place: Vec<str> = ["${px(left + (seconds[i] - from) / long * wide)} ${px(top + (1.0 - right[i]) / (1.0 - low) * tall)}" for i in 0..n]
+    o.push_str("<g fill=\"none\" stroke=\"#1f5fa8\" stroke-linejoin=\"round\" stroke-linecap=\"round\"><path stroke-width=\"1.2\" d=\"")
+    for i in 0..n { o.push_str("${if i > 0 { "L" } else { "M" }}${place[i]}") }
+    o.push_str("\"/>")
+    o.push_str("<path stroke-width=\"3.6\" d=\"")
+    for i in 0..n {
+        if p[i] < 0.05 { o.push_str("${if i > 0 && p[i - 1] < 0.05 { "L" } else { "M${place[i]}L" }}${place[i]}") }
+    }
+    o.push_str("\"/></g>\n<text x=\"${px(left + wide / 2.0)}\" y=\"${px(top + tall + 38.0)}\" text-anchor=\"middle\" fill=\"#5d636d\">seconds from the event</text>\n</svg>\n")
+    o.to_str() ?? ""
+}

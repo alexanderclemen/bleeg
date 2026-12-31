@@ -118,6 +118,22 @@ bleeg bands night.edf bands.csv --each-note --notes stages.edf
 It takes up to six electrodes of the head (one is enough), the eyes and the chin, and says which it chose. Give it the whole night, because each half minute is judged against the rest. A small network that learned from 209 nights scored by
 experts does that. On 150 other nights it agreed with the experts on 78 to 85 % of the half minutes, [about as much as other programs](COMPARED.md#sleep). Experts agree with each other on about 83 %. N1 is mistaken most of the time.
 
+`decode` finds out whether single trials tell two events apart, and when.
+
+```
+bleeg decode task.edf when.svg --events T0,T1 --reference average             # voltages, moment by moment
+bleeg decode task.edf hands.svg --events T1,T2 --reference average --power 8:30 --before 2 --after 6   # a rhythm
+bleeg decode task.edf trials.csv --events T1,T2 --reference average --power 8:30 --after 4 --window 0.5:3.5
+```
+
+![A curve that rises above the line of luck a quarter of a second after the event and falls back after three](decode.svg)
+
+*Subject 7 of the [EEG Motor Movement/Imagery Dataset](https://physionet.org/content/eegmmidb/1.0.0/) imagines closing the left fist (T1) or the right one (T2) for four seconds; three runs, 64 electrodes against the average.*
+
+It learns from four fifths of the trials and judges the last fifth, five times, so no trial is judged by what learned from it. The result says how often the right one is picked of two trials, one of each event: 50 % is luck. The line of
+luck comes from 1000 tries with shuffled events, of which 95 % stay below it at all moments. With `--power` it learns from how strong a rhythm is and how the channels share it, which is what imagined movements change. `--window` gives one result
+and a table with the answer for every trial. It takes ten trials of each event, better thirty or more. Epochs must not overlap, and the events should come in mixed order; bleeg warns when they come in blocks.
+
 `connect` shows which channels go together in each band: a head with a line for every pair that does, or a table with a row for every pair.
 
 ```
@@ -223,4 +239,4 @@ pytest python/tests                          # the Python package, after pip ins
 
 The viewer's tests need `playwright-core` and a Chromium, and the outside checks need Python; they say how at the top:
 [`js/test/viewer.test.mjs`](../js/test/viewer.test.mjs), and the `compare_*.py` in
-[`tests`](../tests). `compare_forecast.py` sets `measures`, `foretell` and `score` against the Python package, and `compare_gallery.py` the [worked examples](../examples/gallery/README.md) against MNE. `sleep_nights.py` fetches the nights from which `sleep` learned and those on which it is judged; `build/tools learn` and `build/tools judge` do the rest. `compare_links.py` sets `connect` against MNE-Connectivity and looks for connections where there are none. `compare_timefreq.py` sets `timefreq` against MNE's wavelets. `compare_repair.py` sets `repair` against MNE and plants faults in recordings. Whole questions on public recordings, answered by MNE and by bleeg, are in [`demos`](../demos).
+[`tests`](../tests). `compare_decode.py` sets `decode` against scikit-learn and pyRiemann, `compare_forecast.py` sets `measures`, `foretell` and `score` against the Python package, and `compare_gallery.py` the [worked examples](../examples/gallery/README.md) against MNE. `sleep_nights.py` fetches the nights from which `sleep` learned and those on which it is judged; `build/tools learn` and `build/tools judge` do the rest. `compare_links.py` sets `connect` against MNE-Connectivity and looks for connections where there are none. `compare_timefreq.py` sets `timefreq` against MNE's wavelets. `compare_repair.py` sets `repair` against MNE and plants faults in recordings. Whole questions on public recordings, answered by MNE and by bleeg, are in [`demos`](../demos).

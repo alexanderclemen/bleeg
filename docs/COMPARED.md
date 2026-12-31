@@ -17,6 +17,9 @@ The scripts are in [`tests`](../tests); each fails when the tools disagree.
 | Power of a band over time | SciPy, step by step | 2e-7 dB |
 | Connections: squared wPLI, delayed and ordinary coherence | MNE-Connectivity | 1e-8 |
 | Connections found in 100 made-up recordings without any, at p < 0.05 | | 3 (wPLI), 1 (delayed coherence) |
+| Decoding from voltages, 12 people, every moment | scikit-learn, step by step | rounding |
+| Decoding from rhythms, 12 people | tangent space of pyRiemann with scikit-learn's LDA | right in 72.8 and 73.4 % of pairs |
+| Decoding of 200 made-up event lists over rest, at p < 0.05 | | 9 (voltages), 11 (rhythm) found something |
 | Measures of long recordings: power, shape, slope, coherence, correlation | NumPy, SciPy, step by step | rounding |
 | Tangents: logarithms of matrices | NumPy, SciPy | 0.0001 |
 | Measures: events per minute, coupling to phases | NumPy, SciPy, step by step | correlation over lines 0.997 or more |
@@ -142,6 +145,7 @@ Repeat it with [`bench/compare.py`](../bench/compare.py). EDFbrowser and EEGLAB 
 | Regression, threshold-free clusters (TFCE) | no | yes | no | no |
 | Maps of the head | yes | yes | no | no |
 | Connections between electrodes | yes, three measures with a test | yes, many more, in MNE-Connectivity | no | no |
+| Decoding from single trials | yes | with scikit-learn | no | no |
 | Stages of sleep | yes | in YASA | no | no |
 | Time-frequency maps | yes, Morlet wavelets | yes, more methods | no | no |
 | Connectivity, decoding | no | yes, partly in sister packages | no | no |
@@ -189,6 +193,9 @@ noise to be symmetric. In 1000 maps of noise it gave 4.6 % false alarms, three g
 
 **Connections.** They are between electrodes and not between places in the brain. A muscle or a loose electrode with a rhythm of its own can make many of them, above all beyond 20 Hz, so clean first. The reference matters: a
 single electrode as reference is part of every channel. Two sources with a steady delay that both reach many electrodes give many lines, not one. Around events the response itself is part of what channels share.
+
+**Decoding.** It says that the signal differs, not what in the brain does: eye movements, muscles and the time in the recording tell events apart as well. Every person is learned from anew; what was learned from one isn't used for another. There are two events at a time, and
+no maps of what it learned; look at `average` and `effect` for those. The mean of all trials to which `--power` compares each takes in those that are judged, though not their events.
 
 **Sleep.** It learned from adults only; children sleep differently, and so do mice. A short nap or half a night is judged worse, because there is less to compare with. Medicines, epilepsy and
 damage to the brain can change the waves that it looks for. It is no replacement for an expert, least of all for a diagnosis.

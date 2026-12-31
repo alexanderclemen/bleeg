@@ -1,0 +1,109 @@
+namespace bleeg_cli
+
+// Whether single trials tell which of two events they belong to: at every moment, or over one window of time.
+
+fn decode(path: str, to: str, file: Opened, m: bleeg.Montage, given: Options) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let o = given.clone()
+    let r = file.r.clone()
+    let table = std.text.ascii_lower_str(to).ends_with(".csv")
+    let rhythm = o.look.powers()
+    let whole = o.windows.len() > 0
+    if whole && !table { fail Wrong { why: "with --window there is one result and a table of all trials, so the name has to end in .csv; without it a picture shows every moment" } }
+    if rhythm {
+        // It takes the waves themselves, and not their strength on each channel.
+        if o.look.low > 0.0 || o.look.high > 0.0 { fail Wrong { why: "--power chooses the frequencies, so --low and --high don't go with it" } }
+        if o.baseline.len() > 0 { fail Wrong { why: "--baseline is for voltages and doesn't go with --power" } }
+        o.look.low = o.look.power_from
+        o.look.high = o.look.power_to
+        o.look.power_from = 0.0
+        o.look.power_to = 0.0
+        o.baseline = "none"
+    }
+    let (notes, texts): (Vec<bleeg.Note>, Vec<str>) = events_in(path, file, o)?
+    if texts.len() != 2 { fail Wrong { why: "decode tells two annotations apart: --events A,B" } }
+    let lines = m.traces.len()
+    if rhythm && o.look.high >= r.rate(m.traces[0].plus.to_u64()) / 2.0 { fail Wrong { why: "--power has to end below half the sample rate" } }
+    let c = cut(path, r, m, o, notes.filter { n => texts.contains(n.text) }, .Data)?
+    tally("${texts[0]} and ${texts[1]}", c, o)
+    let second: Vec<bool> = [n.text == texts[1] for n in c.kept]
+    let s = bleeg.sides(second, o.permutations.to_u64(), o.seed) catch { _ => fail Wrong { why: "it takes ten or more epochs of each event; there are ${second.filter({ b => !b }).len()} and ${second.filter({ b => b }).len()}" } }
+    if s.blocks() { tell("${texts[0]} and ${texts[1]} come in blocks. Whatever drifts slowly, such as sweat or drowsiness, tells them apart too, so a good result may have nothing to do with the events") }
+    let size = c.shape.size
+    let rate = c.rate
+
+    // From where to where in the epoch, for each result.
+    let spans: Vec<(u64, u64)> = []
+    if whole {
+        let w = windows(o)?
+        if w.len() > 1 { fail Wrong { why: "decode takes one --window" } }
+        let (a, b) = w[0]
+        let inside: Vec<u64> = [i for i in 0..size if seconds_of(c.shape, i, rate) >= a - 0.000000001 && seconds_of(c.shape, i, rate) <= b + 0.000000001]
+        if inside.len() == 0 || a < seconds_of(c.shape, 0, rate) - 1.0 / rate || b > seconds_of(c.shape, size - 1, rate) + 1.0 / rate { fail Wrong { why: "--window reaches past the epoch, which goes from --before to --after" } }
+        spans.push((inside[0], inside[inside.len() - 1] + 1))
+    } else {
+        let every = std.num.max(((if o.every > 0.0 { o.every } else if rhythm { 0.25 } else { 0.02 }) * rate).round().to_u64(), 1)
+        let long = if rhythm { std.num.max((o.segment * rate).round().to_u64(), 1) } else { every }
+        // One of them begins at the event.
+        let before = (0 - std.num.min(c.shape.first, 0)).to_u64()
+        let a = before % every
+        while a + long <= size {
+            spans.push((a, a + long))
+            a += every
+        }
+        if spans.len() < 2 { fail Wrong { why: "these epochs are too short to look at single moments; cut longer ones with --before and --after, or take a shorter ${if rhythm { "--segment" } else { "--every" }}" } }
+    }
+    if rhythm {
+        let cycles = (spans[0].1 - spans[0].0).to_f64() / rate * o.look.low
+        if cycles < 2.0 { fail Wrong { why: "a window of ${bleeg.brief((spans[0].1 - spans[0].0).to_f64() / rate)} s holds less than two waves of ${o.look.low} Hz; take a longer ${if whole { "--window" } else { "--segment" }}" } }
+    }
+    let each = std.num.max(((if o.every > 0.0 { o.every } else { 0.05 }) * rate).round().to_u64(), 1)
+    let got = std.tasks.par_map_dynamic(spans, 1, { span =>
+        let (a, b) = span
+        let x = if rhythm { bleeg.strengths(c.data, lines, size, a, b) catch { _ => [] } } else { bleeg.strides(c.data, lines, size, a, b, if whole { each } else { b - a }) catch { _ => [] } }
+        s.told(x) catch { _ => bleeg.Told { right: [], said: [] } }
+    })
+    if got.any({ g => g.right.len() == 0 }) { fail Wrong { why: "these epochs can't be compared" } }
+    let tries = got[0].right.len()
+    let largest: Vec<f64> = [got.fold(0.0, { a, g => std.f64.max(a, g.right[t]) }) for t in 0..tries]
+    let right: Vec<f64> = [g.right[0] for g in got]
+    let p = bleeg.luck(right, largest, 1)
+    let best: u64 = 0
+    for i in 0..right.len() {
+        if right[i] > right[best] { best = i }
+    }
+    let percent = "${bleeg.brief((right[best] * 1000.0).round() / 10.0)} %"
+    let when: Vec<f64> = [(seconds_of(c.shape, a, rate) + seconds_of(c.shape, b - 1, rate)) / 2.0 for (a, b) in spans]
+    let sure = p[best] < 0.05
+    let out = std.bytes.Bytes.new()
+    if whole {
+        let hits: f64 = 0.0
+        for side in [false, true] {
+            let all: f64 = 0.0
+            let good: f64 = 0.0
+            for i in 0..second.len() {
+                if second[i] != side { continue }
+                all += 1.0
+                if (got[0].said[i] > 0.0) == side { good += 1.0 }
+            }
+            hits += good / all / 2.0
+        }
+        tell("${if sure { "single trials tell ${texts[0]} from ${texts[1]}" } else { "single trials don't tell ${texts[0]} from ${texts[1]} beyond luck" }}: of two trials, one of each, the right one is picked in $percent (50 is luck, p = ${bleeg.brief(p[0])}); a trial by itself is named rightly in ${bleeg.brief((hits * 1000.0).round() / 10.0)} %")
+        out.push_str("event,at,answer,score\n")
+        for i in 0..second.len() { out.push_str("${cell(c.kept[i].text)},${c.kept[i].at},${cell(texts[if got[0].said[i] > 0.0 { 1 } else { 0 }])},${got[0].said[i]}\n") }
+        save(to, std.bytes.Bytes.into_vec(move out))?
+        return
+    }
+    tell("${if sure { "single trials tell ${texts[0]} from ${texts[1]} at ${p.filter({ v => v < 0.05 }).len()} of ${p.len()} moments" } else { "single trials don't tell ${texts[0]} from ${texts[1]} beyond luck" }}, best at ${bleeg.brief((when[best] * 1000.0).round() / 1000.0)} s: of two trials, one of each, the right one is picked in $percent (50 is luck, p = ${bleeg.brief(p[best])})")
+    if table {
+        out.push_str("seconds,right,p\n")
+        for i in 0..right.len() { out.push_str("${when[i]},${right[i]},${p[i]}\n") }
+        save(to, std.bytes.Bytes.into_vec(move out))?
+        return
+    }
+    let order = largest.clone()
+    order.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    let edge = order[tries - 1 - std.num.min(tries / 20, tries - 1)]
+    let counts: Vec<u64> = [second.filter { b => !b }.len(), second.filter { b => b }.len()]
+    let title = "${texts[0]} (${counts[0]}) against ${texts[1]} (${counts[1]})${if rhythm { ", ${bleeg.brief(o.look.low)} to ${bleeg.brief(o.look.high)} Hz" } else { "" }}"
+    save(to, std.bytes.of_str(bleeg.course(title, "How often the right one of two trials is picked, one of each. 50 % is luck.${if rhythm { " Each point looks at ${bleeg.brief(o.segment)} s around it." } else { "" }}", when, right, p, edge) catch { e => fail wrong(e) }))?
+}

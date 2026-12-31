@@ -1,0 +1,93 @@
+namespace bleeg
+
+/// Forty trials of noise on two lines, each event ten or more times.
+priv fn apart(more: f64) -> (Vec<bool>, Vec<f64>) {
+    let random: u64 = 3
+    let second: Vec<bool> = [i % 2 == 1 for i in 0..40]
+    let x: Vec<f64> = []
+    for s in second {
+        x.push(random_unit(mut random) + if s { more } else { 0.0 })
+        x.push(random_unit(mut random))
+    }
+    (move second, move x)
+}
+
+test "trials that differ are told apart, and equal ones only as often as by luck" {
+    let (second, x): (Vec<bool>, Vec<f64>) = apart(2.0)
+    let s = sides(second, 200, 1)?
+    let t = s.told(x)?
+    assert(t.right.len() == 200 && t.right[0] == 1.0)
+    for i in 0..40 { assert((t.said[i] > 0.0) == second[i]) }
+    // Shuffled events lie around a half.
+    let mean = t.right[1..200].to_vec().fold(0.0, { a, v => a + v / 199.0 })
+    assert((mean - 0.5).abs() < 0.04)
+    let (_, same): (Vec<bool>, Vec<f64>) = apart(0.0)
+    let u = s.told(same)?
+    assert(luck([u.right[0]], u.right, 1)[0] > 0.05)
+}
+
+test "more numbers than trials give the same answers as the longer way" {
+    // Twice the same numbers are no news, but they lead through the other of the two calculations.
+    let (second, x): (Vec<bool>, Vec<f64>) = apart(0.4)
+    let s = sides(second, 1, 1)?
+    let copies: Vec<f64> = []
+    for i in 0..40 {
+        for _ in 0..30 {
+            copies.push(x[2 * i])
+            copies.push(x[2 * i + 1])
+        }
+    }
+    let a = s.told(x)?.right[0]
+    let b = s.told(copies)?.right[0]
+    assert(a > 0.7 && (a - b).abs() < 0.03)
+}
+
+test "each fifth keeps its number of both events when they are shuffled" {
+    let second: Vec<bool> = [i % 3 == 0 for i in 0..50]
+    let s = sides(second, 20, 7)?
+    for t in 0..20 {
+        for f in 0..FOLDS {
+            let count: Vec<f32> = [0.0, 0.0]
+            for i in 0..50 {
+                if s.fold[i] != f { continue }
+                count[0] += s.orders[i]
+                count[1] += s.orders[t * 50 + i]
+            }
+            assert(count[0] == count[1] && count[0] > 0.0)
+        }
+    }
+    assert(!s.blocks())
+    assert(sides([i >= 25 for i in 0..50], 1, 1)?.blocks())
+}
+
+test "too few trials are refused, and lines of zeros do no harm" {
+    let few = try sides([i % 2 == 0 for i in 0..19], 1, 1)
+    assert(few is .Err(.TooFew))
+    let data: Vec<f64> = [if i / 50 % 2 == 0 { (i.to_f64() * 0.7).sin() } else { 0.0 } for i in 0..4000]
+    let x = strengths(data, 2, 50, 0, 50)?
+    assert(x.len() == 40 * 3 && x.all({ v => v.is_finite() }))
+    let t = sides([i % 2 == 0 for i in 0..40], 1, 1)?.told([0.0 for _ in 0..80])?
+    assert(t.right[0] == 0.5)
+}
+
+test "a rhythm that moves from one line to the other is told" {
+    let random: u64 = 5
+    let second: Vec<bool> = [i % 2 == 1 for i in 0..40]
+    let data: Vec<f64> = []
+    for s in second {
+        for l in 0..2 {
+            for i in 0..100 { data.push((random_unit(mut random) - 0.5) + if s == (l == 1) { (i.to_f64() * 0.6).sin() } else { 0.0 }) }
+        }
+    }
+    let t = sides(second, 1, 1)?.told(strengths(data, 2, 100, 0, 100)?)?
+    assert(t.right[0] == 1.0)
+}
+
+test "means over steps, and the picture" {
+    let x = strides([1.0, 3.0, 5.0, 7.0, 9.0, 0.0, 0.0, 2.0, 2.0, 9.0], 1, 5, 0, 4, 2)?
+    assert(x == [2.0, 6.0, 0.0, 2.0])
+    let s = course("A < B", "", [0.0, 0.1, 0.2], [0.5, 0.9, 0.95], [1.0, 0.01, 0.01], 0.7)?
+    assert(s.contains("A &lt; B") && s.contains("beyond luck") && !s.contains("NaN"))
+    let one = try course("", "", [0.0], [0.5], [1.0], 0.7)
+    assert(one is .Err(_))
+}
