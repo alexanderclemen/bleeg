@@ -9,26 +9,75 @@ fn values(path: str, r: bleeg.Recording, m: bleeg.Montage, from: f64, to: f64, l
     r.values(part, first, m, from, to, look) catch { e => fail wrong(e) }
 }
 
-/// One spectrum per line, over all these stretches of time together.
-fn spectra(path: str, r: bleeg.Recording, m: bleeg.Montage, o: Options, spans: Vec<(f64, f64)>) -> Vec<bleeg.Spectrum> needs { std.sys.Fs } fails { Wrong } {
+/// The records behind one of many stretches of time, for a worker that can't read files itself.
+struct Load {
+    /// Which stretch.
+    k: u64
+    first: u64
+    d: Vec<u8>
+}
+
+/// The next stretches, from number `at` on: twice as many as there are processors, so that they seldom wait for each other, but never more than fits in memory.
+fn loads(path: str, r: bleeg.Recording, look: bleeg.Look, spans: Vec<(f64, f64)>, at: u64) -> Vec<Load> needs { std.sys.Fs, std.tasks.Tasks } fails { Wrong } {
+    let width = std.tasks.Tasks.width()
+    let out: Vec<Load> = []
+    let room = MOST_LOADED
+    for k in at..std.num.min(at + (if width < 2 { 1 } else { 2 * width }), spans.len()) {
+        let (first, n) = r.plan(spans[k].0, spans[k].1, look)
+        if out.len() > 0 && n * r.size > room { break }
+        room -= std.num.min(n * r.size, room)
+        out.push(Load { k: k, first: first, d: records(path, r, first, n)? })
+    }
+    out
+}
+
+/// Bytes of recordings that are worked on at a time. As numbers they take up to four times the room, and the filters some more.
+const MOST_LOADED: u64 = 200000000
+
+/// Its samples, as `values` gives them.
+fn Load.values(l: Load, r: bleeg.Recording, m: bleeg.Montage, look: bleeg.Look, spans: Vec<(f64, f64)>) -> Vec<Vec<f64>> fails { bleeg.Bad } {
+    r.values(l.d, l.first, m, spans[l.k].0, spans[l.k].1, look)?
+}
+
+/// One spectrum per line for each of these lists, over all its stretches of time together.
+fn spectra(path: str, r: bleeg.Recording, m: bleeg.Montage, o: Options, lists: Vec<Vec<(f64, f64)>>) -> Vec<Vec<bleeg.Spectrum>> needs { std.sys.Fs, std.tasks.Tasks } fails { Wrong } {
     let c = m.traces[0].plus.to_u64()
     for t in m.traces {
         if r.channels[t.plus.to_u64()].count != r.channels[c].count { fail Wrong { why: "these channels have different sample rates; choose some of one rate with --channels" } }
     }
     let rate = r.rate(c)
     let n = bleeg.segment(rate, o.segment)
-    let out: Vec<bleeg.Spectrum> = [bleeg.welch([], rate, n) for _ in m.traces]
-    for (start, end) in spans {
-        // No segment may run across a pause.
-        for (from, to) in r.split(start, end) {
-            for (a, b) in bleeg.pieces(from, to, rate, n) {
-                let lines = values(path, r, m, a, b, o.look)?
-                for k in 0..lines.len() { out[k].add(bleeg.welch(lines[k], rate, n)) }
+    let out: Vec<Vec<bleeg.Spectrum>> = [[bleeg.welch([], rate, n) for _ in m.traces] for _ in lists]
+    let all: Vec<(f64, f64)> = []
+    let whose: Vec<u64> = []
+    for i in 0..lists.len() {
+        for (start, end) in lists[i] {
+            // No segment may run across a pause.
+            for (from, to) in r.split(start, end) {
+                for p in bleeg.pieces(from, to, rate, n) {
+                    all.push(p)
+                    whose.push(i)
+                }
             }
+        }
+    }
+    let at: u64 = 0
+    while at < all.len() {
+        let some = loads(path, r, o.look, all, at)?
+        let got = std.tasks.par_map_dynamic(some, 1, { l => try { [bleeg.welch(x, rate, n) for x in l.values(r, m, o.look, all)?] } })
+        for g in got {
+            match g {
+                .Ok(s) => { for k in 0..s.len() { out[whose[at]][k].add(s[k]) } },
+                .Err(e) => fail wrong(e),
+            }
+            at += 1
         }
     }
     out
 }
+
+/// So many parts get their spectra together: enough for all processors, and few enough to keep in memory.
+const PARTS: u64 = 32
 
 /// A stretch of time or all that one annotation holds.
 struct Part {
@@ -84,10 +133,10 @@ fn parts(path: str, file: Opened, o: Options) -> Vec<Part> needs { std.sys.Fs, s
     out
 }
 
-fn spectrum(path: str, file: Opened, m: bleeg.Montage, o: Options) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+fn spectrum(path: str, file: Opened, m: bleeg.Montage, o: Options) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
     let r = file.r.clone()
     let p = parts(path, file, o)?
-    let s = spectra(path, r, m, o, p[0].spans)?
+    let s = spectra(path, r, m, o, [p[0].spans.clone()])?[0].clone()
     if s[0].segments == 0 { fail Wrong { why: "no stretch is as long as one segment; shorten it with --segment" } }
     let out = std.bytes.Bytes.new()
     out.push_str("Hz")
@@ -167,7 +216,7 @@ priv fn shown(r: bleeg.Recording, m: bleeg.Montage, o: Options, bands: Vec<(str,
     out
 }
 
-fn bands(path: str, file: Opened, m: bleeg.Montage, o: Options) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+fn bands(path: str, file: Opened, m: bleeg.Montage, o: Options) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
     let r = file.r.clone()
     let bands = bands_of(o)?
     let (least, most): (f64, f64) = ends(bands)
@@ -178,8 +227,12 @@ fn bands(path: str, file: Opened, m: bleeg.Montage, o: Options) -> Vec<u8> needs
     out.push_str("\n")
     let any = false
     let there = shown(r, m, o, bands)?
-    for p in parts(path, file, o)? {
-        let s = spectra(path, r, m, o, p.spans)?
+    let all = parts(path, file, o)?
+    let ready: Vec<Vec<bleeg.Spectrum>> = []
+    for i in 0..all.len() {
+        let p = all[i]
+        if i % PARTS == 0 { ready = spectra(path, r, m, o, [q.spans.clone() for q in all[i..std.num.min(i + PARTS, all.len())]])? }
+        let s = ready[i % PARTS]
         for k in 0..s.len() {
             // A stretch shorter than one segment has no spectrum, and an empty row says so.
             out.push_str("${cell(p.during)},${p.from},${p.to},${cell(r.trace_name(m.traces[k]))},${s[k].segments}")

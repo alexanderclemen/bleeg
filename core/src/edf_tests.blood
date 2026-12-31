@@ -329,3 +329,30 @@ test "a window is the same as that part of the whole recording" {
         }
     }
 }
+
+test "the transform agrees with the plain sum for every kind of step" {
+    for n in [2u64, 3, 4, 5, 8, 12, 30, 48, 100, 225, 240] {
+        let t = turns(n)
+        let factors = parts_of_five(n)
+        assert factors.fold(1u64, { a, b => a * b }) == n
+        let ar: Vec<f64> = [(i * i % 17).to_f64() - 8.0 for i in 0..n * LANES]
+        let ai: Vec<f64> = [(i * 7 % 13).to_f64() - 6.0 for i in 0..n * LANES]
+        let (xr, xi) = (ar.clone(), ai.clone())
+        let br: Vec<f64> = Vec.filled(n * LANES, 0.0)
+        let bi: Vec<f64> = Vec.filled(n * LANES, 0.0)
+        to_waves(mut ar, mut ai, mut br, mut bi, n, factors, t)
+        for k in 0..n {
+            for l in 0..LANES {
+                let re = 0.0
+                let im = 0.0
+                for i in 0..n {
+                    let w = i * k % n
+                    re += xr[i * LANES + l] * t.re[w] - xi[i * LANES + l] * t.im[w]
+                    im += xr[i * LANES + l] * t.im[w] + xi[i * LANES + l] * t.re[w]
+                }
+                assert (re - ar[k * LANES + l]).abs() < 0.0000000001
+                assert (im - ai[k * LANES + l]).abs() < 0.0000000001
+            }
+        }
+    }
+}

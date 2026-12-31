@@ -2,24 +2,38 @@ namespace bleeg_cli
 
 // Components of a recording as a table, or a copy of the recording without some of them.
 
+/// Every `step`th run of these samples, the first of which is number `first`.
+priv fn some_of(x: Vec<Vec<f64>>, first: u64, step: u64, run: u64) -> Vec<Vec<f64>> { [[l[i] for i in 0..l.len() if (first + i) / run % step == 0] for l in x] }
+
 /// Every `step`th run of so many samples of a montage's lines, line after line.
-priv fn thinned(path: str, r: bleeg.Recording, m: bleeg.Montage, from: f64, to: f64, look: bleeg.Look, step: u64, run: u64) -> Vec<f64> needs { std.sys.Fs } fails { Wrong } {
+priv fn thinned(path: str, r: bleeg.Recording, m: bleeg.Montage, from: f64, to: f64, look: bleeg.Look, step: u64, run: u64) -> Vec<f64> needs { std.sys.Fs, std.tasks.Tasks } fails { Wrong } {
     let c = m.traces[0].plus.to_u64()
     let start = r.sample_at(c, from)
     let lines: Vec<Vec<f64>> = [[] for _ in m.traces]
     // Two minutes at a time, or more where samples are so rare that this would be next to nothing.
     let long = std.f64.max(120.0, 2000.0 / r.rate(c))
+    let spans: Vec<(f64, f64)> = []
     let a = from
     while a < to {
         let b = std.f64.min(a + long, to)
-        let part = values(path, r, m, a, b, look)?
-        let first = r.sample_at(c, a) - start
-        for k in 0..part.len() {
-            for i in 0..part[k].len() {
-                if (first + i) / run % step == 0 { lines[k].push(part[k][i]) }
+        spans.push((a, b))
+        a = b
+    }
+    let at: u64 = 0
+    while at < spans.len() {
+        let some = loads(path, r, look, spans, at)?
+        let got = std.tasks.par_map_dynamic(some, 1, { l => try { some_of(l.values(r, m, look, spans)?, r.sample_at(c, spans[l.k].0) - start, step, run) } })
+        for g in got {
+            match g {
+                .Ok(part) => {
+                    for k in 0..part.len() {
+                        for v in part[k] { lines[k].push(v) }
+                    }
+                },
+                .Err(e) => fail wrong(e),
             }
         }
-        a = b
+        at += some.len()
     }
     let out: Vec<f64> = Vec.with_capacity(lines.len() * lines[0].len())
     for l in lines {
@@ -49,7 +63,7 @@ priv fn because(c: Compared, k: u64) needs { std.sys.Stdio } {
     tell("component ${k + 1} goes: its correlation with $label is ${(score * 100.0).round() / 100.0}")
 }
 
-priv fn compare(path: str, r: bleeg.Recording, m: bleeg.Montage, f: bleeg.Ica, who: Vec<u32>, brain: bool, from: f64, to: f64, sign: bleeg.Sign, step: u64) -> Compared needs { std.sys.Fs } fails { Wrong } {
+priv fn compare(path: str, r: bleeg.Recording, m: bleeg.Montage, f: bleeg.Ica, who: Vec<u32>, brain: bool, from: f64, to: f64, sign: bleeg.Sign, step: u64) -> Compared needs { std.sys.Fs, std.tasks.Tasks } fails { Wrong } {
     if who.len() == 0 { return Compared { labels: [], how: bleeg.Match { scores: [], found: [] } } }
     let rate = r.rate(m.traces[0].plus.to_u64())
     let run = std.num.max(rate.to_u64(), 1)
@@ -104,7 +118,7 @@ priv fn heads(r: bleeg.Recording, m: bleeg.Montage) -> bleeg.Montage {
     bleeg.Montage { traces: head, average: m.average, refs: m.refs.clone() }
 }
 
-fn ica(path: str, to: str, r: bleeg.Recording, d: Vec<u8>, all: bleeg.Montage, o: Options) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+fn ica(path: str, to: str, r: bleeg.Recording, d: Vec<u8>, all: bleeg.Montage, o: Options) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
     let m = if o.channels.len() > 0 { all } else { heads(r, all) }
     let c0 = m.traces[0].plus.to_u64()
     for t in m.traces {

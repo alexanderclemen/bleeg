@@ -8,23 +8,34 @@ const WINDOW: f64 = 4.0
 const WINDOWS: u64 = 150
 
 /// How each of these channels did between two times.
-priv fn judged(path: str, r: bleeg.Recording, who: Vec<u32>, from: f64, to: f64) -> Vec<bleeg.Judged> needs { std.sys.Fs } fails { Wrong } {
+priv fn judged(path: str, r: bleeg.Recording, who: Vec<u32>, from: f64, to: f64) -> Vec<bleeg.Judged> needs { std.sys.Fs, std.tasks.Tasks } fails { Wrong } {
     let n = std.num.min(std.num.max(((to - from) / WINDOW).to_u64(), 1), WINDOWS)
     let m = bleeg.plain(who)
-    let all: Vec<Vec<bleeg.Signs>> = []
+    let spans: Vec<(f64, f64)> = []
     for k in 0..n {
         let a = from + (to - from) * k.to_f64() / n.to_f64()
-        let b = std.f64.min(a + WINDOW, to)
-        let wide = values(path, r, m, a, b, bleeg.Look { low: 1.0 })?
-        let slow = values(path, r, m, a, b, bleeg.Look { low: 1.0, high: bleeg.LOW_END })?
-        all.push(bleeg.signs(wide, slow) catch { e => fail wrong(e) })
+        spans.push((a, std.f64.min(a + WINDOW, to)))
+    }
+    let all: Vec<Vec<bleeg.Signs>> = []
+    let slow = bleeg.Look { low: 1.0, high: bleeg.LOW_END }
+    let at: u64 = 0
+    while at < n {
+        // Both filters need the same records.
+        let some = loads(path, r, slow, spans, at)?
+        for g in std.tasks.par_map_dynamic(some, 1, { l => try { bleeg.signs(l.values(r, m, bleeg.Look { low: 1.0 }, spans)?, l.values(r, m, slow, spans)?)? } }) {
+            match g {
+                .Ok(s) => all.push(s.clone()),
+                .Err(e) => fail wrong(e),
+            }
+        }
+        at += some.len()
     }
     bleeg.odd_ones(all) catch { e => fail wrong(e) }
 }
 
 priv fn percent(share: f64) -> u64 { (100.0 * share).round().to_u64() }
 
-fn repair(a: Vec<str>, r: bleeg.Recording, d: Vec<u8>) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+fn repair(a: Vec<str>, r: bleeg.Recording, d: Vec<u8>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
     let path = a[1].clone()
     let to = a[2].clone()
     let from = 0.0

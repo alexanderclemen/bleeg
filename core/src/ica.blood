@@ -349,6 +349,18 @@ priv fn gather(y: [f32], x: [f32], mut sums: [f64], rows: u64) {
     }
 }
 
+/// What one block adds to a round.
+struct Sums {
+    sums: Vec<f64>
+    squares: Vec<f64>
+}
+
+/// One block through both kernels, with `y` to work in.
+priv fn both_ways(w: Vec<f32>, x: [f32], mut y: Vec<f32>, rows: u64, mut sums: Vec<f64>, mut squares: Vec<f64>) {
+    squash(w, x, mut y.items.slice_mut(0, rows * BLOCK), rows, mut squares.items.slice_mut(0, rows))
+    gather(y, x, mut sums.items.slice_mut(0, rows * rows), rows)
+}
+
 /// Splitmix64: the next of a row of numbers that a seed fixes, from 0 up to 1.
 @overflow(wrap)
 pub fn random_unit(mut seed: u64) -> f64 {
@@ -360,8 +372,8 @@ pub fn random_unit(mut seed: u64) -> f64 {
 }
 
 /// Take lines × samples apart into at most `components` components (0: as many as there are). Give it data without
-/// slow drifts, cut below about 1 Hz. The same seed gives the same result.
-pub fn ica(x: [f64], lines: u64, components: u64, seed: u64) -> Ica fails { Bad } {
+/// slow drifts, cut below about 1 Hz. The same seed gives the same result, on however many processors.
+pub fn ica(x: [f64], lines: u64, components: u64, seed: u64) -> Ica needs { std.tasks.Tasks } fails { Bad } {
     if lines == 0 || lines > MOST_LINES || x.len() % std.num.max(lines, 1) != 0 { fail .BadWindow }
     let long = x.len() / lines
     if long < 2 * lines { fail .TooFew }
@@ -411,9 +423,12 @@ pub fn ica(x: [f64], lines: u64, components: u64, seed: u64) -> Ica fails { Bad 
     }
     w = straighten(w, n)
     let small: Vec<f32> = Vec.filled(rows * rows, 0.0)
-    let y: Vec<f32> = Vec.filled(size, 0.0)
     let sums: Vec<f64> = Vec.filled(rows * rows, 0.0)
     let squares: Vec<f64> = Vec.filled(rows, 0.0)
+    // Every block has sums of its own, so only some megabytes of blocks are under way at a time.
+    let width = std.num.max(std.tasks.Tasks.width(), 1)
+    let many = std.num.max(4000000 / (rows * rows), 4 * width)
+    let y: Vec<f32> = Vec.filled(size, 0.0)
     let rounds: u64 = 0
     let settled = false
     while rounds < MOST_ROUNDS && !settled {
@@ -423,10 +438,26 @@ pub fn ica(x: [f64], lines: u64, components: u64, seed: u64) -> Ica fails { Bad 
         }
         for v in mut sums { v = 0.0 }
         for v in mut squares { v = 0.0 }
-        for b in 0..blocks {
-            let here = z[b * size..(b + 1) * size]
-            squash(small, here, mut y.items.slice_mut(0, size), rows, mut squares.items.slice_mut(0, rows))
-            gather(y, here, mut sums.items.slice_mut(0, rows * rows), rows)
+        let at: u64 = 0
+        while at < blocks {
+            let to = std.num.min(at + many, blocks)
+            if width == 1 {
+                for b in at..to { both_ways(small, z[b * size..(b + 1) * size], mut y, rows, mut sums, mut squares) }
+            } else {
+                let share = std.num.max((to - at) / (4 * width), 1)
+                let got = std.tasks.par_map_dynamic([b for b in at..to], share, { b =>
+                    let own = Sums { sums: Vec.filled(rows * rows, 0.0), squares: Vec.filled(rows, 0.0) }
+                    let room: Vec<f32> = Vec.filled(size, 0.0)
+                    both_ways(small, z[b * size..(b + 1) * size], mut room, rows, mut own.sums, mut own.squares)
+                    own
+                })
+                // Added in the order of the blocks, so that the last digits don't depend on the processors either.
+                for g in got {
+                    add(mut sums.items.slice_mut(0, rows * rows), 1.0, g.sums)
+                    add(mut squares.items.slice_mut(0, rows), 1.0, g.squares)
+                }
+            }
+            at = to
         }
         // Newton's step for each row: E[g(y) x] - E[g'(y)] w, where g' = 1 - g².
         let next: Vec<f64> = Vec.with_capacity(n * n)

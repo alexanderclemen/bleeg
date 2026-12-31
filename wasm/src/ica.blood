@@ -10,7 +10,7 @@ namespace bleeg_wasm
 /// the unmixing and the mixing matrix. Returns how many numbers that are.
 @export("eeg_ica") pub fn eeg_ica(x: [f64], lines: u32, components: u32, seed: f64, mut out: [f64]) -> i32 {
     if !(seed >= 0.0) || seed > 9007199254740991.0 { return -7 }
-    let f = bleeg.ica(x, lines.to_u64(), components.to_u64(), seed.to_u64()) catch { e => return code(e) }
+    let f = provide { std.tasks.PoolTasks } { bleeg.ica(x, lines.to_u64(), components.to_u64(), seed.to_u64()) catch { e => return code(e) } }
     let need = 3 + f.mean.len() + f.unmixing.len() + f.mixing.len()
     if need > out.len() { return -7 }
     out[0] = f.components.to_f64()

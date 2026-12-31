@@ -9,29 +9,51 @@ priv fn night(path: str, r: bleeg.Recording, m: bleeg.Montage, o: Options, epoch
     let size = bleeg.segment(rate, bleeg.LOOK)
     let out: Vec<Vec<Option<Vec<f64>>>> = [[] for _ in m.traces]
     let runs = r.runs(c)
+    let spans: Vec<(f64, f64)> = []
     let at: u64 = 0
     while at < epochs {
-        let to = std.num.min(at + 20, epochs)
-        let a = o.from + at.to_f64() * bleeg.EPOCH
-        let b = std.f64.min(o.from + to.to_f64() * bleeg.EPOCH, r.seconds())
-        let x = values(path, r, m, a, b, o.look)?
-        let first = r.sample_at(c, a).to_i64()
-        let w = bleeg.waves(m.traces.len(), rate, size, 0.5, 30.0) catch { e => fail wrong(e) }
-        let starts: Vec<u64> = []
-        let parts: Vec<(u64, u64)> = []
-        for e in at..to {
-            let from = starts.len()
-            for k in 0..14u64 {
-                let s = r.sample_at(c, o.from + e.to_f64() * bleeg.EPOCH + 2.0 * k.to_f64()).to_i64()
-                if s >= first && (s - first).to_u64() + size <= x[0].len() && runs.any({ q => s >= q.0 && s + size.to_i64() <= q.1 }) { starts.push((s - first).to_u64()) }
+        spans.push((o.from + at.to_f64() * bleeg.EPOCH, std.f64.min(o.from + std.num.min(at + TWENTY, epochs).to_f64() * bleeg.EPOCH, r.seconds())))
+        at += TWENTY
+    }
+    at = 0
+    while at < spans.len() {
+        let some = loads(path, r, o.look, spans, at)?
+        let got = std.tasks.par_map_dynamic(some, 1, { l => try { numbers_of(r, l.values(r, m, o.look, spans)?, r.sample_at(c, spans[l.k].0).to_i64(), l.k * TWENTY, std.num.min((l.k + 1) * TWENTY, epochs), c, o.from, size, runs)? } })
+        for g in got {
+            match g {
+                .Ok(part) => {
+                    for l in 0..part.len() {
+                        for v in part[l] { out[l].push(v.clone()) }
+                    }
+                },
+                .Err(e) => fail wrong(e),
             }
-            parts.push((from, starts.len()))
         }
-        w.add(x, starts) catch { e => fail wrong(e) }
-        for (from, end) in parts {
-            for l in 0..m.traces.len() { out[l].push(if end - from >= 7 { .Some(w.sleep_numbers(l, from, end)) } else { .None }) }
+        at += some.len()
+    }
+    out
+}
+
+/// Epochs that are loaded together.
+const TWENTY: u64 = 20
+
+/// The same for epochs `at` up to `to`, from samples of which the first is number `first`.
+priv fn numbers_of(r: bleeg.Recording, x: Vec<Vec<f64>>, first: i64, at: u64, to: u64, c: u64, start: f64, size: u64, runs: Vec<(i64, i64)>) -> Vec<Vec<Option<Vec<f64>>>> fails { bleeg.Bad } {
+    let out: Vec<Vec<Option<Vec<f64>>>> = [[] for _ in x]
+    let w = bleeg.waves(x.len(), r.rate(c), size, 0.5, 30.0)?
+    let starts: Vec<u64> = []
+    let parts: Vec<(u64, u64)> = []
+    for e in at..to {
+        let from = starts.len()
+        for k in 0..14u64 {
+            let s = r.sample_at(c, start + e.to_f64() * bleeg.EPOCH + 2.0 * k.to_f64()).to_i64()
+            if s >= first && (s - first).to_u64() + size <= x[0].len() && runs.any({ q => s >= q.0 && s + size.to_i64() <= q.1 }) { starts.push((s - first).to_u64()) }
         }
-        at = to
+        parts.push((from, starts.len()))
+    }
+    w.add(x, starts)?
+    for (from, end) in parts {
+        for l in 0..x.len() { out[l].push(if end - from >= 7 { .Some(w.sleep_numbers(l, from, end)) } else { .None }) }
     }
     out
 }

@@ -2,7 +2,7 @@ namespace bleeg_cli
 
 // Rhythms apart from the background of the spectrum: a table with a row per channel, or a picture.
 
-fn rhythms(path: str, to: str, file: Opened, m: bleeg.Montage, given: Options) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+fn rhythms(path: str, to: str, file: Opened, m: bleeg.Montage, given: Options) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
     let o = given.clone()
     let r = file.r.clone()
     let table = std.text.ascii_lower_str(to).ends_with(".csv")
@@ -20,8 +20,12 @@ fn rhythms(path: str, to: str, file: Opened, m: bleeg.Montage, given: Options) n
     out.push_str("\n")
     let all: Vec<bleeg.Hilly> = []
     let poor: Vec<str> = []
-    for p in parts(path, file, o)? {
-        let s = spectra(path, r, m, o, p.spans)?
+    let every = parts(path, file, o)?
+    let ready: Vec<Vec<bleeg.Spectrum>> = []
+    for i in 0..every.len() {
+        let p = every[i]
+        if i % PARTS == 0 { ready = spectra(path, r, m, o, [q.spans.clone() for q in every[i..std.num.min(i + PARTS, every.len())]])? }
+        let s = ready[i % PARTS]
         for k in 0..s.len() {
             let name = r.trace_name(m.traces[k])
             let title = if p.during.len() > 0 { "$name, ${p.during}" } else if o.every > 0.0 { "$name, ${bleeg.clock(p.from)}" } else { name.clone() }

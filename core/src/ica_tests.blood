@@ -42,67 +42,73 @@ priv fn like(a: [f64], b: [f64]) -> f64 {
 }
 
 test "mixed sources are found again, whatever the seed" {
-    let (x, s) = mixed(5)
-    let long = s.len() / 4
-    for seed in [1u64, 2, 3] {
-        let f = ica(x, 6, 0, seed)?
-        assert f.components == 4
-        assert f.settled
-        assert f.rounds < 100
-        let used: Vec<u64> = []
-        for k in 0..4 {
-            let best = 0.0
-            let who: u64 = 0
-            for c in 0..4 {
-                let y: Vec<f64> = Vec.filled(long, 0.0)
-                for i in 0..6 {
-                    for t in 0..long { y[t] += f.unmixing[c * 6 + i] * (x[i * long + t] - f.mean[i]) }
-                }
-                let r = like(y, s[k * long..(k + 1) * long]).abs()
-                if r > best {
-                    best = r
-                    who = c
-                }
-            }
-            assert best > 0.99
-            assert !used.contains(who)
-            used.push(who)
-        }
-        // Together the components are the whole recording.
-        for t in [0u64, 777, 4999] {
-            for l in 0..6 {
-                let back = f.mean[l]
+    provide { std.tasks.PoolTasks } {
+        let (x, s) = mixed(5)
+        let long = s.len() / 4
+        for seed in [1u64, 2, 3] {
+            let f = ica(x, 6, 0, seed)?
+            assert f.components == 4
+            assert f.settled
+            assert f.rounds < 100
+            let used: Vec<u64> = []
+            for k in 0..4 {
+                let best = 0.0
+                let who: u64 = 0
                 for c in 0..4 {
-                    let y = 0.0
-                    for i in 0..6 { y += f.unmixing[c * 6 + i] * (x[i * long + t] - f.mean[i]) }
-                    back += f.mixing[l * 4 + c] * y
+                    let y: Vec<f64> = Vec.filled(long, 0.0)
+                    for i in 0..6 {
+                        for t in 0..long { y[t] += f.unmixing[c * 6 + i] * (x[i * long + t] - f.mean[i]) }
+                    }
+                    let r = like(y, s[k * long..(k + 1) * long]).abs()
+                    if r > best {
+                        best = r
+                        who = c
+                    }
                 }
-                assert (back - x[l * long + t]).abs() < 0.000001
+                assert best > 0.99
+                assert !used.contains(who)
+                used.push(who)
+            }
+            // Together the components are the whole recording.
+            for t in [0u64, 777, 4999] {
+                for l in 0..6 {
+                    let back = f.mean[l]
+                    for c in 0..4 {
+                        let y = 0.0
+                        for i in 0..6 { y += f.unmixing[c * 6 + i] * (x[i * long + t] - f.mean[i]) }
+                        back += f.mixing[l * 4 + c] * y
+                    }
+                    assert (back - x[l * long + t]).abs() < 0.000001
+                }
             }
         }
     }
 }
 
 test "one seed gives one result, and fewer components can be asked for" {
-    let (x, _) = mixed(9)
-    let a = ica(x, 6, 0, 42)?
-    assert a.mixing == ica(x, 6, 0, 42)?.mixing
-    let few = ica(x, 6, 2, 42)?
-    assert few.components == 2
-    // The means may come from elsewhere: here two samples of each of six lines.
-    few.level([0.0, 2.0, 3.0, 5.0, 1.0, 1.0, 7.0, 9.0, 0.0, 0.0, 4.0, 4.0])?
-    assert few.mean == [1.0, 4.0, 1.0, 8.0, 0.0, 4.0]
-    assert (try few.level([1.0, 2.0])).err() is .Some(.BadWindow)
+    provide { std.tasks.PoolTasks } {
+        let (x, _) = mixed(9)
+        let a = ica(x, 6, 0, 42)?
+        assert a.mixing == ica(x, 6, 0, 42)?.mixing
+        let few = ica(x, 6, 2, 42)?
+        assert few.components == 2
+        // The means may come from elsewhere: here two samples of each of six lines.
+        few.level([0.0, 2.0, 3.0, 5.0, 1.0, 1.0, 7.0, 9.0, 0.0, 0.0, 4.0, 4.0])?
+        assert few.mean == [1.0, 4.0, 1.0, 8.0, 0.0, 4.0]
+        assert (try few.level([1.0, 2.0])).err() is .Some(.BadWindow)
+    }
 }
 
 test "nothing to find is an error" {
-    let flat: Vec<f64> = Vec.filled(1000, 3.0)
-    assert (try ica(flat, 2, 0, 1)).err() is .Some(.Flat)
-    flat[7] = std.f64.NAN
-    assert (try ica(flat, 2, 0, 1)).err() is .Some(.Flat)
-    assert (try ica(flat[0..10], 10, 0, 1)).err() is .Some(.TooFew)
-    assert (try ica(flat[0..11], 2, 0, 1)).err() is .Some(.BadWindow)
-    assert (try ica([], 0, 0, 1)).err() is .Some(.BadWindow)
+    provide { std.tasks.PoolTasks } {
+        let flat: Vec<f64> = Vec.filled(1000, 3.0)
+        assert (try ica(flat, 2, 0, 1)).err() is .Some(.Flat)
+        flat[7] = std.f64.NAN
+        assert (try ica(flat, 2, 0, 1)).err() is .Some(.Flat)
+        assert (try ica(flat[0..10], 10, 0, 1)).err() is .Some(.TooFew)
+        assert (try ica(flat[0..11], 2, 0, 1)).err() is .Some(.BadWindow)
+        assert (try ica([], 0, 0, 1)).err() is .Some(.BadWindow)
+    }
 }
 
 test "eigenvectors of matrices that are full, repeated or empty" {
@@ -127,35 +133,37 @@ test "eigenvectors of matrices that are full, repeated or empty" {
 }
 
 test "components leave the file and nothing else changes" {
-    let d = sample()
-    let r = parse(d, d.len())?
-    let heads: Vec<u32> = [i.to_u32() for i in 0..19]
-    let x: Vec<f64> = []
-    for c in heads {
-        for v in r.samples(d[r.header..d.len()], 0, c.to_u64(), 0, 40 * 256)? { x.push(v) }
+    provide { std.tasks.PoolTasks } {
+        let d = sample()
+        let r = parse(d, d.len())?
+        let heads: Vec<u32> = [i.to_u32() for i in 0..19]
+        let x: Vec<f64> = []
+        for c in heads {
+            for v in r.samples(d[r.header..d.len()], 0, c.to_u64(), 0, 40 * 256)? { x.push(v) }
+        }
+        let f = ica(x, 19, 0, 1)?
+        let m = plain(heads)
+        let before = d[r.header..d.len()].to_vec()
+        let part = before.clone()
+        let cut = f.cut(m, [0, 3])?
+        let gone = r.taken(before, 0, cut)?
+        assert r.patch(d, mut part.items.slice_mut(0, part.len()), cut)? == 0
+        for c in 0..19u64 {
+            let old = r.samples(before, 0, c, 0, 5000)?
+            let new = r.samples(part, 0, c, 0, 5000)?
+            // The example's steps are 0.1 µV.
+            for t in 0..5000 { assert (old[t] - gone[c][t] - new[t]).abs() < 0.0500001 }
+        }
+        // The ECG and the annotations keep every byte.
+        for k in 0..r.records { assert part[k * r.size + r.channels[19].at..(k + 1) * r.size] == before[k * r.size + r.channels[19].at..(k + 1) * r.size] }
+        // A montage takes the same out before it compares.
+        let clean = r.values(before, 0, Montage { traces: [Trace { plus: 0, minus: 2 }], cut: .Some(cut.clone()) }, 0.0, 2.0, Look {})?
+        let raw = r.values(before, 0, Montage { traces: [Trace { plus: 0, minus: 2 }] }, 0.0, 2.0, Look {})?
+        for t in 0..512 { assert (raw[0][t] - gone[0][t] + gone[2][t] - clean[0][t]).abs() < 0.0000001 }
+        assert (try f.cut(m, [19])).err() is .Some(.BadWindow)
+        cut.mean.push(0.0)
+        assert (try r.taken(before, 0, cut)).err() is .Some(.BadWindow)
     }
-    let f = ica(x, 19, 0, 1)?
-    let m = plain(heads)
-    let before = d[r.header..d.len()].to_vec()
-    let part = before.clone()
-    let cut = f.cut(m, [0, 3])?
-    let gone = r.taken(before, 0, cut)?
-    assert r.patch(d, mut part.items.slice_mut(0, part.len()), cut)? == 0
-    for c in 0..19u64 {
-        let old = r.samples(before, 0, c, 0, 5000)?
-        let new = r.samples(part, 0, c, 0, 5000)?
-        // The example's steps are 0.1 µV.
-        for t in 0..5000 { assert (old[t] - gone[c][t] - new[t]).abs() < 0.0500001 }
-    }
-    // The ECG and the annotations keep every byte.
-    for k in 0..r.records { assert part[k * r.size + r.channels[19].at..(k + 1) * r.size] == before[k * r.size + r.channels[19].at..(k + 1) * r.size] }
-    // A montage takes the same out before it compares.
-    let clean = r.values(before, 0, Montage { traces: [Trace { plus: 0, minus: 2 }], cut: .Some(cut.clone()) }, 0.0, 2.0, Look {})?
-    let raw = r.values(before, 0, Montage { traces: [Trace { plus: 0, minus: 2 }] }, 0.0, 2.0, Look {})?
-    for t in 0..512 { assert (raw[0][t] - gone[0][t] + gone[2][t] - clean[0][t]).abs() < 0.0000001 }
-    assert (try f.cut(m, [19])).err() is .Some(.BadWindow)
-    cut.mean.push(0.0)
-    assert (try r.taken(before, 0, cut)).err() is .Some(.BadWindow)
 }
 
 test "wide files, and samples that would leave the range" {
@@ -202,4 +210,12 @@ test "eyes and heart are known by their names" {
     assert eyes(named("FP1-F7,F7-T7,FP2-F8")) == ([0, 2], true)
     assert eyes(named("O1,O2")) == ([], true)
     assert hearts(named("O1,ekg 1,ECG")) == ([1, 2])
+}
+
+test "one processor and several give the same components to the last digit" {
+    let (x, _) = mixed(7)
+    let one = provide { std.tasks.Tasks.Deterministic } { ica(x, 6, 0, 3)? }
+    let several = provide { std.tasks.PoolTasks } { ica(x, 6, 0, 3)? }
+    assert one.mixing == several.mixing
+    assert one.unmixing == several.unmixing
 }

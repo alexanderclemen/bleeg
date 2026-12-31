@@ -67,11 +67,11 @@ fn turns(n: u64) -> Turns {
     t
 }
 
-/// The prime factors of a length that has none above 5.
+/// The steps of a transform of a length that has no prime factor above 5: fives, threes, fours, and a two if one is left.
 fn parts_of_five(n: u64) -> Vec<u64> {
     let out: Vec<u64> = []
     let left = n
-    for p in [5u64, 3, 2] {
+    for p in [5u64, 3, 4, 2] {
         while left % p == 0 {
             out.push(p)
             left /= p
@@ -81,58 +81,361 @@ fn parts_of_five(n: u64) -> Vec<u64> {
 }
 
 /// One stage of the transform after Stockham, for `LANES` signals side by side: `done` points are joined already,
-/// `p` such parts are joined now. `x` goes in, `y` comes out.
-@overflow(wrap)
+/// `p` such parts are joined now, 2 to 5 of them. `x` goes in, `y` comes out.
 fn stage(xr: [f64], xi: [f64], mut yr: [f64], mut yi: [f64], n: u64, p: u64, done: u64, t: Turns) {
-    let apart = n / p
-    let skip = n / (done * p)
-    // The parts that are joined next to each other, and the places inside one: together they count to `apart`.
-    let k: u64 = 0
-    let to: u64 = 0
-    for j in 0..apart {
-        if k == done {
-            k = 0
-            to += done * (p - 1)
+    match p {
+        2 => twos(xr, xi, mut yr, mut yi, n, done, t),
+        3 => threes(xr, xi, mut yr, mut yi, n, done, t),
+        4 => fours(xr, xi, mut yr, mut yi, n, done, t),
+        _ => fives(xr, xi, mut yr, mut yi, n, done, t),
+    }
+}
+
+/// The points at `at`, turned by the `w`-th part of a turn.
+@overflow(wrap) @inline(always)
+priv fn twisted(xr: [f64], xi: [f64], at: u64, t: Turns, w: u64) -> (simd<f64, 4>, simd<f64, 4>) {
+    let c = std.simd.f64x4.splat(t.re[w])
+    let s = std.simd.f64x4.splat(t.im[w])
+    let r = std.simd.f64x4.load_slice(xr, at)
+    let i = std.simd.f64x4.load_slice(xi, at)
+    (r * c - i * s, r * s + i * c)
+}
+
+@overflow(wrap)
+priv fn twos(xr: [f64], xi: [f64], mut yr: [f64], mut yi: [f64], n: u64, done: u64, t: Turns) {
+    let leg = n / 2 * LANES
+    let hop = done * LANES
+    let skip = n / (done * 2)
+    if done == 1 {
+        // Nothing is turned yet.
+        let are = xr[0..][0..leg]
+        let aim = xi[0..][0..leg]
+        let bre = xr[leg..][0..leg]
+        let bim = xi[leg..][0..leg]
+        let i: u64 = 0
+        let to: u64 = 0
+        while i < leg {
+            let ar = std.simd.f64x4.load_slice(are, i)
+            let ai = std.simd.f64x4.load_slice(aim, i)
+            let br = std.simd.f64x4.load_slice(bre, i)
+            let bi = std.simd.f64x4.load_slice(bim, i)
+            std.simd.f64x4.store_slice(ar + br, mut yr, to)
+            std.simd.f64x4.store_slice(ai + bi, mut yi, to)
+            std.simd.f64x4.store_slice(ar - br, mut yr, to + hop)
+            std.simd.f64x4.store_slice(ai - bi, mut yi, to + hop)
+            i += LANES
+            to += 2 * LANES
         }
-        if p == 2 {
-            let c = std.simd.f64x4.splat(t.re[k * skip])
-            let s = std.simd.f64x4.splat(t.im[k * skip])
-            let ar = std.simd.f64x4.load_slice(xr, j * LANES)
-            let ai = std.simd.f64x4.load_slice(xi, j * LANES)
-            let br = std.simd.f64x4.load_slice(xr, (j + apart) * LANES)
-            let bi = std.simd.f64x4.load_slice(xi, (j + apart) * LANES)
-            let wr = br * c - bi * s
-            let wi = br * s + bi * c
-            std.simd.f64x4.store_slice(ar + wr, mut yr, to * LANES)
-            std.simd.f64x4.store_slice(ai + wi, mut yi, to * LANES)
-            std.simd.f64x4.store_slice(ar - wr, mut yr, (to + done) * LANES)
-            std.simd.f64x4.store_slice(ai - wi, mut yi, (to + done) * LANES)
-            k += 1
-            to += 1
-            continue
+        return
+    }
+    for part in 0..skip {
+        let from = part * hop
+        let are = xr[from..][0..hop]
+        let aim = xi[from..][0..hop]
+        let bre = xr[from + leg..][0..hop]
+        let bim = xi[from + leg..][0..hop]
+        let i: u64 = 0
+        let to = from * 2
+        let w: u64 = 0
+        while i < hop {
+            let ar = std.simd.f64x4.load_slice(are, i)
+            let ai = std.simd.f64x4.load_slice(aim, i)
+            let (br, bi): (simd<f64, 4>, simd<f64, 4>) = twisted(bre, bim, i, t, w)
+            std.simd.f64x4.store_slice(ar + br, mut yr, to)
+            std.simd.f64x4.store_slice(ai + bi, mut yi, to)
+            std.simd.f64x4.store_slice(ar - br, mut yr, to + hop)
+            std.simd.f64x4.store_slice(ai - bi, mut yi, to + hop)
+            i += LANES
+            to += LANES
+            w += skip
         }
-        for q in 0..p {
-            let sr = std.simd.f64x4.splat(0.0)
-            let si = std.simd.f64x4.splat(0.0)
-            // From one part to the next: its twiddle, and its place in the small transform of p points, in one turn.
-            let on = k * skip + q * apart
-            if on >= n { on -= n }
-            let w: u64 = 0
-            for r in 0..p {
-                let c = std.simd.f64x4.splat(t.re[w])
-                let s = std.simd.f64x4.splat(t.im[w])
-                let br = std.simd.f64x4.load_slice(xr, (j + r * apart) * LANES)
-                let bi = std.simd.f64x4.load_slice(xi, (j + r * apart) * LANES)
-                sr = sr + br * c - bi * s
-                si = si + br * s + bi * c
-                w += on
-                if w >= n { w -= n }
-            }
-            std.simd.f64x4.store_slice(sr, mut yr, (to + q * done) * LANES)
-            std.simd.f64x4.store_slice(si, mut yi, (to + q * done) * LANES)
+    }
+}
+
+@overflow(wrap)
+priv fn threes(xr: [f64], xi: [f64], mut yr: [f64], mut yi: [f64], n: u64, done: u64, t: Turns) {
+    let leg = n / 3 * LANES
+    let hop = done * LANES
+    let skip = n / (done * 3)
+    // Cosine and sine of a third of a turn.
+    let half = std.simd.f64x4.splat(0.5)
+    let third = std.simd.f64x4.splat(0.8660254037844386)
+    if done == 1 {
+        // Nothing is turned yet.
+        let are = xr[0..][0..leg]
+        let aim = xi[0..][0..leg]
+        let bre = xr[leg..][0..leg]
+        let bim = xi[leg..][0..leg]
+        let cre = xr[2 * leg..][0..leg]
+        let cim = xi[2 * leg..][0..leg]
+        let i: u64 = 0
+        let to: u64 = 0
+        while i < leg {
+            let ar = std.simd.f64x4.load_slice(are, i)
+            let ai = std.simd.f64x4.load_slice(aim, i)
+            let br = std.simd.f64x4.load_slice(bre, i)
+            let bi = std.simd.f64x4.load_slice(bim, i)
+            let cr = std.simd.f64x4.load_slice(cre, i)
+            let ci = std.simd.f64x4.load_slice(cim, i)
+            let pr = br + cr
+            let pi = bi + ci
+            let mr = ar - half * pr
+            let mi = ai - half * pi
+            let nr = third * (br - cr)
+            let ni = third * (bi - ci)
+            std.simd.f64x4.store_slice(ar + pr, mut yr, to)
+            std.simd.f64x4.store_slice(ai + pi, mut yi, to)
+            std.simd.f64x4.store_slice(mr + ni, mut yr, to + hop)
+            std.simd.f64x4.store_slice(mi - nr, mut yi, to + hop)
+            std.simd.f64x4.store_slice(mr - ni, mut yr, to + 2 * hop)
+            std.simd.f64x4.store_slice(mi + nr, mut yi, to + 2 * hop)
+            i += LANES
+            to += 3 * LANES
         }
-        k += 1
-        to += 1
+        return
+    }
+    for part in 0..skip {
+        let from = part * hop
+        let are = xr[from..][0..hop]
+        let aim = xi[from..][0..hop]
+        let bre = xr[from + leg..][0..hop]
+        let bim = xi[from + leg..][0..hop]
+        let cre = xr[from + 2 * leg..][0..hop]
+        let cim = xi[from + 2 * leg..][0..hop]
+        let i: u64 = 0
+        let to = from * 3
+        let w: u64 = 0
+        while i < hop {
+            let ar = std.simd.f64x4.load_slice(are, i)
+            let ai = std.simd.f64x4.load_slice(aim, i)
+            let (br, bi): (simd<f64, 4>, simd<f64, 4>) = twisted(bre, bim, i, t, w)
+            let (cr, ci): (simd<f64, 4>, simd<f64, 4>) = twisted(cre, cim, i, t, 2 * w)
+            let pr = br + cr
+            let pi = bi + ci
+            let mr = ar - half * pr
+            let mi = ai - half * pi
+            let nr = third * (br - cr)
+            let ni = third * (bi - ci)
+            std.simd.f64x4.store_slice(ar + pr, mut yr, to)
+            std.simd.f64x4.store_slice(ai + pi, mut yi, to)
+            std.simd.f64x4.store_slice(mr + ni, mut yr, to + hop)
+            std.simd.f64x4.store_slice(mi - nr, mut yi, to + hop)
+            std.simd.f64x4.store_slice(mr - ni, mut yr, to + 2 * hop)
+            std.simd.f64x4.store_slice(mi + nr, mut yi, to + 2 * hop)
+            i += LANES
+            to += LANES
+            w += skip
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn fours(xr: [f64], xi: [f64], mut yr: [f64], mut yi: [f64], n: u64, done: u64, t: Turns) {
+    let leg = n / 4 * LANES
+    let hop = done * LANES
+    let skip = n / (done * 4)
+    if done == 1 {
+        // Nothing is turned yet.
+        let are = xr[0..][0..leg]
+        let aim = xi[0..][0..leg]
+        let bre = xr[leg..][0..leg]
+        let bim = xi[leg..][0..leg]
+        let cre = xr[2 * leg..][0..leg]
+        let cim = xi[2 * leg..][0..leg]
+        let dre = xr[3 * leg..][0..leg]
+        let dim = xi[3 * leg..][0..leg]
+        let i: u64 = 0
+        let to: u64 = 0
+        while i < leg {
+            let ar = std.simd.f64x4.load_slice(are, i)
+            let ai = std.simd.f64x4.load_slice(aim, i)
+            let br = std.simd.f64x4.load_slice(bre, i)
+            let bi = std.simd.f64x4.load_slice(bim, i)
+            let cr = std.simd.f64x4.load_slice(cre, i)
+            let ci = std.simd.f64x4.load_slice(cim, i)
+            let dr = std.simd.f64x4.load_slice(dre, i)
+            let di = std.simd.f64x4.load_slice(dim, i)
+            let pr = ar + cr
+            let pi = ai + ci
+            let mr = ar - cr
+            let mi = ai - ci
+            let qr = br + dr
+            let qi = bi + di
+            let nr = br - dr
+            let ni = bi - di
+            std.simd.f64x4.store_slice(pr + qr, mut yr, to)
+            std.simd.f64x4.store_slice(pi + qi, mut yi, to)
+            std.simd.f64x4.store_slice(mr + ni, mut yr, to + hop)
+            std.simd.f64x4.store_slice(mi - nr, mut yi, to + hop)
+            std.simd.f64x4.store_slice(pr - qr, mut yr, to + 2 * hop)
+            std.simd.f64x4.store_slice(pi - qi, mut yi, to + 2 * hop)
+            std.simd.f64x4.store_slice(mr - ni, mut yr, to + 3 * hop)
+            std.simd.f64x4.store_slice(mi + nr, mut yi, to + 3 * hop)
+            i += LANES
+            to += 4 * LANES
+        }
+        return
+    }
+    for part in 0..skip {
+        let from = part * hop
+        let are = xr[from..][0..hop]
+        let aim = xi[from..][0..hop]
+        let bre = xr[from + leg..][0..hop]
+        let bim = xi[from + leg..][0..hop]
+        let cre = xr[from + 2 * leg..][0..hop]
+        let cim = xi[from + 2 * leg..][0..hop]
+        let dre = xr[from + 3 * leg..][0..hop]
+        let dim = xi[from + 3 * leg..][0..hop]
+        let i: u64 = 0
+        let to = from * 4
+        let w: u64 = 0
+        while i < hop {
+            let ar = std.simd.f64x4.load_slice(are, i)
+            let ai = std.simd.f64x4.load_slice(aim, i)
+            let (br, bi): (simd<f64, 4>, simd<f64, 4>) = twisted(bre, bim, i, t, w)
+            let (cr, ci): (simd<f64, 4>, simd<f64, 4>) = twisted(cre, cim, i, t, 2 * w)
+            let (dr, di): (simd<f64, 4>, simd<f64, 4>) = twisted(dre, dim, i, t, 3 * w)
+            let pr = ar + cr
+            let pi = ai + ci
+            let mr = ar - cr
+            let mi = ai - ci
+            let qr = br + dr
+            let qi = bi + di
+            let nr = br - dr
+            let ni = bi - di
+            std.simd.f64x4.store_slice(pr + qr, mut yr, to)
+            std.simd.f64x4.store_slice(pi + qi, mut yi, to)
+            std.simd.f64x4.store_slice(mr + ni, mut yr, to + hop)
+            std.simd.f64x4.store_slice(mi - nr, mut yi, to + hop)
+            std.simd.f64x4.store_slice(pr - qr, mut yr, to + 2 * hop)
+            std.simd.f64x4.store_slice(pi - qi, mut yi, to + 2 * hop)
+            std.simd.f64x4.store_slice(mr - ni, mut yr, to + 3 * hop)
+            std.simd.f64x4.store_slice(mi + nr, mut yi, to + 3 * hop)
+            i += LANES
+            to += LANES
+            w += skip
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn fives(xr: [f64], xi: [f64], mut yr: [f64], mut yi: [f64], n: u64, done: u64, t: Turns) {
+    let leg = n / 5 * LANES
+    let hop = done * LANES
+    let skip = n / (done * 5)
+    // Cosines and sines of one and two fifths of a turn.
+    let c1 = std.simd.f64x4.splat(0.30901699437494745)
+    let c2 = std.simd.f64x4.splat(-0.8090169943749475)
+    let s1 = std.simd.f64x4.splat(0.9510565162951535)
+    let s2 = std.simd.f64x4.splat(0.5877852522924731)
+    if done == 1 {
+        // Nothing is turned yet.
+        let are = xr[0..][0..leg]
+        let aim = xi[0..][0..leg]
+        let bre = xr[leg..][0..leg]
+        let bim = xi[leg..][0..leg]
+        let cre = xr[2 * leg..][0..leg]
+        let cim = xi[2 * leg..][0..leg]
+        let dre = xr[3 * leg..][0..leg]
+        let dim = xi[3 * leg..][0..leg]
+        let ere = xr[4 * leg..][0..leg]
+        let eim = xi[4 * leg..][0..leg]
+        let i: u64 = 0
+        let to: u64 = 0
+        while i < leg {
+            let ar = std.simd.f64x4.load_slice(are, i)
+            let ai = std.simd.f64x4.load_slice(aim, i)
+            let br = std.simd.f64x4.load_slice(bre, i)
+            let bi = std.simd.f64x4.load_slice(bim, i)
+            let cr = std.simd.f64x4.load_slice(cre, i)
+            let ci = std.simd.f64x4.load_slice(cim, i)
+            let dr = std.simd.f64x4.load_slice(dre, i)
+            let di = std.simd.f64x4.load_slice(dim, i)
+            let er = std.simd.f64x4.load_slice(ere, i)
+            let ei = std.simd.f64x4.load_slice(eim, i)
+            let pr = br + er
+            let pi = bi + ei
+            let qr = cr + dr
+            let qi = ci + di
+            let ur = br - er
+            let ui = bi - ei
+            let vr = cr - dr
+            let vi = ci - di
+            let mr = ar + c1 * pr + c2 * qr
+            let mi = ai + c1 * pi + c2 * qi
+            let nr = s1 * ur + s2 * vr
+            let ni = s1 * ui + s2 * vi
+            std.simd.f64x4.store_slice(ar + pr + qr, mut yr, to)
+            std.simd.f64x4.store_slice(ai + pi + qi, mut yi, to)
+            std.simd.f64x4.store_slice(mr + ni, mut yr, to + hop)
+            std.simd.f64x4.store_slice(mi - nr, mut yi, to + hop)
+            std.simd.f64x4.store_slice(mr - ni, mut yr, to + 4 * hop)
+            std.simd.f64x4.store_slice(mi + nr, mut yi, to + 4 * hop)
+            mr = ar + c2 * pr + c1 * qr
+            mi = ai + c2 * pi + c1 * qi
+            nr = s2 * ur - s1 * vr
+            ni = s2 * ui - s1 * vi
+            std.simd.f64x4.store_slice(mr + ni, mut yr, to + 2 * hop)
+            std.simd.f64x4.store_slice(mi - nr, mut yi, to + 2 * hop)
+            std.simd.f64x4.store_slice(mr - ni, mut yr, to + 3 * hop)
+            std.simd.f64x4.store_slice(mi + nr, mut yi, to + 3 * hop)
+            i += LANES
+            to += 5 * LANES
+        }
+        return
+    }
+    for part in 0..skip {
+        let from = part * hop
+        let are = xr[from..][0..hop]
+        let aim = xi[from..][0..hop]
+        let bre = xr[from + leg..][0..hop]
+        let bim = xi[from + leg..][0..hop]
+        let cre = xr[from + 2 * leg..][0..hop]
+        let cim = xi[from + 2 * leg..][0..hop]
+        let dre = xr[from + 3 * leg..][0..hop]
+        let dim = xi[from + 3 * leg..][0..hop]
+        let ere = xr[from + 4 * leg..][0..hop]
+        let eim = xi[from + 4 * leg..][0..hop]
+        let i: u64 = 0
+        let to = from * 5
+        let w: u64 = 0
+        while i < hop {
+            let ar = std.simd.f64x4.load_slice(are, i)
+            let ai = std.simd.f64x4.load_slice(aim, i)
+            let (br, bi): (simd<f64, 4>, simd<f64, 4>) = twisted(bre, bim, i, t, w)
+            let (cr, ci): (simd<f64, 4>, simd<f64, 4>) = twisted(cre, cim, i, t, 2 * w)
+            let (dr, di): (simd<f64, 4>, simd<f64, 4>) = twisted(dre, dim, i, t, 3 * w)
+            let (er, ei): (simd<f64, 4>, simd<f64, 4>) = twisted(ere, eim, i, t, 4 * w)
+            let pr = br + er
+            let pi = bi + ei
+            let qr = cr + dr
+            let qi = ci + di
+            let ur = br - er
+            let ui = bi - ei
+            let vr = cr - dr
+            let vi = ci - di
+            let mr = ar + c1 * pr + c2 * qr
+            let mi = ai + c1 * pi + c2 * qi
+            let nr = s1 * ur + s2 * vr
+            let ni = s1 * ui + s2 * vi
+            std.simd.f64x4.store_slice(ar + pr + qr, mut yr, to)
+            std.simd.f64x4.store_slice(ai + pi + qi, mut yi, to)
+            std.simd.f64x4.store_slice(mr + ni, mut yr, to + hop)
+            std.simd.f64x4.store_slice(mi - nr, mut yi, to + hop)
+            std.simd.f64x4.store_slice(mr - ni, mut yr, to + 4 * hop)
+            std.simd.f64x4.store_slice(mi + nr, mut yi, to + 4 * hop)
+            mr = ar + c2 * pr + c1 * qr
+            mi = ai + c2 * pi + c1 * qi
+            nr = s2 * ur - s1 * vr
+            ni = s2 * ui - s1 * vi
+            std.simd.f64x4.store_slice(mr + ni, mut yr, to + 2 * hop)
+            std.simd.f64x4.store_slice(mi - nr, mut yi, to + 2 * hop)
+            std.simd.f64x4.store_slice(mr - ni, mut yr, to + 3 * hop)
+            std.simd.f64x4.store_slice(mi + nr, mut yi, to + 3 * hop)
+            i += LANES
+            to += LANES
+            w += skip
+        }
     }
 }
 

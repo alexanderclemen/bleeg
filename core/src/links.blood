@@ -127,18 +127,22 @@ pub fn Waves.row(w: Waves, line: u64, how: Tie, bands: Vec<(u64, u64)>, signs: [
     let trials = if how is .Coherence || wide == 0 { 0 } else { signs.len() / wide }
     let out = Row { values: [], largest: Vec.filled(trials * bands.len(), std.f64.NEG_INFINITY) }
     let sums: Vec<f64> = Vec.filled(trials, 0.0)
-    let im: Vec<f32> = Vec.filled(wide, 0.0)
+    // Delays of up to `SIDE_BY_SIDE` frequencies, each with its squares and what it is divided by.
+    let im: Vec<f32> = Vec.filled(SIDE_BY_SIDE * wide, 0.0)
+    let squares: Vec<f64> = Vec.filled(SIDE_BY_SIDE, 0.0)
+    let whole: Vec<f64> = Vec.filled(SIDE_BY_SIDE, 0.0)
     for other in line + 1..w.re.len() {
         for b in 0..bands.len() {
             let (from, to): (u64, u64) = bands[b]
             let all = 0.0
             for i in 0..trials { sums[i] = 0.0 }
+            let held: u64 = 0
             for k in from..to {
                 // The cross-spectrum of the two, piece by piece.
                 let same = 0.0
                 let lag = 0.0
                 let size = 0.0
-                let squares = 0.0
+                let square = 0.0
                 let one = 0.0
                 let two = 0.0
                 for p in 0..n {
@@ -150,39 +154,85 @@ pub fn Waves.row(w: Waves, line: u64, how: Tie, bands: Vec<(u64, u64)>, signs: [
                     same += ar * br + ai * bi
                     lag += v
                     size += v.abs()
-                    squares += v * v
+                    square += v * v
                     one += ar * ar + ai * ai
                     two += br * br + bi * bi
-                    im[p] = v.to_f32()
+                    im[held * wide + p] = v.to_f32()
                 }
                 let power = (one * two).sqrt()
                 // Two lines that are the same but for rounding have no delay at all.
                 if !(power > 0.0) || size <= 0.000001 * power && !(how is .Coherence) { continue }
                 all += match how {
-                    .Lag => (lag * lag - squares) / (size * size - squares),
+                    .Lag => (lag * lag - square) / (size * size - square),
                     .Delayed => lag.abs() / power,
                     .Coherence => (same * same + lag * lag).sqrt() / power,
                 }
-                for i in 0..trials {
-                    let a = std.simd.f32x8.splat(0.0)
-                    let c = a
-                    let p: u64 = 0
-                    while p + 16 <= wide {
-                        a = a + std.simd.f32x8.load_slice(im, p) * std.simd.f32x8.load_slice(signs, i * wide + p)
-                        c = c + std.simd.f32x8.load_slice(im, p + 8) * std.simd.f32x8.load_slice(signs, i * wide + p + 8)
-                        p += 16
-                    }
-                    if p < wide { a = a + std.simd.f32x8.load_slice(im, p) * std.simd.f32x8.load_slice(signs, i * wide + p) }
-                    let s = std.simd.f32x8.reduce_add(a + c).to_f64()
-                    sums[i] += if how is .Lag { (s * s - squares) / (size * size - squares) } else { s.abs() / power }
+                if trials == 0 { continue }
+                squares[held] = square
+                whole[held] = if how is .Lag { size * size - square } else { power }
+                held += 1
+                if held == SIDE_BY_SIDE {
+                    turned_around(im, signs, wide, held, how, squares, whole, mut sums)
+                    held = 0
                 }
             }
+            if held > 0 { turned_around(im, signs, wide, held, how, squares, whole, mut sums) }
             let bins = std.num.max(to - from, 1).to_f64()
             out.values.push(all / bins)
             for i in 0..trials { out.largest[i * bands.len() + b] = std.f64.max(out.largest[i * bands.len() + b], sums[i] / bins) }
         }
     }
     out
+}
+
+/// Frequencies that go through the trials together. The signs of all trials don't fit into the fast memory, so they are read once for all of these.
+const SIDE_BY_SIDE: u64 = 4
+
+/// Add what `held` frequencies show when the pieces are turned as in each trial.
+@overflow(wrap)
+priv fn turned_around(im: [f32], signs: [f32], wide: u64, held: u64, how: Tie, squares: [f64], whole: [f64], mut sums: [f64]) {
+    // Frequencies that aren't there are 0 and aren't counted.
+    let i0 = im[0..wide]
+    let i1 = im[wide..][0..wide]
+    let i2 = im[2 * wide..][0..wide]
+    let i3 = im[3 * wide..][0..wide]
+    for i in 0..sums.len() {
+        let here = signs[i * wide..][0..wide]
+        let a0 = std.simd.f32x8.splat(0.0)
+        let c0 = a0
+        let a1 = a0
+        let c1 = a0
+        let a2 = a0
+        let c2 = a0
+        let a3 = a0
+        let c3 = a0
+        let p: u64 = 0
+        while p + 16 <= wide {
+            let s = std.simd.f32x8.load_slice(here, p)
+            let t = std.simd.f32x8.load_slice(here, p + 8)
+            a0 = a0 + std.simd.f32x8.load_slice(i0, p) * s
+            c0 = c0 + std.simd.f32x8.load_slice(i0, p + 8) * t
+            a1 = a1 + std.simd.f32x8.load_slice(i1, p) * s
+            c1 = c1 + std.simd.f32x8.load_slice(i1, p + 8) * t
+            a2 = a2 + std.simd.f32x8.load_slice(i2, p) * s
+            c2 = c2 + std.simd.f32x8.load_slice(i2, p + 8) * t
+            a3 = a3 + std.simd.f32x8.load_slice(i3, p) * s
+            c3 = c3 + std.simd.f32x8.load_slice(i3, p + 8) * t
+            p += 16
+        }
+        if p < wide {
+            let s = std.simd.f32x8.load_slice(here, p)
+            a0 = a0 + std.simd.f32x8.load_slice(i0, p) * s
+            a1 = a1 + std.simd.f32x8.load_slice(i1, p) * s
+            a2 = a2 + std.simd.f32x8.load_slice(i2, p) * s
+            a3 = a3 + std.simd.f32x8.load_slice(i3, p) * s
+        }
+        let all: [f32; 4] = [std.simd.f32x8.reduce_add(a0 + c0), std.simd.f32x8.reduce_add(a1 + c1), std.simd.f32x8.reduce_add(a2 + c2), std.simd.f32x8.reduce_add(a3 + c3)]
+        for h in 0..held {
+            let s = all[h].to_f64()
+            sums[i] += if how is .Lag { (s * s - squares[h]) / whole[h] } else { s.abs() / whole[h] }
+        }
+    }
 }
 
 /// How often no pair of any band would reach values such as these without any delays, for each value; `values` are pairs × bands

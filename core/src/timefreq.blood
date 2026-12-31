@@ -107,48 +107,120 @@ pub fn Grid.measure(g: Grid, x: Vec<Vec<f64>>, first: i64, from: i64, to: i64) -
     to_waves(mut xr, mut xi, mut br, mut bi, n, factors, t)
     let ar: Vec<f64> = Vec.filled(size, 0.0)
     let ai: Vec<f64> = Vec.filled(size, 0.0)
-    let shape: Vec<f64> = Vec.filled(n, 0.0)
-    let per = g.per.to_i64()
+    let power: Vec<f64> = Vec.filled(size, 0.0)
     let end = first + long.to_i64()
+    // The short transforms of the row before; the next row often has the same.
+    let short = n
+    let small = t.part(1)
+    let steps = factors.clone()
+    let cr: Vec<f64> = Vec.filled(size, 0.0)
+    let ci: Vec<f64> = Vec.filled(size, 0.0)
     for r in 0..rows {
         let edge = (reach(g.hz[r], g.cycles) * g.rate).ceil().to_i64()
         let a = std.num.max(from, first + edge)
         let b = std.num.min(to, end - edge)
         if b <= a { continue }
-        // The wavelet in the domain of frequencies is a bell around its own. The second term keeps a constant out.
+        // The wavelet in the domain of frequencies is a bell around its own. The second term keeps a constant out. Where both are
+        // too small to change a sum of doubles, the wavelet ends.
+        let step = g.rate / n.to_f64() / g.hz[r]
+        let far = 80.0f64.sqrt() / g.cycles
+        let above = std.num.min(((1.0 + far) / step).ceil().to_u64(), n / 2)
+        let below = std.num.min((std.f64.max(far - 1.0, (std.f64.max(far * far - 1.0, 0.0)).sqrt()) / step).ceil().to_u64(), (n - 1) / 2)
+        let wide = below + 1 + above
+        let shape: Vec<f64> = Vec.with_capacity(wide)
         let energy = 0.0
-        for k in 0..n {
-            let turn = if 2 * k <= n { k.to_f64() } else { k.to_f64() - n.to_f64() }
-            let q = turn * g.rate / n.to_f64() / g.hz[r]
+        for k in 0..wide {
+            let q = (k.to_f64() - below.to_f64()) * step
             let d = g.cycles * (q - 1.0)
             let v = (-0.5 * d * d).exp() - (-0.5 * g.cycles * g.cycles * (1.0 + q * q)).exp()
-            shape[k] = v
+            shape.push(v)
             energy += v * v
         }
         // So scaled, noise with the same power at all frequencies gets the power per Hz that a spectrum shows, and dividing by n belongs to the way back.
         let by = (2.0 * n.to_f64() / energy / g.rate).sqrt() / n.to_f64()
-        for k in 0..n {
+        for k in 0..wide {
             let w = std.simd.f64x4.splat(shape[k] * by)
-            std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(xr, k * LANES) * w, mut ar, k * LANES)
+            let at = (if k >= below { k - below } else { n + k - below }) * LANES
+            std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(xr, at) * w, mut ar, k * LANES)
             // Mirrored, so that the same transform leads back; the power doesn't notice.
-            std.simd.f64x4.store_slice(std.simd.f64x4.splat(0.0) - std.simd.f64x4.load_slice(xi, k * LANES) * w, mut ai, k * LANES)
+            std.simd.f64x4.store_slice(std.simd.f64x4.splat(0.0) - std.simd.f64x4.load_slice(xi, at) * w, mut ai, k * LANES)
         }
-        to_waves(mut ar, mut ai, mut br, mut bi, n, factors, t)
-        for s in a..b {
-            let i = (s - first).to_u64() * LANES
-            let c = column_of(s, per) - g.start
-            let shown = c >= 0 && c < g.columns.to_i64()
-            let base = s >= g.base_from && s < g.base_to
-            if shown { out.count[r * g.columns + c.to_u64()] += 1.0 }
-            if base { out.base_count[r] += 1.0 }
-            for l in 0..lines {
-                let p = ar[i + l] * ar[i + l] + ai[i + l] * ai[i + l]
-                if shown { out.sum[(l * rows + r) * g.columns + c.to_u64()] += p }
-                if base { out.base[l * rows + r] += p }
+        // A wavelet of low frequency is narrow, so every `apart`th sample follows from a transform that is so many times shorter. All
+        // samples take `apart` of these, which together are less work than one long transform and stay in the fast memory.
+        let apart: u64 = 1
+        for p in [2u64, 3, 5] {
+            while n / apart % p == 0 && 2 * wide * apart * p <= 3 * n && n / apart / p >= 16 { apart *= p }
+        }
+        if n / apart != short {
+            short = n / apart
+            small = t.part(apart)
+            steps = parts_of_five(short)
+            cr = Vec.filled(short * LANES, 0.0)
+            ci = Vec.filled(short * LANES, 0.0)
+            br = Vec.filled(short * LANES, 0.0)
+            bi = Vec.filled(short * LANES, 0.0)
+        }
+        for s in 0..apart {
+            for v in mut cr { v = 0.0 }
+            for v in mut ci { v = 0.0 }
+            let to = (short - below % short) % short * LANES
+            let turn = (n - below * s % n) % n
+            for k in 0..wide {
+                let c = std.simd.f64x4.splat(t.re[turn])
+                let e = std.simd.f64x4.splat(t.im[turn])
+                let vr = std.simd.f64x4.load_slice(ar, k * LANES)
+                let vi = std.simd.f64x4.load_slice(ai, k * LANES)
+                std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(cr, to) + (vr * c - vi * e), mut cr, to)
+                std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(ci, to) + (vr * e + vi * c), mut ci, to)
+                to += LANES
+                if to == short * LANES { to = 0 }
+                turn += s
+                if turn >= n { turn -= n }
             }
+            to_waves(mut cr, mut ci, mut br, mut bi, short, steps, small)
+            let at = s * LANES
+            for i in 0..short {
+                let vr = std.simd.f64x4.load_slice(cr, i * LANES)
+                let vi = std.simd.f64x4.load_slice(ci, i * LANES)
+                std.simd.f64x4.store_slice(vr * vr + vi * vi, mut power, at)
+                at += apart * LANES
+            }
+        }
+        // Column by column, and then the time to compare with.
+        let per = g.per.to_i64()
+        let c = std.num.max(column_of(a, per), g.start)
+        while c < g.start + g.columns.to_i64() && c * per < b {
+            let i = std.num.max(c * per, a)
+            let j = std.num.min((c + 1) * per, b)
+            let place = r * g.columns + (c - g.start).to_u64()
+            out.count[place] += (j - i).to_f64()
+            let sum = summed(power, (i - first).to_u64(), (j - first).to_u64())
+            for l in 0..lines { out.sum[l * rows * g.columns + place] += sum[l] }
+            c += 1
+        }
+        let i = std.num.max(g.base_from, a)
+        let j = std.num.min(g.base_to, b)
+        if j > i {
+            out.base_count[r] += (j - i).to_f64()
+            let sum = summed(power, (i - first).to_u64(), (j - first).to_u64())
+            for l in 0..lines { out.base[l * rows + r] += sum[l] }
         }
     }
     out
+}
+
+/// The sum of frames `from` up to `to`, lane by lane.
+@overflow(wrap)
+priv fn summed(x: [f64], from: u64, to: u64) -> [f64; 4] {
+    let sum = std.simd.f64x4.splat(0.0)
+    for i in from..to { sum = sum + std.simd.f64x4.load_slice(x, i * LANES) }
+    std.simd.f64x4.to_array(sum)
+}
+
+/// The turns of a transform that is `apart` times shorter.
+priv fn Turns.part(t: Turns, apart: u64) -> Turns {
+    let n = t.re.len() / apart
+    Turns { re: [t.re[k * apart] for k in 0..n], im: [t.im[k * apart] for k in 0..n] }
 }
 
 /// The Fourier transform in place, with a second pair of arrays to work in.
