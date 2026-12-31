@@ -18,7 +18,8 @@ function averageView(lab) {
     offer($('event'), [], some);
     if (fresh) { const again = some.find(([, k]) => k > 1); if (again) $('event').value = `at ${again[0]}`; }
     offer($('versus'), [new Option('Nothing', '')], some);
-    for (const id of ['event', 'versus', 'before', 'after', 'reject']) $(id).disabled = !some.length;
+    for (const id of ['event', 'versus', 'what', 'before', 'after', 'reject']) $(id).disabled = !some.length;
+    $('reject').disabled ||= Boolean($('what').value);
   }
 
   /** What the controls and the viewer say, for the library. */
@@ -27,15 +28,18 @@ function averageView(lab) {
     // One table of times needs one sample rate: the one that most lines have.
     const often = r => rates.filter(q => q === r).length, rate = rates.reduce((a, b) => often(b) > often(a) ? b : a, rates[0]);
     const before = number('before', 0, 60), after = number('after', 0, 60), limit = $('reject').value === '' ? 0 : number('reject', 0, 1e6);
-    const first = $('event').value.slice(3), second = $('versus').value;
+    const first = $('event').value.slice(3), second = $('versus').value, power = $('what').value ? $('what').value.split(':').map(Number) : undefined;
+    // The viewer's cuts would take the band away. Its mains filter also has to catch the multiples inside.
+    const { notch } = look, filters = power ? { low: 0, high: 0, notch: notch ? Array.from({ length: Math.max(1, Math.min(8, Math.ceil(power[1] / notch))) }, (_, k) => (k + 1) * notch) : 0, power } : look;
     return {
       skipped: all.length - often(rate),
-      ask: { ...montage, ...look, without, channels: all.filter(c => c.rate === rate), events: second ? [first, second.slice(3)] : [first], notes, before, after, baseline: before > 0 ? [-before, 0] : null, reject: limit },
+      ask: { ...montage, ...filters, without, channels: all.filter(c => c.rate === rate), events: second ? [first, second.slice(3)] : [first], notes, before, after, baseline: before > 0 ? [-before, 0] : null, reject: power ? 0 : limit },
     };
   }
   const drop = () => { drawing++; got = test = null; clear(); $('test').hidden = true; };
 
   function compute() {
+    $('reject').disabled = Boolean($('what').value);
     for (const o of $('versus').options) o.disabled = o.value !== '' && o.value === $('event').value;
     if ($('versus').selectedOptions[0]?.disabled) $('versus').value = '';
     halt(); drop();
@@ -53,20 +57,20 @@ function averageView(lab) {
   }
 
   function result(skipped) {
-    const { events, low, high, notch } = asked, some = got.filter(g => g.count), first = got[0], two = got.length > 1;
+    const { events, low, high, notch, power } = asked, some = got.filter(g => g.count), first = got[0], two = got.length > 1;
     const counts = got.map((g, i) => {
       const why = Object.entries(WHY).map(([k, t]) => [g.dropped.filter(d => d.why === k).length, t]).filter(([n]) => n).map(([n, t]) => `${n} ${t}`);
       return `${events[i] || '(no text)'}: ${several(g.count, 'epoch')} kept, ${g.dropped.length} dropped${why.length ? ` (${why.join(', ')})` : ''}.`;
     });
-    const filters = [low && `low cut ${low} Hz`, high && `high cut ${high} Hz`, notch && `mains filter ${notch} Hz`].filter(Boolean).join(', ');
+    const filters = [low && `low cut ${low} Hz`, high && `high cut ${high} Hz`, notch && `mains filter ${[notch].flat().join(', ')} Hz`].filter(Boolean).join(', ');
     kept = counts.join(' ');
     const size = first.times.length, gone = labels.filter((_, k) => some.some(g => g.mean.subarray(k * size, (k + 1) * size).some(Number.isNaN))).length;
-    const notes = [...counts, `Filters of the viewer: ${filters || 'off'}.`, asked.without ? `${several(asked.without.components.length, 'component')} removed.` : '', asked.baseline ? 'The mean before 0 s is subtracted.' : '', 'The band is the standard error.', gone ? `${several(gone, 'channel')} without a mean, because values are missing.` : '', skipped ? `${several(skipped, 'channel')} with another sample rate left out.` : ''];
+    const notes = [...counts, power ? `Power from ${power[0]} to ${power[1]} Hz, ${filters || 'no mains filter'}. The other filters and the limit of the viewer are off for this.` : `Filters of the viewer: ${filters || 'off'}.`, asked.without ? `${several(asked.without.components.length, 'component')} removed.` : '', asked.baseline ? 'The mean before 0 s is subtracted.' : '', 'The band is the standard error.', gone ? `${several(gone, 'channel')} without a mean, because values are missing.` : '', skipped ? `${several(skipped, 'channel')} with another sample rate left out.` : ''];
     if (some.length < got.length) return say(`${kept} Nothing is left to average.`);
 
     const n = first.times.length, x = first.times, part = (v, k) => v.subarray(k * n, (k + 1) * n);
     lab.plot({
-      x0: x[0], x1: x[n - 1], unit: 's', what: `${first.lines[0].unit}, ${now().up < 0 ? 'negative' : 'positive'} up`, name: 'Time around the annotation', zero: true, up: now().up, others: !two, stretches,
+      x0: x[0], x1: x[n - 1], unit: 's', what: power ? 'dB' : `${first.lines[0].unit}, ${now().up < 0 ? 'negative' : 'positive'} up`, name: 'Time around the annotation', zero: true, up: power ? 1 : now().up, others: !two, stretches,
       lines: labels.flatMap((label, k) => got.map((g, i) => ({ label, of: events[i] || '(no text)', tone: TONES[i], x, y: part(g.mean, k), error: g.count > 1 ? part(g.error, k) : null }))),
     });
     $('legend').replaceChildren(...got.map((g, i) => { const s = element('span', `${events[i] || '(no text)'}, ${several(g.count, 'epoch')}`); s.style.setProperty('--tone', `var(${TONES[i]})`); return s; }));
@@ -97,7 +101,7 @@ function averageView(lab) {
     try {
       const maps = await Promise.all(got.map(g => topography(Float64Array.from(lines, (_, i) => g.mean[i * n + k]), names, { limit: most, size: 240 })));
       if (mine !== drawing) return;
-      $('maps').replaceChildren(...maps.map((svg, i) => picture(svg, `Head map of ${asked.events[i]} at ${times[k].toFixed(3)} s`, got.length > 1 ? asked.events[i] : '')), element('div', `${times[k].toFixed(3)} s, full colour at ${most.toPrecision(2)} µV, red is positive`));
+      $('maps').replaceChildren(...maps.map((svg, i) => picture(svg, `Head map of ${asked.events[i]} at ${times[k].toFixed(3)} s`, got.length > 1 ? asked.events[i] : '')), element('div', `${times[k].toFixed(3)} s, full colour at ${most.toPrecision(2)} ${lines[0].unit}, red is positive`));
     } catch { if (mine === drawing) $('maps').replaceChildren(); }
   }
 
@@ -128,7 +132,7 @@ function averageView(lab) {
     run(ask => ask('difference', asked), t => { test = t; $('test').disabled = false; lab.paint(); verdict(picked()); }, () => { $('test').disabled = false; });
   };
 
-  for (const id of ['event', 'versus', 'before', 'after', 'reject']) $(id).onchange = compute;
+  for (const id of ['event', 'versus', 'what', 'before', 'after', 'reject']) $(id).onchange = compute;
   return { show, run: compute, moved, picked: verdict, heard: () => { if (!got && !$('lab').hasAttribute('aria-busy')) { show(); compute(); } }, forget: () => { $('event').replaceChildren(); $('versus').replaceChildren(); } };
 }
 

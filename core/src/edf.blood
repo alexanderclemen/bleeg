@@ -26,6 +26,7 @@ pub enum Bad {
     WrongLength
     NotMarkers
     OnlyEdf
+    BadBand
 }
 
 pub fn Bad.message(b: Bad) -> str {
@@ -51,6 +52,7 @@ pub fn Bad.message(b: Bad) -> str {
         .WrongLength => "The data file doesn't have the length that the header promises, so its channels can't be told apart.",
         .NotMarkers => "This is not a BrainVision marker file.",
         .OnlyEdf => "Only EDF and BDF recordings can be cleaned so far.",
+        .BadBand => "A power band needs a lower end above 0 and an upper one above that, below half the sample rate.",
     }
 }
 
@@ -58,7 +60,9 @@ pub fn Bad.message(b: Bad) -> str {
 pub enum Kind {
     /// An electrode on the head, against the recording's own reference.
     Scalp
-    /// The difference of two head electrodes, already made by the recorder.
+    /// A contact of a depth electrode, strip or grid inside the skull, against the recording's own reference.
+    Contact
+    /// The difference of two electrodes, already made by the recorder.
     Bipolar
     /// Another voltage: ECG, EOG, EMG.
     Volts
@@ -224,11 +228,15 @@ pub fn kind_of(label: str) -> Kind {
 /// The channel with this name, or the electrode at this place: "O1" also finds "EEG O1-Ref".
 pub fn Recording.find(r: Recording, name: str) -> Option<u64> {
     let want = name.trim()
+    // Some hospitals call one side A1 and the other a1.
+    for i in 0..r.channels.len() {
+        if r.channels[i].label == want { return .Some(i) }
+    }
     for i in 0..r.channels.len() {
         if std.text.eq_ignore_ascii_case(r.channels[i].label, want) { return .Some(i) }
     }
     for i in 0..r.channels.len() {
-        if r.channels[i].kind is .Scalp | .Volts && std.text.eq_ignore_ascii_case(short_name(r.channels[i].label), want) { return .Some(i) }
+        if r.channels[i].kind is .Scalp | .Contact | .Volts && std.text.eq_ignore_ascii_case(short_name(r.channels[i].label), want) { return .Some(i) }
     }
     .None
 }
@@ -236,17 +244,19 @@ pub fn Recording.find(r: Recording, name: str) -> Option<u64> {
 /// A line by name: a channel, or two electrodes such as "Fp1-F7".
 pub fn Recording.find_trace(r: Recording, name: str) -> Option<Trace> {
     if r.find(name) is .Some(i) { return .Some(Trace { plus: i.to_u32() }) }
-    let p = name.split("-")
-    if p.len() != 2 { return .None }
-    if r.find(p[0]) is .Some(a) && r.find(p[1]) is .Some(b) {
-        let one = r.channels[a].kind is .Scalp | .Volts
-        let two = r.channels[b].kind is .Scalp | .Volts
-        if one && two { return .Some(Trace { plus: a.to_u32(), minus: b.to_u32() }) }
+    // A contact can have a hyphen itself, as in LAF14-1-LAF14-2.
+    for i in 0..name.len() {
+        if name.byte(i) != '-' { continue }
+        if r.find(name[0..i]) is .Some(a) && r.find(name[i + 1..name.len()]) is .Some(b) {
+            let one = r.channels[a].kind is .Scalp | .Contact | .Volts
+            let two = r.channels[b].kind is .Scalp | .Contact | .Volts
+            if one && two { return .Some(Trace { plus: a.to_u32(), minus: b.to_u32() }) }
+        }
     }
     .None
 }
 
-priv fn aside(label: str) -> bool {
+fn aside(label: str) -> bool {
     let s = std.text.ascii_upper_str(label)
     for x in ["ECG", "EKG", "EOG", "EMG", "REF", "RESP", "STATUS", "TRIG", "GSR", "EXG", "PHOTIC", "STI"] {
         if s.contains(x) { return true }
@@ -254,20 +264,24 @@ priv fn aside(label: str) -> bool {
     false
 }
 
-/// Are all of these there as voltages, such as A1 to A32?
+/// Are A1 to A32 there as voltages, or whatever the letter is? A few may have been taken out as bad.
 priv fn Recording.numbered(r: Recording, letter: str) -> bool {
+    let there: u64 = 0
     for k in 1..33 {
         let want = "$letter$k"
-        if !r.channels.any({ c => c.kind is .Scalp | .Volts && std.text.eq_ignore_ascii_case(short_name(c.label), want) }) { return false }
+        if r.channels.any({ c => c.kind is .Scalp | .Volts && std.text.eq_ignore_ascii_case(short_name(c.label), want) }) { there += 1 }
     }
-    true
+    there >= 26
 }
 
 /// Caps like BioSemi's number their electrodes A1 to D32, and nets like EGI's E1 to E128 with a Cz. There a few names
 /// look like places, so without this the average reference would be the mean of those few. With no known place in the
 /// file, every voltage counts as an electrode unless its name says otherwise.
-fn Recording.unnamed(mut r: Recording) {
-    let letters = if r.numbered("E") { "E" } else if r.numbered("A") && r.numbered("B") { "ABCDEFGH" } else { "" }
+/// Contacts inside the skull are numbered too; `implanted` tells them apart. `blank` are channels without a scale.
+fn Recording.unnamed(mut r: Recording, blank: Vec<u64>) {
+    // The groups of such caps end at 32, and a grid called A goes on.
+    let more = r.channels.any { c => c.kind is .Scalp | .Volts && std.text.ascii_upper_str(short_name(c.label)) == "A33" || c.kind is .Scalp | .Volts && std.text.ascii_upper_str(short_name(c.label)) == "B33" }
+    let letters = if r.numbered("E") { "E" } else if !more && r.numbered("A") && r.numbered("B") { "ABCDEFGH" } else { "" }
     if letters.len() > 0 {
         for i in 0..r.channels.len() {
             let s = std.text.ascii_upper_str(short_name(r.channels[i].label))
@@ -276,6 +290,7 @@ fn Recording.unnamed(mut r: Recording) {
         }
         return
     }
+    if r.implanted(blank) { return }
     for c in r.channels {
         if c.kind is .Scalp | .Bipolar { return }
     }
@@ -312,6 +327,7 @@ pub fn parse(d: [u8], size: u64) -> Recording fails { Bad } {
         time: field(d, 176, 8)
         channels: []
     }
+    let blank: Vec<u64> = []
     for i in 0..ns {
         let label = field(d, 256 + 16 * i, 16)
         let unit = field(d, 256 + 96 * ns + 8 * i, 8)
@@ -328,6 +344,7 @@ pub fn parse(d: [u8], size: u64) -> Recording fails { Bad } {
             // Empty places between the lines of a montage are often written with 0 for both digital ends. Nothing tells their
             // scale, so they keep the stored numbers and aren't voltages.
             let scaled = dlo != dhi
+            if !scaled { blank.push(i) }
             let uv = if !scaled { 0.0 } else if unit == "" && !(kind_of(label) is .Volts) { 1.0 } else { microvolts(unit) }
             let k: Kind = if uv == 0.0 { .Other } else { kind_of(label) }
             let by = if uv == 0.0 { 1.0 } else { uv }
@@ -345,7 +362,7 @@ pub fn parse(d: [u8], size: u64) -> Recording fails { Bad } {
         }
         r.size += n * r.width()
     }
-    r.unnamed()
+    r.unnamed(blank)
     // A file of annotations alone, such as a sleep scoring, has records without a length.
     if span == 0.0 {
         for c in r.channels {

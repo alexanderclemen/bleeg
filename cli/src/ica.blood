@@ -82,7 +82,7 @@ priv fn named(r: bleeg.Recording, m: bleeg.Montage, names: str, heart: bool) -> 
             let .Some(c) = r.find(name) else { fail Wrong { why: "no channel called ${name.trim()}" } }
             if r.channels[c].kind is .Notes { fail Wrong { why: "${name.trim()} holds annotations and no signal" } }
             if r.channels[c].count != rate { fail Wrong { why: "${name.trim()} has another sample rate than the channels that are taken apart" } }
-            if r.channels[c].kind is .Scalp | .Bipolar { brain = true }
+            if r.channels[c].kind is .Scalp | .Contact | .Bipolar { brain = true }
             out.push(c.to_u32())
         }
         return (out, brain)

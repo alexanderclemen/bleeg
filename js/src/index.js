@@ -1,4 +1,4 @@
-import { boot, EegError } from './engine.js';
+import { boot, EegError, lookOf, unitOf } from './engine.js';
 import { gather, across } from './brainvision.js';
 import { cutEpochs, averageEpochs, windowsOfTrials } from './epochs.js';
 import { takeApart } from './ica.js';
@@ -45,11 +45,17 @@ async function* piecesOf(blob, { header, size, records }) {
   const step = Math.max(1, Math.floor((8 << 20) / size));
   for (let a = 0; a < records; a += step) yield await bytesOf(blob, header + a * size, header + Math.min(a + step, records) * size);
 }
-const lookOf = ({ low = 0, high = 0, notch = 0, reference } = {}) => new Float64Array([low, high, notch, reference === 'average' ? 1 : 0]);
 const NOTHING = 0xffffffff;
 const json = v => new TextEncoder().encode(JSON.stringify(v));
 /** The usual bands with their edges in Hz. A band holds its lower edge and not its upper one. */
 export const BANDS = { delta: [1, 4], theta: [4, 8], alpha: [8, 13], beta: [13, 30], gamma: [30, 45] };
+
+/** The power of a spectrum from one frequency up to, not including, another, in µV²: bandPower(s, 70, 150) for high gamma. */
+export function bandPower({ hz, power }, low, high) {
+  let sum = 0;
+  for (let k = 0; k < hz.length; k++) if (hz[k] >= low - 1e-6 && hz[k] < high - 1e-6) sum += power[k];
+  return high > low && high <= hz.at(-1) + 1e-6 ? sum * hz[1] : NaN;
+}
 
 const pairs = list => Array.from({ length: list.length / 2 }, (_, i) => [list[2 * i], list[2 * i + 1]]);
 /** Several arrays of one length behind each other. */
@@ -66,7 +72,7 @@ export class Recording {
     this.signals = this.channels.filter(c => c.kind !== 'notes');
     const lines = pairs => pairs.map(([a, b]) => this.#difference(a, b));
     /** Bipolar montages as lines to give as `channels`; empty when the file doesn't have the electrodes. */
-    this.montages = { longitudinal: lines(facts.longitudinal), transverse: lines(facts.transverse) };
+    this.montages = { longitudinal: lines(facts.longitudinal), transverse: lines(facts.transverse), shafts: lines(facts.shafts) };
     /** Both ear or mastoid electrodes, or none. */
     this.ears = facts.ears.map(i => this.channels[i]);
     // Where true time and recorded time part: from `at` on, `start` is the true time.
@@ -100,12 +106,13 @@ export class Recording {
     return this.channels[which];
   }
   /** The lines to compute, for the caller and for the engine. */
-  #montage({ channels, reference }) {
+  #montage({ channels, reference, bad = [] }) {
     const known = c => { const l = this.#line(c); if (!l || l.kind === 'notes') throw new EegError('no-such-channel', `There is no signal called ${c?.label ?? c}.`); return l; };
-    const lines = (channels ?? this.signals).map(known);
-    const against = reference === 'ears' ? this.ears : !reference || reference === 'average' ? [] : [reference].flat().map(known);
+    const gone = [bad].flat().map(known);
+    const lines = channels?.map(known) ?? this.signals.filter(c => !gone.includes(c));
+    const against = reference === 'ears' ? this.ears : reference === 'average' ? gone : !reference ? [] : [reference].flat().map(known);
     // Without them nothing would be subtracted, and nobody would notice.
-    if (reference === 'average' && this.signals.filter(c => c.kind === 'scalp').length < 2) throw new EegError('no-such-channel', "An average reference needs two or more head electrodes, and no such names are recognised in this recording. Name the electrodes instead.");
+    if (reference === 'average' && !['scalp', 'contact'].some(k => this.signals.filter(c => c.kind === k && !gone.includes(c)).length > 1)) throw new EegError('no-such-channel', "An average reference needs two or more electrodes, and no such names are recognised in this recording. Name the electrodes instead.");
     if (reference === 'ears' && !against.length) throw new EegError('no-such-channel', 'This recording has no pair of ear electrodes.');
     if (against.some(c => c.plus)) throw new EegError('no-such-channel', 'A reference has to be single electrodes.');
     return [lines, new Uint32Array(lines.flatMap(l => l.plus ? [l.plus.index, l.minus.index] : [l.index, NOTHING])), new Uint32Array(against.map(c => c.index))];
@@ -118,7 +125,7 @@ export class Recording {
     const { ica, components: c } = without, components = c?.[Symbol.iterator] ? [...c] : [c], n = ica.labels.length;
     if (!components.length) return look;
     if (ica.channels.some((c, i) => this.channels[c]?.label !== ica.labels[i])) throw new EegError('no-such-channel', 'These components come from a recording with other channels.');
-    const [, , refs] = this.#montage({ channels: ica.channels, reference: ica.reference }), gone = [...new Set(components)];
+    const [, , refs] = this.#montage({ channels: ica.channels, reference: ica.reference, bad: ica.bad }), gone = [...new Set(components)];
     for (const k of gone) if (!(Number.isInteger(k) && k >= 0 && k < ica.components)) throw new EegError('no-such-component', `There is no component ${k}. They are numbered 0 to ${ica.components - 1}.`);
     return Float64Array.from([
       ...look, n, refs.length, gone.length, ica.reference === 'average' ? 1 : 0, ...ica.channels, ...refs, ...ica.mean,
@@ -141,10 +148,10 @@ export class Recording {
     const { first, part } = await this.#load(from, end, look);
     const all = this.#engine.sized(Float64Array, 1 << 16, 'eeg_values', this.#head, this.#blob.size, part, first, chosen, refs, from, end, look);
     let at = 0;
-    return lines.map(({ label, unit, rate }) => {
+    return lines.map(({ label, unit, kind, rate }) => {
       const n = all[at], values = all.slice(at + 1, at + 1 + n);
       at += n + 1;
-      return { label, unit, rate, start: Math.ceil(from * rate - 1e-6) / rate, values };
+      return { label, unit: unitOf({ unit, kind }, filters.power), rate, start: Math.ceil(from * rate - 1e-6) / rate, values };
     });
   }
 
@@ -192,7 +199,7 @@ export class Recording {
    * voltage. `during` keeps to the time while an annotation holds. `bands` are the sums in µV², NaN above half the sample rate.
    */
   async spectrum({ channels, from = 0, to = this.seconds, during, notes, segment = 4, ...filters } = {}) {
-    const lines = this.#montage({ channels: channels ?? this.signals.filter(c => c.kind !== 'other'), ...filters })[0], out = new Array(lines.length), runs = this.runs();
+    const lines = this.#montage({ channels: channels ?? this.#volts(filters), ...filters })[0], out = new Array(lines.length), runs = this.runs();
     const spans = (during === undefined ? [[from, to]] : await this.stretches(during, notes)).map(([a, b]) => [Math.max(a, from), Math.min(b, to, this.seconds)]).filter(([a, b]) => b > a)
       // No segment may run across a pause.
       .flatMap(([a, b]) => {
@@ -221,7 +228,8 @@ export class Recording {
   }
 
   /** What `epochs` and `average` work on: by default every voltage. */
-  #voltages(how) { return this.#montage({ ...how, channels: how.channels ?? this.signals.filter(c => c.kind !== 'other') })[0]; }
+  #voltages(how) { return this.#montage({ ...how, channels: how.channels ?? this.#volts(how) })[0]; }
+  #volts({ bad = [] }) { const gone = [bad].flat().map(c => this.#line(c)); return this.signals.filter(c => c.kind !== 'other' && !gone.includes(c)); }
   /** The time around every annotation with one of these texts, as epochs × lines × samples. `reject` is the largest peak to peak in µV. */
   async epochs(how = {}) { return cutEpochs(this.#engine, this, this.#voltages(how), how); }
   /** The mean of those epochs and its standard error, as lines × samples; not a number where there is none. */
@@ -230,8 +238,8 @@ export class Recording {
   async trials(how = {}) { return windowsOfTrials(this.#engine, this, this.#voltages(how), how); }
   /** Take the recording apart into components (ICA). Give blinks or heartbeats among them as `without` to leave them out. */
   async ica(how = {}) {
-    const heads = this.signals.filter(c => c.kind === 'scalp' || c.kind === 'bipolar'), lines = channels => channels && this.#montage({ channels: [channels].flat() })[0];
-    return takeApart(this, lines(how.channels) ?? (heads.length ? heads : this.signals.filter(c => c.kind === 'volts')), { ...how, eog: lines(how.eog), ecg: lines(how.ecg) });
+    const all = this.#volts(how), some = (...kinds) => all.filter(c => kinds.includes(c.kind)), heads = [some('scalp', 'bipolar'), some('contact'), some('volts')].find(l => l.length) ?? [], lines = channels => channels && this.#montage({ channels: [channels].flat() })[0];
+    return takeApart(this, lines(how.channels) ?? heads, { ...how, eog: lines(how.eog), ecg: lines(how.ecg) });
   }
 
   /** A page of traces as SVG text. */

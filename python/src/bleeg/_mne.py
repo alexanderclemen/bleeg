@@ -16,6 +16,9 @@ if TYPE_CHECKING:
 def _type(line: Channel | Difference) -> str:
     if line.kind in ("scalp", "bipolar"):
         return "eeg"
+    if line.kind == "contact":
+        # The names don't tell a depth electrode from a strip or grid, which MNE would call "ecog".
+        return "seeg"
     label = line.label.upper()
     if line.kind == "volts":
         for part, kind in (("EOG", "eog"), ("ECG", "ecg"), ("EKG", "ecg"), ("EMG", "emg")):

@@ -83,7 +83,7 @@ pub fn Recording.svg(r: Recording, d: [u8], first: u64, m: Montage, look: Look, 
     }
     let any = false
     for i in 0..m.traces.len() {
-        let head = r.trace_kind(m.traces[i]) is .Scalp | .Bipolar
+        let head = r.trace_kind(m.traces[i]) is .Scalp | .Contact | .Bipolar
         any = any || head
         let mid = TOP + (i.to_f64() + 0.5) * row
         o.push_str("<text x=\"8\" y=\"${px(mid + 4.0)}\">${escaped(r.trace_name(m.traces[i]))}</text>")

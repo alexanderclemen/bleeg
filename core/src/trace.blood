@@ -8,7 +8,14 @@ pub struct Look {
     pub low: f64 = 0.0
     pub high: f64 = 0.0
     pub hum: f64 = 0.0
+    /// More frequencies like `hum`, such as its harmonics; 0 is none.
+    pub hums: [f64; 7] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    /// Turn voltages into their power between these frequencies, see `band_power`; 0 leaves them as they are.
+    pub power_from: f64 = 0.0
+    pub power_to: f64 = 0.0
 }
+
+pub fn Look.powers(l: Look) -> bool { l.power_from != 0.0 || l.power_to != 0.0 }
 
 @derive(Copy)
 struct Section {
@@ -27,7 +34,7 @@ enum Pass {
 }
 
 /// Second-order sections by the bilinear transform; Butterworth for the two edges.
-priv fn section(p: Pass, hz: f64, rate: f64) -> Section {
+fn section(p: Pass, hz: f64, rate: f64) -> Section {
     let w = std.f64.TAU * hz / rate
     let c = w.cos()
     // The notch is 1/30 of its frequency wide.
@@ -70,15 +77,15 @@ priv fn run(mut x: [f64], from: u64, n: u64, s: Section, back: bool) {
 
 /// Forwards and backwards, so nothing moves in time. `x` holds `pad` frames, then the `n` real ones, then `pad` more;
 /// the outer ones are filled first, by reflecting the signal about its end points.
-priv fn both(mut x: [f64], pad: u64, n: u64, s: Section) {
+fn both(mut x: [f64], pad: u64, n: u64, all: [Section]) {
     for i in 0..pad {
         for l in 0..LANES {
             x[i * LANES + l] = 2.0 * x[pad * LANES + l] - x[(2 * pad - i) * LANES + l]
             x[(pad + n + i) * LANES + l] = 2.0 * x[(pad + n - 1) * LANES + l] - x[(pad + n - 2 - i) * LANES + l]
         }
     }
-    run(mut x, 0, n + 2 * pad, s, false)
-    run(mut x, 0, n + 2 * pad, s, true)
+    for s in all { run(mut x, 0, n + 2 * pad, s, false) }
+    for s in all { run(mut x, 0, n + 2 * pad, s, true) }
 }
 
 /// The filters that a look asks for at this sample rate. Edges at or above half the rate can't do anything.
@@ -88,6 +95,9 @@ priv fn sections(look: Look, rate: f64) -> Vec<Section> {
     if look.low > 0.0 && look.low < half { out.push(section(.Above, look.low, rate)) }
     if look.high > 0.0 && look.high < half { out.push(section(.Below, look.high, rate)) }
     if look.hum > 0.0 && look.hum < half { out.push(section(.Around, look.hum, rate)) }
+    for hz in look.hums {
+        if hz > 0.0 && hz < half { out.push(section(.Around, hz, rate)) }
+    }
     out
 }
 
@@ -129,7 +139,7 @@ fn filter(mut lines: Vec<Vec<f64>>, who: Vec<u64>, from: u64, to: u64, rate: f64
         for l in 0..here {
             into_lane(lines[who[g + l]][from..to], mut x.items.slice_mut(pad * LANES, size), l)
         }
-        for s in chain { both(mut x.items.slice_mut(0, size), pad, n, s) }
+        for s in chain { both(mut x.items.slice_mut(0, size), pad, n, [s]) }
         for l in 0..here {
             from_lane(x[pad * LANES..size], l, mut lines[who[g + l]].items.slice_mut(from, to))
         }
@@ -143,6 +153,13 @@ pub fn margin(look: Look) -> f64 {
     let m = 1.0
     for (cycles, hz) in [(3.0f64, look.low), (3.0, look.high), (120.0, look.hum)] {
         if hz > 0.0 { m = std.f64.max(m, cycles / hz) }
+    }
+    for hz in look.hums {
+        if hz > 0.0 { m = std.f64.max(m, 120.0 / hz) }
+    }
+    if look.powers() {
+        let (_, width) = power_bands(look.power_from, look.power_to)
+        if width > 0.0 { m += 10.0 / width }
     }
     // Far longer than any recording.
     std.f64.min(m, 100000000.0)
@@ -187,13 +204,17 @@ priv fn Recording.prepared(r: Recording, d: [u8], first: u64, m: Montage, look: 
     let runs = r.unbroken(first, std.num.min(first + d.len() / r.size, r.records))
     let left: Vec<u64> = []
     for k in 0..m.traces.len() {
-        if r.channels[m.traces[k].plus.to_u64()].kind is .Scalp | .Bipolar | .Volts { left.push(k) }
+        if r.channels[m.traces[k].plus.to_u64()].kind is .Scalp | .Contact | .Bipolar | .Volts { left.push(k) }
     }
     while left.len() > 0 {
         let c = m.traces[left[0]].plus.to_u64()
         let now = left.filter { k => r.channels[m.traces[k].plus.to_u64()].count == r.channels[c].count }
         left = left.filter { k => r.channels[m.traces[k].plus.to_u64()].count != r.channels[c].count }
-        for (a, b) in runs { filter(mut lines, now, (a - first) * r.channels[c].count, (b - first) * r.channels[c].count, r.rate(c), look) }
+        if look.powers() && !fits(look, r.rate(c)) { fail .BadBand }
+        for (a, b) in runs {
+            filter(mut lines, now, (a - first) * r.channels[c].count, (b - first) * r.channels[c].count, r.rate(c), look)
+            if look.powers() { band_power(mut lines, now, (a - first) * r.channels[c].count, (b - first) * r.channels[c].count, r.rate(c), look.power_from, look.power_to) }
+        }
     }
     (move lines, used)
 }

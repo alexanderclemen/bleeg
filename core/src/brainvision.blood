@@ -169,7 +169,7 @@ fn parse_brainvision(d: [u8], size: u64) -> Recording fails { Bad } {
             offset: 0.0
         })
     }
-    r.unnamed()
+    r.unnamed([])
 
     r.records = size / r.size
     if r.records == 0 { fail .NoData }

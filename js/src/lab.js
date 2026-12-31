@@ -39,7 +39,7 @@ function lab(host, root, now, remove) {
   }
   /** What can be analysed: the electrodes on screen, or the other voltages when there are none. */
   function lines() {
-    const { montage } = now(), heads = montage.channels.filter(c => c.kind === 'scalp' || c.kind === 'bipolar');
+    const { montage } = now(), heads = montage.channels.filter(c => c.kind === 'scalp' || c.kind === 'contact' || c.kind === 'bipolar');
     return heads.length ? heads : montage.channels.filter(c => c.kind !== 'other');
   }
 
@@ -90,7 +90,9 @@ function lab(host, root, now, remove) {
       // How long an annotation holds is only known once the next one is.
       if (over.startsWith('at ') && now().reading) { halt(); clear(); return say('The annotations are still being read …'); }
       run(ask => ask('spectrum', { ...montage, without, channels, ...(over === 'page' ? { from, to } : over === 'all' ? {} : { during: over.slice(3), notes }) }), got => {
-        const labels = distinct(got.map(s => s.label)), top = BANDS.gamma[1], names = Object.keys(BANDS), dB = v => 10 * Math.log10(Math.max(v, 1e-6)), gone = got.filter(s => s.power.some(Number.isNaN)).length;
+        const labels = distinct(got.map(s => s.label)), inside = channels.some(c => (c.plus ?? c).kind === 'contact'),
+          // Inside the skull there is something to see above the usual bands.
+          top = inside ? Math.min(150, got[0].rate / 2) : BANDS.gamma[1], names = Object.keys(BANDS), dB = v => 10 * Math.log10(Math.max(v, 1e-6)), gone = got.filter(s => s.power.some(Number.isNaN)).length;
         plot = {
           x0: 0, x1: top, unit: 'Hz', what: 'dB (1 µV²/Hz = 0)', name: 'Frequency', marks: Object.entries(BANDS), up: 1, others: true,
           lines: got.map((s, i) => { const n = s.hz.findIndex(h => h > top), end = n < 0 ? s.hz.length : n; return { label: labels[i], tone: '--mark', x: s.hz.subarray(1, end), y: Array.from(s.power.subarray(1, end), dB) }; }),

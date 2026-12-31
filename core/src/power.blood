@@ -1,0 +1,99 @@
+namespace bleeg
+
+// How strong a band of frequencies is from moment to moment, such as the high gamma of a brain area that is busy (70 to
+// 150 Hz). Power falls steeply with frequency, so the lower end would hide the rest. The band is therefore cut into parts of
+// about 10 Hz, and the decibels of all parts are averaged, so that each counts the same.
+
+/// How many parts a band has, and how wide each is in Hz.
+fn power_bands(low: f64, high: f64) -> (u64, f64) {
+    let wide = high - low
+    if !(wide > 0.0) || !(wide < 1000000.0) { return (0, 0.0) }
+    let n = std.f64.max((wide / 10.0).round_ties_even(), 1.0)
+    (n.to_u64(), wide / n)
+}
+
+fn fits(l: Look, rate: f64) -> bool { l.power_from > 0.0 && l.power_to > l.power_from && l.power_to < rate / 2.0 }
+
+/// Less than any amplifier's noise; the logarithm of nothing has no value.
+const NOTHING_LEFT: f64 = 0.000000000001
+/// The logarithm takes longer than the filters, so powers are multiplied first, as many as surely fit into a number.
+const AT_ONCE: u64 = 8
+
+fn under(hz: f64, rate: f64, q: f64) -> Section {
+    let (s, c) = (std.f64.TAU * hz / rate).sin_cos()
+    let alpha = s / (2.0 * q)
+    let a0 = 1.0 + alpha
+    let b = (1.0 - c) / (2.0 * a0)
+    Section { b0: b, b1: 2.0 * b, b2: b, a1: 0.0 - 2.0 * c / a0, a2: (1.0 - alpha) / a0 }
+}
+
+/// Put the power of a band in dB of 1 µV² in the place of samples `from` to `to` of some of the lines, all of one rate and
+/// length. Each part is shifted down to 0 Hz and kept below half its width, forwards and backwards, so nothing moves in
+/// time; what is left varies as slowly as the parts are wide, about 50 ms for 10 Hz. Slow waves are thousands of times as
+/// strong as fast ones, so the filter is a steep one: a Butterworth filter of the fourth order, in two halves.
+@overflow(wrap)
+fn band_power(mut lines: Vec<Vec<f64>>, who: Vec<u64>, from: u64, to: u64, rate: f64, low: f64, high: f64) {
+    let n = to - from
+    if who.len() == 0 || n == 0 { return }
+    let (parts, width) = power_bands(low, high)
+    let steep = [under(width / 2.0, rate, 0.5411961001461970), under(width / 2.0, rate, 1.3065629648763766)]
+    let pad = std.num.min(n - 1, rate.ceil().to_u64())
+    let size = (n + 2 * pad) * LANES
+    let x: Vec<f64> = Vec.filled(n * LANES, 0.0)
+    let sum: Vec<f64> = Vec.filled(n * LANES, 0.0)
+    let product: Vec<f64> = Vec.filled(n * LANES, 1.0)
+    let re: Vec<f64> = Vec.filled(size, 0.0)
+    let im: Vec<f64> = Vec.filled(size, 0.0)
+    let g: u64 = 0
+    while g < who.len() {
+        let here = std.num.min(LANES, who.len() - g)
+        for l in 0..here {
+            let line = lines[who[g + l]][from..to]
+            let mean = 0.0
+            for v in line { mean += v }
+            mean /= n.to_f64()
+            for i in 0..n { x[i * LANES + l] = line[i] - mean }
+        }
+        for v in mut sum { v = 0.0 }
+        for v in mut product { v = 1.0 }
+        for p in 0..parts {
+            let (turn_s, turn_c) = (std.f64.TAU * (low + (p.to_f64() + 0.5) * width) / rate).sin_cos()
+            let c = 1.0
+            let d = 0.0
+            for i in 0..n {
+                let vc = std.simd.f64x4.splat(c)
+                let vd = std.simd.f64x4.splat(d)
+                let v = std.simd.f64x4.load_slice(x, i * LANES)
+                std.simd.f64x4.store_slice(v * vc, mut re, (pad + i) * LANES)
+                std.simd.f64x4.store_slice(v * vd, mut im, (pad + i) * LANES)
+                let next = c * turn_c - d * turn_s
+                d = c * turn_s + d * turn_c
+                c = next
+            }
+            if n > 1 {
+                both(mut re.items.slice_mut(0, size), pad, n, steep)
+                both(mut im.items.slice_mut(0, size), pad, n, steep)
+            }
+            let least = std.simd.f64x4.splat(NOTHING_LEFT)
+            let two = std.simd.f64x4.splat(2.0)
+            for i in 0..n {
+                let a = std.simd.f64x4.load_slice(re, (pad + i) * LANES)
+                let b = std.simd.f64x4.load_slice(im, (pad + i) * LANES)
+                let so_far = std.simd.f64x4.load_slice(product, i * LANES)
+                std.simd.f64x4.store_slice(so_far * (two * (a * a + b * b) + least), mut product, i * LANES)
+            }
+            if (p + 1) % AT_ONCE != 0 && p + 1 < parts { continue }
+            for i in 0..n {
+                for l in 0..here {
+                    sum[i * LANES + l] += product[i * LANES + l].ln()
+                    product[i * LANES + l] = 1.0
+                }
+            }
+        }
+        let by = 10.0 / (2.302585092994046 * parts.to_f64())
+        for l in 0..here {
+            for i in 0..n { lines[who[g + l]][from + i] = sum[i * LANES + l] * by }
+        }
+        g += LANES
+    }
+}

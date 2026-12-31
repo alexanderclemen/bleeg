@@ -9,7 +9,9 @@ each function are the reference.
 |---|---|
 | `edf.blood` | header, samples, annotations: `parse`, `Recording.samples`, `Recording.notes`, `Recording.find` |
 | `montage.blood` | what is measured against what: `Montage`, `Recording.longitudinal`, `Recording.transverse`, `Recording.ears` |
+| `contacts.blood` | contacts inside the skull: `Recording.implanted`, `Recording.shafts` |
 | `trace.blood` | filters, lines for the screen: `Recording.values`, `Recording.draw` |
+| `power.blood` | the power of a band over time |
 | `spectrum.blood` | power per frequency: `welch`, `Spectrum.band`, `stretches` |
 | `pauses.blood` | interrupted recordings: `Recording.settle`, `Recording.elapsed` |
 | `brainvision.blood` | BrainVision headers and markers: `is_brainvision`, `brainvision_files`, `Recording.markers` |
@@ -37,6 +39,11 @@ average the powers. Bands are delta 1 to 4, theta 4 to 8, alpha 8 to 13, beta 13
 epochs kept and dropped, and why, appears on the terminal and not in the table.
 
 `--reference ears` finds A1 and A2, M1 and M2, LM and RM, or EARL and EARR.
+
+Inside the skull (iEEG), `--montage shafts` sets every contact against the next one on its electrode, `--reference average` takes the mean of all contacts, and `--bad LAH3,LAH4`
+leaves channels out of both and of the table. `--notch 50,100,150` removes the multiples of the mains hum as well. `--bands high=70:150` measures a band of your own.
+`csv`, `average`, `epochs`, `trials`, `effect` and `compare` take `--power 70:150`: instead of the voltage, how strong these frequencies are from moment to moment, in dB of 1 µV². The band is
+cut into parts of about 10 Hz, each is shifted to 0 Hz and low-passed (Butterworth, fourth order, forwards and backwards), and the decibels of all parts are averaged.
 
 `compare` tests whether two events differ, and roughly where. Neighbouring electrodes are joined into clusters, bipolar lines aren't. All clusters are listed, also those with a large p.
 A mass above 0 means that the first event is higher. With three events or more it is an analysis of variance and the mass a sum of F.

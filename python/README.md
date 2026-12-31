@@ -39,7 +39,19 @@ with open("page.svg", "w", encoding="utf-8") as f:
 ```
 
 Every method takes `low`, `high`, `notch` (Hz) and `reference`: `"average"`, `"ears"`, or the names of electrodes. The average is that of all head
-electrodes of the recording, also when you ask for a few channels. To leave a bad one out, name the good ones as `reference`.
+electrodes of the recording, also when you ask for a few channels. `bad=["T3"]` leaves channels out of it.
+
+## Inside the skull
+
+Contacts of depth electrodes, strips and grids are recognised by their names. They have an average of their own.
+
+```py
+rec = bleeg.open("ieeg.vhdr")
+rec.channels[0].shaft                                                # "LAH" for LAH1
+rec.samples(rec.montages["shafts"], notch=(50, 100, 150))            # every contact against the next one on its electrode
+rec.average("picture", reference="average", bad=["LAH3"], power=(70, 150))     # high gamma over time, in dB
+rec.spectrum().band(70, 150)                                         # its power as one number per line, in µV²
+```
 
 ## Without blinks
 

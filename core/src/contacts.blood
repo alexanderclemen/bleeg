@@ -1,0 +1,182 @@
+namespace bleeg
+
+// Recordings from inside the skull (iEEG): depth electrodes, strips and grids. Their contacts are numbered along the
+// electrode, as in LAH1 to LAH8, and hospitals choose the letters freely. Some look like places on the head: F3 can be the
+// third contact of an electrode called F. So names are judged together, by how the file numbers them, never one by one.
+
+/// A contact: the letters of its electrode, and its number on it.
+pub struct Contact {
+    pub shaft: str
+    pub number: u64
+    /// Written with a zero in front, which caps never do.
+    pub padded: bool
+}
+
+/// "LAH3", "LAF14-3", "B'03", "G_12", "LENT 4" and "POL A7" are contacts by their form; what they are is for the whole file to tell.
+pub fn contact_of(label: str) -> Option<Contact> {
+    let s = short_name(label)
+    let cut = s.len()
+    while cut > 0 && s.byte(cut - 1) >= '0' && s.byte(cut - 1) <= '9' { cut -= 1 }
+    if cut == s.len() || s.len() - cut > 3 { return .None }
+    let end = cut
+    while end > 0 && (s.byte(end - 1) == ' ' || s.byte(end - 1) == '-' || s.byte(end - 1) == '_') { end -= 1 }
+    if end == 0 { return .None }
+    let first = s.byte(0)
+    if !(first >= 'A' && first <= 'Z' || first >= 'a' && first <= 'z') { return .None }
+    let n = std.num.parse_u64(s[cut..s.len()]) ?? 0
+    .Some(Contact { shaft: s[0..end].clone(), number: n, padded: s.byte(cut) == '0' })
+}
+
+/// Both ends of a line that was stored as the difference of two contacts of one electrode: "LAH1-LAH2".
+priv fn pair_of(label: str) -> Option<str> {
+    let s = short_name(label)
+    for i in 1..s.len() {
+        if s.byte(i) != '-' || i + 1 >= s.len() { continue }
+        if contact_of(s[0..i]) is .Some(a) && contact_of(s[i + 1..s.len()]) is .Some(b) {
+            if a.shaft == b.shaft && a.number != b.number { return .Some(a.shaft.clone()) }
+        }
+    }
+    .None
+}
+
+/// Letters that recorders give to inputs of any kind.
+priv fn is_input(shaft: str) -> bool {
+    if aside(shaft) || shaft == "el" || shaft == "elA" || shaft == "elB" { return true }
+    let up = std.text.ascii_upper_str(shaft)
+    // What recording programs put before every name, of caps too.
+    if up.starts_with("BRAINVISION") || up.starts_with("EEGSTREAM") { return true }
+    match up {
+        "EEG" | "CH" | "CHAN" | "CHANNEL" | "ELEC" | "DC" | "AUX" | "BIP" | "MISC" | "XXX" | "NK" | "ACC" | "LEG" | "CHIN" => true,
+        _ => false,
+    }
+}
+
+/// Channels whose names share their letters.
+struct Group {
+    shaft: str
+    who: Vec<(u64, u64)>
+    padded: bool
+    /// The letters are those of a place on the head, and maybe with every number.
+    head: bool
+    site: bool
+}
+
+priv fn Recording.groups(r: Recording, who: Vec<u64>) -> Vec<Group> {
+    let out: Vec<Group> = []
+    let place: std.Map<str, u64> = std.Map.new()
+    for i in who {
+        let .Some(c) = contact_of(r.channels[i].label) else { continue }
+        if is_input(c.shaft) { continue }
+        let k = out.len()
+        if place.lookup(c.shaft) is .Some(there) { k = there } else {
+            place.insert(c.shaft.clone(), k)
+            out.push(Group { shaft: c.shaft.clone(), who: [], padded: false, head: is_site("${c.shaft}1"), site: true })
+        }
+        out[k].who.push((c.number, i))
+        if c.padded { out[k].padded = true }
+        if !is_site("${c.shaft}${c.number}") { out[k].site = false }
+    }
+    // Contacts count from 1. What counts from 0 are the inputs of an amplifier.
+    out = out.filter { g => !g.who.any({ w => w.0 == 0 }) }
+    for g in mut out {
+        g.who.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
+    }
+    out
+}
+
+/// The most numbers in a row, among those up to `most`, starting at `least` or above.
+priv fn Group.row(g: Group, least: u64, most: u64) -> u64 {
+    let best: u64 = 0
+    let now: u64 = 0
+    let last: u64 = 0
+    for (n, _) in g.who {
+        if n < least || n > most || n == last { continue }
+        now = if now > 0 && n == last + 1 { now + 1 } else { 1 }
+        last = n
+        best = std.num.max(best, now)
+    }
+    best
+}
+
+/// Find the contacts among the channels. `blank` are channels without a scale, which can't be any. False leaves
+/// everything as it was: a recording from the head's surface, or one whose names tell nothing.
+fn Recording.implanted(mut r: Recording, blank: Vec<u64>) -> bool {
+    let who: Vec<u64> = []
+    for i in 0..r.channels.len() {
+        let c = r.channels[i].kind
+        // Without a unit a contact is taken to be in microvolts, like an electrode on the head.
+        if c is .Scalp | .Volts || c is .Other && r.channels[i].unit == "" && !blank.contains(i) { who.push(i) }
+    }
+    r.stored_pairs(who)
+    // A cap with places between those of the 10-20 system, maybe with numbers for the rest.
+    let has = [r.find(name) is .Some(_) for name in ["Cz", "FCz", "CPz", "POz", "FC1", "FC5", "CP1", "CP5"]]
+    let cap = has[0] && (has[1] || has[2] || has[3] || (has[4] || has[5]) && (has[6] || has[7]))
+    if cap { return false }
+    let all = r.groups(who)
+    // Four contacts in a row of which one can't be a place on the head. E, EL and X alone also number nets and inputs.
+    if !all.any({ g => (!g.site || g.padded) && g.row(1, 999) >= 4 && g.shaft != "E" && g.shaft != "EL" && g.shaft != "X" && !g.spare() }) { return false }
+    let head = r.find("C3") is .Some(a) && r.find("C4") is .Some(b) && a != b
+    for g in all {
+        let is: bool = if !g.head {
+            g.who.len() >= 2
+        } else if g.spare() {
+            false
+        } else if !g.site || g.padded {
+            g.who.len() >= 2
+        } else if g.shaft == "T" {
+            // T1 to T6 stand on the head too.
+            !head && g.row(1, 4) >= 3
+        } else {
+            // On the head there are F3, F4, F7 to F10, but not F3, F4, F5.
+            g.row(1, 6) >= 3 || g.row(1, 10) >= 5
+        }
+        if !is { continue }
+        for (_, i) in g.who {
+            r.channels[i].kind = .Contact
+            r.channels[i].unit = "µV"
+        }
+    }
+    true
+}
+
+/// Natus recorders call their free inputs C25 to C256, beside a C3 and C4 on the head.
+priv fn Group.spare(g: Group) -> bool { g.shaft == "C" && g.who.all({ w => w.0 > 24 || w.0 == 3 || w.0 == 4 }) }
+
+/// Lines stored as differences of neighbours. A night in a sleep laboratory has one such line for the chin and one for each leg, so it takes three on one electrode.
+priv fn Recording.stored_pairs(mut r: Recording, who: Vec<u64>) {
+    let found: Vec<u64> = []
+    let many: std.Map<str, u64> = std.Map.new()
+    let most: u64 = 0
+    for i in who {
+        let .Some(shaft) = pair_of(r.channels[i].label) else { continue }
+        if is_input(shaft) { continue }
+        let n = (many.lookup(shaft) ?? 0) + 1
+        many.insert(shaft, n)
+        most = std.num.max(most, n)
+        found.push(i)
+    }
+    if most < 3 { return }
+    for i in found {
+        r.channels[i].kind = .Bipolar
+        r.channels[i].unit = "µV"
+    }
+}
+
+/// Contacts on one depth electrode; more are a grid.
+const MOST_ON_ONE: u64 = 18
+
+/// Every contact against the next one on its electrode. Names don't tell the shape of a grid, so more than 18 contacts are
+/// taken to lie in rows of eight, and the end of a row isn't paired with the start of the next.
+pub fn Recording.shafts(r: Recording) -> Vec<Trace> {
+    let out: Vec<Trace> = []
+    for g in r.groups([i for i in 0..r.channels.len() if r.channels[i].kind is .Contact]) {
+        let grid = g.who[g.who.len() - 1].0 > MOST_ON_ONE
+        for k in 1..g.who.len() {
+            let (n, a): (u64, u64) = g.who[k - 1]
+            let (m, b): (u64, u64) = g.who[k]
+            if m != n + 1 || grid && n % 8 == 0 || r.channels[a].count != r.channels[b].count { continue }
+            out.push(Trace { plus: a.to_u32(), minus: b.to_u32() })
+        }
+    }
+    out
+}

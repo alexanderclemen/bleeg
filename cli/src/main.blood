@@ -13,7 +13,7 @@ Tables are written as CSV and pictures as SVG. Every table has a line of names o
   clean FILE OUT [--keep-date] [--remove-notes]
                                remove patient, staff, equipment and date from the header (EDF and BDF)
   spectrum FILE OUT [options]  power per frequency, in microvolts squared per Hz
-  bands FILE OUT [options]     power in delta, theta, alpha, beta and gamma, and the share of each
+  bands FILE OUT [options]     power in delta, theta, alpha, beta and gamma or in --bands, and the share of each
   average FILE OUT [options]   mean of the epochs around annotations (ERP), and its standard error
   epochs FILE OUT [options]    every epoch by itself
   trials FILE OUT [options]    one row per event with the mean over a window of time, ready for mixed models in R
@@ -29,15 +29,19 @@ Tables are written as CSV and pictures as SVG. Every table has a line of names o
 Options for everything that writes a table or a picture:
   --from S, --seconds S        part of the recording; svg shows 10 seconds, csv takes everything
   --channels A,B               by name, by number from 1, or as a difference: Fp1-F7
-  --montage NAME               longitudinal or transverse, instead of --channels
-  --reference WHAT             average (of all head electrodes), ears (A1+A2, M1+M2, LM+RM or EARL+EARR),
-                               or electrodes joined by a plus: Cz, TP9+TP10
-  --low HZ, --high HZ, --notch HZ
+  --montage NAME               longitudinal or transverse, instead of --channels; or shafts: inside the skull (iEEG) every
+                               contact against the next one on its electrode
+  --bad A,B                    channels to leave out, also of the average and the montages
+  --reference WHAT             average (of all head electrodes, or inside the skull of all contacts), ears (A1+A2,
+                               M1+M2, LM+RM or EARL+EARR), or electrodes joined by a plus: Cz, TP9+TP10
+  --low HZ, --high HZ, --notch HZ,HZ
+                               notch takes up to eight frequencies, such as 50,100,150
 Options for spectrum and bands:
   --segment S                  length of the pieces that are averaged (4)
   --during TEXT                only while this annotation holds: for its own length, or until the next one
   --each-note                  bands: every annotation text by itself
   --every S                    bands: one row per so many seconds
+  --bands high=70:150,...      bands: these instead of the usual ones, in Hz
   --notes FILE                 annotations for --during and --each-note from another file, such as a sleep scoring
 Options for average, epochs, compare, trials and effect:
   --events A,B                 cut around annotations with these texts; average gives one mean for each, compare needs two
@@ -47,6 +51,8 @@ Options for average, epochs, compare, trials and effect:
   --baseline A:B               take away the mean between these seconds from the event (from --before to 0), or none
   --reject UV                  drop epochs in which a channel varies by more than this from peak to peak
   --notes FILE                 annotations from another file
+  --power HZ:HZ                instead of the voltage, how strong these frequencies are, in dB (70:150 is high gamma);
+                               csv takes it too
 Options for trials and effect:
   --window A:B,C:D             seconds from the event over which to take the mean, both ends included
 Options for compare:
@@ -166,6 +172,8 @@ struct Options {
     remove_notes: bool = false
     segment: f64 = 4.0
     during: str = ""
+    bands: str = ""
+    bad: str = ""
     each_note: bool = false
     every: f64 = 0.0
     notes: str = ""
@@ -212,6 +220,23 @@ fn word(a: Vec<str>, i: u64) -> str fails { Wrong } {
     a[i].clone()
 }
 
+/// Frequencies of the mains: "50" or "50,100,150".
+priv fn hums(s: str, mut look: bleeg.Look) fails { Wrong } {
+    let p = s.split(",")
+    if p.len() > look.hums.len() + 1 { fail Wrong { why: "--notch takes up to ${look.hums.len() + 1} frequencies" } }
+    for i in 0..p.len() {
+        let x = std.num.parse_f64(p[i].trim()) ?? std.f64.NAN
+        if !x.is_finite() || x < 0.0 { fail Wrong { why: "--notch needs frequencies in Hz, such as 50 or 50,100,150" } }
+        if i == 0 { look.hum = x } else { look.hums[i - 1] = x }
+    }
+}
+
+/// The unit of a line, which is another once it shows power.
+fn unit(r: bleeg.Recording, t: bleeg.Trace, look: bleeg.Look) -> str {
+    let c = r.channels[t.plus.to_u64()].clone()
+    if look.powers() && !(c.kind is .Other) { "dB" } else { c.unit }
+}
+
 priv fn options(cmd: str, a: Vec<str>, from: u64) -> Options fails { Wrong } {
     let o = Options {}
     let i = from
@@ -248,7 +273,15 @@ priv fn options(cmd: str, a: Vec<str>, from: u64) -> Options fails { Wrong } {
             } else if !clean && k == "--high" {
                 o.look.high = number(a, i)?
             } else if !clean && k == "--notch" {
-                o.look.hum = number(a, i)?
+                hums(word(a, i)?, mut o.look)?
+            } else if (cuts || cmd == "csv") && k == "--power" {
+                let (low, high) = span(k, word(a, i)?)?
+                o.look.power_from = low
+                o.look.power_to = high
+            } else if bands && k == "--bands" {
+                o.bands = word(a, i)?
+            } else if !clean && k == "--bad" {
+                o.bad = word(a, i)?
             } else if power && k == "--segment" {
                 o.segment = above(a, i)?
             } else if bands && k == "--every" {
@@ -302,6 +335,7 @@ priv fn options(cmd: str, a: Vec<str>, from: u64) -> Options fails { Wrong } {
         i += 1
     }
     if o.look.low > 0.0 && o.look.high > 0.0 && o.look.low >= o.look.high { fail Wrong { why: "--low (${o.look.low}) has to be below --high (${o.look.high})" } }
+    if o.look.powers() && o.reject > 0.0 { fail Wrong { why: "--reject looks at voltages, so it can't be used with --power" } }
     if o.each_note && o.during.len() > 0 { fail Wrong { why: "choose either --during or --each-note" } }
     if power && o.notes.len() > 0 && !o.each_note && o.during.len() == 0 { fail Wrong { why: "--notes needs ${if bands { "--each-note or " } else { "" }}--during, to say what the annotations are for" } }
     o
@@ -314,17 +348,18 @@ priv fn choose(r: bleeg.Recording, o: Options, volts: bool) -> Vec<bleeg.Trace> 
         let list = match o.montage {
             "longitudinal" => r.longitudinal(),
             "transverse" => r.transverse(),
-            _ => fail Wrong { why: "no montage called ${o.montage}; there are longitudinal and transverse" },
+            "shafts" => r.shafts(),
+            _ => fail Wrong { why: "no montage called ${o.montage}; there are longitudinal, transverse and shafts" },
         }
         if list.len() == 0 { fail Wrong { why: "this file doesn't have the single electrodes that the montage needs" } }
-        return list
+        return left(r, list, o)?
     }
     let out: Vec<bleeg.Trace> = []
     if o.channels.len() == 0 {
         for i in 0..r.channels.len() {
             if !(r.channels[i].kind is .Notes) && !(volts && r.channels[i].kind is .Other) { out.push(bleeg.Trace { plus: i.to_u32() }) }
         }
-        return out
+        return left(r, out, o)?
     }
     for name in o.channels.split(",") {
         let want = name.trim()
@@ -337,6 +372,25 @@ priv fn choose(r: bleeg.Recording, o: Options, volts: bool) -> Vec<bleeg.Trace> 
         if n < 1 || n > r.channels.len() || r.channels[n - 1].kind is .Notes { fail Wrong { why: "no channel called $want" } }
         out.push(bleeg.Trace { plus: (n - 1).to_u32() })
     }
+    left(r, out, o)?
+}
+
+/// The channels of --bad.
+priv fn bad(r: bleeg.Recording, o: Options) -> Vec<u32> fails { Wrong } {
+    let out: Vec<u32> = []
+    if o.bad.len() == 0 { return out }
+    for name in o.bad.split(",") {
+        let .Some(i) = r.find(name) else { fail Wrong { why: "no channel called ${name.trim()}" } }
+        out.push(i.to_u32())
+    }
+    out
+}
+
+/// Lines without those that hold a bad channel.
+priv fn left(r: bleeg.Recording, list: Vec<bleeg.Trace>, o: Options) -> Vec<bleeg.Trace> fails { Wrong } {
+    let gone = bad(r, o)?
+    let out = list.filter { t => !gone.contains(t.plus) && !gone.contains(t.minus) }
+    if out.len() == 0 && list.len() > 0 { fail Wrong { why: "--bad leaves no channel" } }
     out
 }
 
@@ -349,11 +403,21 @@ priv fn montage(r: bleeg.Recording, o: Options, volts: bool) -> bleeg.Montage fa
     } else if o.reference.len() > 0 && o.reference != "average" {
         if o.reference.contains(",") { fail Wrong { why: "join the electrodes of --reference with a plus, such as A1+A2" } }
         for name in o.reference.split("+") {
-            if r.find(name) is .Some(i) && r.channels[i].kind is .Scalp | .Volts { refs.push(i.to_u32()) } else { fail Wrong { why: "no electrode called $name" } }
+            if r.find(name) is .Some(i) && r.channels[i].kind is .Scalp | .Contact | .Volts { refs.push(i.to_u32()) } else { fail Wrong { why: "no electrode called $name" } }
         }
     }
     // Without them nothing would be subtracted, and nobody would notice.
-    if o.reference == "average" && r.channels.filter({ c => c.kind is .Scalp }).len() < 2 {
+    let gone = bad(r, o)?
+    if o.reference == "average" { refs = gone.clone() } else if refs.any({ c => gone.contains(c) }) { fail Wrong { why: "--reference names a channel that --bad leaves out" } }
+    let many: u64 = 0
+    for k in [bleeg.Kind.Scalp, .Contact] {
+        let n: u64 = 0
+        for i in 0..r.channels.len() {
+            if r.channels[i].kind == k && !gone.contains(i.to_u32()) { n += 1 }
+        }
+        many = std.num.max(many, n)
+    }
+    if o.reference == "average" && many < 2 {
         fail Wrong { why: "an average reference needs two or more head electrodes, and bleeg doesn't recognise any such names in this file; name the electrodes instead, such as --reference E1+E2+E3" }
     }
     bleeg.Montage { traces: move traces, average: o.reference == "average", refs: move refs }
@@ -362,6 +426,7 @@ priv fn montage(r: bleeg.Recording, o: Options, volts: bool) -> bleeg.Montage fa
 priv fn kind(k: bleeg.Kind) -> str {
     match k {
         .Scalp => "head",
+        .Contact => "contact",
         .Bipolar => "bipolar",
         .Volts => "voltage",
         .Other => "other",
@@ -391,7 +456,7 @@ fn cell(s: str) -> str {
     if t.contains(",") || t.contains("\"") || t.contains("\n") || t.contains("\r") { "\"${t.replace("\"", "\"\"")}\"" } else { t }
 }
 
-priv fn table(r: bleeg.Recording, m: bleeg.Montage, lines: Vec<Vec<f64>>, from: f64) -> Vec<u8> fails { Wrong } {
+priv fn table(r: bleeg.Recording, m: bleeg.Montage, look: bleeg.Look, lines: Vec<Vec<f64>>, from: f64) -> Vec<u8> fails { Wrong } {
     let c0 = m.traces[0].plus.to_u64()
     if lines[0].len() == 0 { fail Wrong { why: "there is no sample in this part" } }
     let o = std.bytes.Bytes.with_capacity(lines[0].len() * m.traces.len() * 12)
@@ -399,7 +464,7 @@ priv fn table(r: bleeg.Recording, m: bleeg.Montage, lines: Vec<Vec<f64>>, from: 
     for t in m.traces {
         let c = t.plus.to_u64()
         if r.channels[c].count != r.channels[c0].count { fail Wrong { why: "these channels have different sample rates; choose some of one rate with --channels" } }
-        o.push_str(",${cell("${r.trace_name(t)} (${r.channels[c].unit})")}")
+        o.push_str(",${cell("${r.trace_name(t)} (${unit(r, t, look)})")}")
     }
     o.push_str("\n")
     let start = r.sample_at(c0, from)
@@ -493,7 +558,7 @@ priv fn run(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
     if cmd == "csv" {
         let part = records(a[1], r, first, n)?
         let lines = r.values(part, first, m, o.from, to, o.look) catch { e => fail wrong(e) }
-        save(a[2], table(r, m, lines, o.from)?)?
+        save(a[2], table(r, m, o.look, lines, o.from)?)?
         return
     }
     let part = records(a[1], r, first, n)?

@@ -4,7 +4,7 @@
   <label>Seconds shown<select id="win"><option>2<option>5<option selected>10<option>15<option>20<option>30<option>60</select></label>
   <label>Sensitivity<select id="sens"></select></label>
   <label>Low cut<select id="low"><option value="0">Off<option value="0.3">0.3 Hz<option value="0.5" selected>0.5 Hz<option value="1">1 Hz<option value="5">5 Hz</select></label>
-  <label>High cut<select id="high"><option value="0">Off<option value="15">15 Hz<option value="30">30 Hz<option value="40">40 Hz<option value="70" selected>70 Hz</select></label>
+  <label>High cut<select id="high"><option value="0">Off<option value="15">15 Hz<option value="30">30 Hz<option value="40">40 Hz<option value="70" selected>70 Hz<option value="150">150 Hz<option value="300">300 Hz</select></label>
   <label>Mains filter<select id="notch"><option value="0">Off<option value="50" selected>50 Hz<option value="60">60 Hz</select></label>
   <label>Montage<select id="montage"></select></label>
   <label>Up means<select id="up"><option value="-1" selected>Negative<option value="1">Positive</select></label>
@@ -43,6 +43,7 @@
   <div class="ask" data-view="average" hidden>
     <label>Around<select id="event"></select></label>
     <label>Compared with<select id="versus"></select></label>
+    <label>Of<select id="what"><option value="">Voltage<option value="70:150">High gamma, 70 to 150 Hz<option value="13:30">Beta, 13 to 30 Hz<option value="8:13">Alpha, 8 to 13 Hz<option value="4:8">Theta, 4 to 8 Hz</select></label>
     <label>Seconds before<input id="before" type="number" min="0" max="60" step="0.1" value="0.2"></label>
     <label>Seconds after<input id="after" type="number" min="0" max="60" step="0.1" value="0.8"></label>
     <label title="Peak to peak, in any channel">Drop above, µV<input id="reject" type="number" min="0" step="10" placeholder="Off"></label>

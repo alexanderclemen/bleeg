@@ -3,6 +3,8 @@
 
 const DEEP = { Fp1: 1, Fp2: 1, F7: .6, F3: .5, Fz: .5, F4: .5, F8: .6 }, WAVE = { Cz: 1, C3: .7, C4: .7, Fz: .5, Pz: .6 };
 export const HEADS = ['Fp1', 'Fp2', 'F7', 'F3', 'Fz', 'F4', 'F8', 'C3', 'Cz', 'C4', 'P3', 'Pz', 'P4', 'O1', 'O2'];
+/** Two depth electrodes, of five and four contacts. */
+export const INSIDE = ['LAH1', 'LAH2', 'LAH3', 'LAH4', 'LAH5', "F'1", "F'2", "F'3", "F'4", 'ECG'];
 
 /** `notes` are { at, text } with less than 100 of them in one second. */
 export function made(labels = HEADS, notes = trials(), seconds = 60, rate = 100) {

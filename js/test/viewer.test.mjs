@@ -7,7 +7,7 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
 import { openSample } from '../dist/index.js';
-import { made, HEADS } from './made.mjs';
+import { made, HEADS, INSIDE } from './made.mjs';
 import { night } from './night.mjs';
 
 const dist = new URL('../dist/', import.meta.url);
@@ -387,4 +387,23 @@ test('very many channels are painted, and the bar shows annotations up to the en
   await p.setInputFiles('#pick', file('notes.edf', made(['Cz'], notes, 60, 100)));
   await named(p, 'notes.edf');
   await p.waitForFunction(() => parseFloat(document.querySelector('eeg-viewer').shadowRoot.getElementById('ticks').lastChild?.style.left) > 95);
+});
+
+test('contacts inside the skull: electrodes as a whole, pairs, and the mean of their high gamma', async () => {
+  const p = await analyse('Average', made(INSIDE, undefined, 60, 400));
+  assert.equal(await p.inputValue('#sens'), '50');
+  await p.selectOption('#what', '70:150'); await settled(p);
+  assert.match(await inner(p, 'labsay'), /Power from 70 to 150 Hz/);
+  assert.ok(await p.locator('#reject').isDisabled());
+  assert.equal(await p.locator('#table tbody tr').count(), 9);
+  await p.click('#shut');
+  await p.selectOption('#montage', 'shafts');
+  const shown = () => p.evaluate(() => document.querySelector('eeg-viewer').shadowRoot.querySelectorAll('#channels input:checked').length), all = await shown();
+  await p.locator('#channels .shaft').first().click();
+  assert.equal(await shown(), all - 5);
+  await p.locator('#channels .shaft').first().click();
+  assert.equal(await shown(), all);
+  assert.equal(await p.locator('#channels .shaft').count(), 2);
+  assert.ok(await ink(p) > 1000);
+  assert.deepEqual(p.faults, []);
 });

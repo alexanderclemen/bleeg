@@ -25,11 +25,11 @@ priv fn why(w: Option<bleeg.Why>) -> f64 {
 }
 
 /// What to load for events at these times. `runs` are pairs of samples between which the recording has no pause; `v` is
-/// low, high, hum, average. Writes the epoch's first sample counted from the event, its samples and the number of loads;
+/// a look. Writes the epoch's first sample counted from the event, its samples and the number of loads;
 /// for every event its sample and why it is dropped: 0 not, 1 outside, 2 pause; and for every load its first sample, the
 /// one after its last, and how many of the events left it holds. Returns how many numbers that is.
 @export("eeg_epochs_plan") pub fn eeg_epochs_plan(at: [f64], how: [f64], runs: [f64], lines: u32, v: [f64], mut out: [f64]) -> i32 {
-    if v.len() < 4 { return -7 }
+    if v.len() < LOOK { return -7 }
     let s = shape_of(how) catch { e => return code(e) }
     let events: Vec<i64> = [bleeg.event_sample(t, how[0]) for t in at]
     // Every load brings what the filters need on both sides, so up to that far apart one load is less work than two.

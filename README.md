@@ -4,7 +4,7 @@
 
 <p align="center">
 <a href="#use-it">Use it</a> ·
-<a href="examples/gallery/README.md">Nine worked examples</a> ·
+<a href="examples/gallery/README.md">Ten worked examples</a> ·
 <a href="docs/API.md">JavaScript and the viewer</a> ·
 <a href="python/README.md">Python</a> ·
 <a href="docs/BLOOD.md">Command line and Blood</a> ·
@@ -12,7 +12,7 @@
 </p>
 
 Read, show, filter, analyse, convert and de-identify EEG recordings (EDF, EDF+, BDF and BrainVision) in the browser, in Node, in Python, from the
-command line and from Blood. The analyses are power spectra, epochs and averages, t-tests, analysis of variance, cluster tests, effect sizes, head maps and ICA. The project is
+command line and from Blood. The analyses are power spectra, epochs and averages, t-tests, analysis of variance, cluster tests, effect sizes, head maps and ICA. Recordings from inside the skull (iEEG) have montages along each electrode and high gamma power. The project is
 laid out like [3Bloodicom](https://github.com/threebdev/3Bloodicom), which does this for DICOM.
 
 <picture>
@@ -81,16 +81,20 @@ al. 2000, PhysioNet), [ODC-BY 1.0](https://opendatacommons.org/licenses/by/1-0/)
 | **Noticing a mistake**, within 100 ms of a wrong press. 27 people | **A letter that matters** among others that don't. 30 people |
 | [![Power around the start of a seizure](examples/gallery/figures/seizures.png)](examples/gallery/README.md#a-seizure-from-far-away) | [![Spectra of three stages of sleep](examples/gallery/figures/mice.png)](examples/gallery/README.md#how-a-mouse-sleeps) |
 | **A seizure from far away.** 22 people | **How a mouse sleeps.** 9 mice |
+| [![High gamma power after a picture appears](examples/gallery/figures/looking.png)](examples/gallery/README.md#seeing-from-inside-the-skull) | |
+| **Seeing, from inside the skull.** 9 people | |
 
-All [nine worked examples](examples/gallery/README.md) use public recordings and come with their scripts, from ageing to flickering lights.
+All [ten worked examples](examples/gallery/README.md) use public recordings and come with their scripts, from ageing to flickering lights.
 
 ## Good to know
 
 - **Filters run forwards and backwards**, so waves don't shift in time. A cutoff therefore halves the signal; one pass would leave 71 %.
 - **The average reference is the mean of all head electrodes of the recording**, whichever ones you show. In the viewer it is the mean of the ticked ones, so
-  untick a bad channel there. Elsewhere name the electrodes to use, joined by a plus.
+  untick a bad channel there. Elsewhere name it with `--bad` or `bad`.
 - **Head electrodes are recognised by name:** the 10-20, 10-10 and 10-5 systems, and caps numbered A1 to D32 (BioSemi) or E1 to E128 (EGI). Without a unit,
   such a channel is taken to be in µV. `bleeg info` shows what each channel was taken for.
+- **Contacts inside the skull are recognised by name too**, as rows such as LAH1 to LAH10 or B'1 to B'12. They have an average of their own, a montage of
+  neighbours along each electrode (`--montage shafts`), and `--power 70:150` gives high gamma over time in dB. [How it is told apart, and when it fails](docs/COMPARED.md#limits).
 - **Interrupted recordings** (EDF+D, breaks in BrainVision) are read with their pauses. All times count recorded signal only. No filter, spectrum
   segment or epoch runs across a pause.
 - **De-identifying** (EDF and BDF only) clears patient, staff, equipment and date in the header, keeps the time of day, and drops anything behind the last record. Annotations stay unless you remove

@@ -1,4 +1,4 @@
-# Nine questions, answered with public recordings
+# Ten questions, answered with public recordings
 
 Each script reads the recordings of a group, computes one thing that is known from the literature, tests it over people and draws it with bleeg's Python
 package. The windows, bands and electrodes were set before the first look at the result, and the people are the first ones in each database, not the best.
@@ -6,7 +6,7 @@ Each script also computes a part of its numbers with MNE and stops when the two 
 
 ```
 pip install -e "python[mne]" matplotlib scipy
-python examples/gallery/fetch.py DATA oddball        # or several names, or none for all nine (18 GB)
+python examples/gallery/fetch.py DATA oddball        # or several names, or none for all ten (18 GB)
 python examples/gallery/oddball.py DATA
 ```
 
@@ -21,6 +21,7 @@ python examples/gallery/oddball.py DATA
 | [Mistakes](#noticing-a-mistake) | 27 people, BrainVision | 8.0 µV more negative |
 | [Flicker](#which-light-is-it) | 11 people, BrainVision | the right light of three in 78 % of trials |
 | [Mice](#how-a-mouse-sleeps) | 10 mice, EDF of up to 3 days | theta in REM, slow waves in NREM sleep |
+| [Seeing](#seeing-from-inside-the-skull) | 9 people with electrodes in the brain, BrainVision, `events.tsv` | high gamma up by 2.6 dB |
 
 These are demonstrations of a tool, not new findings, and nothing here is for diagnosis.
 
@@ -96,6 +97,15 @@ The first 12 hours of two mice from each of five laboratories. REM sleep has a t
 in NREM sleep (9 of 9 mice, p = 0.0004). NREM sleep has more slow waves than waking (39 and 31 %, 8 of 9, p = 0.007). One of the ten mice was recorded for half an
 hour only, without REM sleep. [`mice.py`](mice.py), `spectrum` with `during` and `notes`.
 
+## Seeing, from inside the skull
+
+![High gamma power after a picture appears](figures/looking.png)
+
+Nine people had electrodes on or in the brain to find the source of their epilepsy, and looked at patterns for half a second each. High gamma power (70 to 150 Hz) shows which
+places are busy. One run of 36 pictures picks the five contacts per person whose power rises most reliably. In another run it rises there by 2.6 dB between 0.1 and 0.5 s
+(9 of 9 people, p = 0.009), and by 0.2 dB at all other contacts (7 of 9, p = 0.07). How much differs a lot, from 0.3 to 7.2 dB, because the electrodes were placed where
+the doctors needed them. [`looking.py`](looking.py), `epochs` with `power` and `bad`.
+
 ## Where the recordings come from
 
 | | Dataset | Licence |
@@ -108,5 +118,6 @@ hour only, without REM sleep. [`mice.py`](mice.py), `spectrum` with `during` and
 | A rare letter, mistakes | [ds006018](https://doi.org/10.18112/openneuro.ds006018.v1.2.2), [Isbell et al. 2025](https://doi.org/10.1038/s41597-025-05209-z) | CC0 |
 | Flicker | [ds008081](https://doi.org/10.18112/openneuro.ds008081.v1.0.2), Liang and Fan | CC0 |
 | Mice | [ds006366](https://doi.org/10.18112/openneuro.ds006366.v1.0.1), [Rose et al.](https://doi.org/10.1093/sleepadvances/zpaf025) | CC0 |
+| Seeing | [ds004194](https://doi.org/10.18112/openneuro.ds004194.v3.0.0), [Groen et al. 2022](https://doi.org/10.1523/JNEUROSCI.1812-21.2022) | CC0 |
 
 No recordings are kept in this repository.

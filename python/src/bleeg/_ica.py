@@ -12,7 +12,7 @@ from ._engine import Out, as_json, boot, sample_at
 from ._errors import EegError
 
 if TYPE_CHECKING:
-    from ._recording import Channel, Difference, Recording, Reference
+    from ._recording import Bad, Channel, Difference, Recording, Reference
 
 # WebAssembly can address 4 GB, and the fit works on a copy.
 MOST = 1_700_000_000
@@ -38,6 +38,8 @@ class Ica:
     channels: list[int]
     labels: list[str]
     reference: Reference
+    #: Channels that stayed out of an average reference.
+    bad: Bad
     #: How many there are: fewer than channels when some follow from the others, as with an average reference.
     components: int
     #: Per channel, without filters.
@@ -60,7 +62,7 @@ Without = tuple[Ica, Sequence[int]]
 
 
 def take_apart(
-    rec: Recording, lines: list[Channel | Difference], reference: Reference, start: float, end: float, components: int,
+    rec: Recording, lines: list[Channel | Difference], reference: Reference, bad: Bad, start: float, end: float, components: int,
     filters: tuple[float, float, float], seed: int, eog: list[Channel | Difference] | None, ecg: list[Channel | Difference] | None,
 ) -> Ica:
     engine, n = boot(), len(lines)
@@ -72,7 +74,7 @@ def take_apart(
     rate = rec._one_rate([*lines, *(eog or []), *(ecg or [])])
     if components < 0 or not 0 <= seed < 1 << 53:
         raise ValueError("components and seed can't be below 0, nor seed 2**53 or more")
-    refs, average = rec._against(reference)
+    refs, average = rec._against(reference, bad)
     step = engine.call("eeg_ica_step", (end - start) * rate, n)
     if (end - start) * rate / step * n * 8 > MOST:
         raise EegError("no-memory", "This is too much to take apart at once. Take a shorter part or fewer channels.")
@@ -101,7 +103,7 @@ def take_apart(
     mean = np.array([np.add.accumulate(x)[-1] / len(x) for x in thinned(lines, (0, 0, 0), 1)])
 
     def compare(named: list[Channel | Difference] | None, heart: int, filters: tuple[float, float, float]) -> Likeness:
-        who, brain = named, named is not None and any(l.kind in ("scalp", "bipolar") for l in named)
+        who, brain = named, named is not None and any(l.kind in ("scalp", "contact", "bipolar") for l in named)
         if who is None:
             there = [*lines, *(c for c in rec.signals if c.kind == "volts" and c.rate == rate and c not in lines)]
             sees, *places = engine.sized(np.uint32, 64, "eeg_ica_find", as_json([c.label for c in there]), heart).tolist()
@@ -120,6 +122,6 @@ def take_apart(
         return Likeness([c.label for c in who], scores, np.flatnonzero(out[count * len(who) :]).tolist())
 
     return Ica(
-        single, [l.label for l in lines], reference, count, mean, unmixing, mixing,
+        single, [l.label for l in lines], reference, bad, count, mean, unmixing, mixing,
         int(got[1]), bool(got[2] == 1), step, compare(eog, 0, (1, 10, 0)), compare(ecg, 1, (8, 16, 0)),
     )

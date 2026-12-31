@@ -1,6 +1,6 @@
-"""Download the recordings of the gallery: python fetch.py FOLDER [ageing sedation seizures faces symmetry oddball errors flicker mice]
+"""Download the recordings of the gallery: python fetch.py FOLDER [ageing sedation seizures faces symmetry oddball errors flicker mice looking]
 
-All nine need about 18 GB. People are the first ones in each database, not the best ones. Of some long BrainVision
+All ten need about 18 GB. People are the first ones in each database, not the best ones. Of some long BrainVision
 recordings only the beginning is fetched; bleeg and MNE both read such a file as a shorter recording.
 """
 import os, re, sys, urllib.parse, urllib.request
@@ -59,6 +59,14 @@ def flicker():
         yield from vision(f"ds008081/{s}/eeg/{s}_task-ssvep_eeg", 240_000_000)
         yield f"ds008081/{s}/eeg/{s}_task-ssvep_events.tsv", None
 
+def looking():
+    """Inside the skull: the first two runs of everyone who saw these pictures."""
+    for s, place in [(1, "umcuiemu01"), (2, "umcuiemu01"), *((i, "nyuecog01") for i in range(5, 12))]:
+        for run in (1, 2):
+            base = f"ds004194/sub-p{s:02}/ses-{place}/ieeg/sub-p{s:02}_ses-{place}_task-spatialpattern_acq-clinical_run-{run:02}_"
+            yield from vision(base + "ieeg")
+            for e in ("events", "channels"): yield f"{base}{e}.tsv", None
+
 def mice():
     """The first two of each of the five laboratories."""
     rows = [l.split("\t") for l in text(NEURO + "ds006366/participants.tsv").split("\n")[1:] if l]
@@ -78,7 +86,7 @@ def seizures():
                 yield f"chbmit/1.0.0/chb{i:02}/{part.split()[0]}", None
                 break
 
-ALL = dict(ageing=ageing, sedation=sedation, seizures=seizures, faces=faces, symmetry=symmetry, oddball=oddball, errors=errors, flicker=flicker, mice=mice)
+ALL = dict(ageing=ageing, sedation=sedation, seizures=seizures, faces=faces, symmetry=symmetry, oddball=oddball, errors=errors, flicker=flicker, mice=mice, looking=looking)
 
 if __name__ == "__main__":
     there = {}

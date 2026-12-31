@@ -9,9 +9,9 @@ function icaView(lab) {
   // What was found, the electrodes it was found in, and which components are ticked.
   let found = null, ticks = new Set(), beat = 0, turn = 0;
 
-  /** The ticked head electrodes, whatever the montage: components belong to what was recorded. */
+  /** The ticked head electrodes, or without any the contacts inside the skull, whatever the montage: components belong to what was recorded. */
   function heads() {
-    const all = now().ticked.filter(c => c.kind === 'scalp' || c.kind === 'bipolar');
+    const some = (...kinds) => now().ticked.filter(c => kinds.includes(c.kind)), all = [some('scalp', 'bipolar'), some('contact')].find(l => l.length) ?? [];
     return all.filter(c => c.rate === all[0].rate);
   }
   const busy = () => $('lab').hasAttribute('aria-busy');

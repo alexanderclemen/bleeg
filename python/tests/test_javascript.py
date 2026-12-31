@@ -26,7 +26,7 @@ console.log(JSON.stringify([
   notes.map(n => [n.at, n.lasts, n.text]), r.pauses.map(p => [p.at, p.lasts]), await values({ to: 9 }), await values({ to: 9, ...look, without }),
   (await r.spectrum({ segment: 1, ...look, without })).map(l => [...l.power]), await mean({ ...look, without }), [...(await r.epochs({ events, low: 1 })).data],
   [...ica.mean], [...ica.unmixing], [...ica.mixing], [...ica.blinks.scores], [...ica.heartbeats.scores], ica.blinks.found, ica.rounds, ica.step,
-  await r.toSVG({ to: 4, without, reference: 'average' }),
+  await r.toSVG({ to: 4, without, reference: 'average' }), await values({ to: 9, power: [20, 40], notch: [30, 35], reference: 'average', bad: r.signals.length > 2 ? ['Cz'] : [] }), await mean({ power: [20, 40] }),
 ]));
 """
 
@@ -45,12 +45,13 @@ def test_same_bits(example, tmp_path, which):
     r = bleeg.open(paths[0])
     notes, look = r.notes(), dict(low=1, high=40, reference="average")
     events, ica = notes[-1].text, r.ica(stop=40, seed=3)
-    mean = r.average(events, **look, without=(ica, [0]))
+    mean, power = r.average(events, **look, without=(ica, [0])), r.average(events, power=(20, 40))
     ours = [
         [[n.at, n.lasts, n.text] for n in notes], [[p.at, p.lasts] for p in r.pauses], r.samples(stop=9).data, r.samples(stop=9, **look, without=(ica, [0])).data,
         r.spectrum(segment=1, **look, without=(ica, [0])).power, np.concatenate([mean.mean.ravel(), mean.error.ravel()]), r.epochs(events, low=1).data.ravel(),
         ica.mean, ica.unmixing.ravel(), ica.mixing.ravel(), ica.blinks.scores, ica.heartbeats.scores, ica.blinks.found, ica.rounds, ica.step,
-        r.svg(stop=4, without=(ica, [0]), reference="average"),
+        r.svg(stop=4, without=(ica, [0]), reference="average"), r.samples(stop=9, power=(20, 40), notch=[30, 35], reference="average", bad="Cz" if which == "example" else ()).data,
+        np.concatenate([power.mean.ravel(), power.error.ravel()]),
     ]
     for i, (theirs, mine) in enumerate(zip(json.loads(run.stdout), ours, strict=True)):
         if isinstance(mine, np.ndarray):

@@ -13,13 +13,14 @@ pub struct Trace {
     pub minus: u32 = NOTHING
 }
 
-/// Lines, and what the head electrodes among them are measured against. Differences of two keep their own second
-/// electrode.
+/// Lines, and what the electrodes among them are measured against, on the head or inside it. Differences of two keep
+/// their own second electrode.
 pub struct Montage {
     pub traces: Vec<Trace>
-    /// The mean of all head electrodes that the recording has at the same rate as the line. To leave a bad one out, name the others in `refs`.
+    /// The mean of all electrodes that the recording has at the same rate as the line: of those on the head for one on the
+    /// head, of the contacts inside the skull for a contact. Bad ones named in `refs` are left out.
     pub average: bool = false
-    /// Or the mean of these channels; none leaves the lines as recorded.
+    /// Without `average` the mean of these channels; none leaves the lines as recorded.
     pub refs: Vec<u32> = []
     /// Components of an ICA to take out of the channels first.
     pub cut: Option<Cut> = .None
@@ -65,13 +66,27 @@ priv fn is_ear(name: str) -> bool {
     }
 }
 
+/// "P10" and "P11" are two contacts of one electrode, and the second isn't the reference of the first.
+priv fn same_letters(a: str, b: str) -> bool {
+    if contact_of(a) is .Some(x) && contact_of(b) is .Some(y) { x.shaft == y.shaft } else { false }
+}
+
 /// The electrode in a label without what surrounds it: "Fp1" for "EEG Fp1-Ref", "Fc5" for "Fc5.". A pair of
 /// electrodes keeps its whole name.
 pub fn short_name(label: str) -> str {
     let s = label.trim()
-    if std.text.ascii_upper_str(s).starts_with("EEG ") { s = s[4..s.len()].trim() }
+    let up = std.text.ascii_upper_str(s)
+    // "POL" is what Nihon Kohden puts before inputs without a place on the head.
+    if up.starts_with("EEG ") || up.starts_with("POL ") || up.starts_with("POL_") { s = s[4..s.len()].trim() }
+    // Some converters drop the blanks and the hyphen: "EEGGA_01REF".
+    if up.starts_with("EEG") && up.ends_with("REF") && s.len() > 7 && s.byte(s.len() - 4) >= '0' && s.byte(s.len() - 4) <= '9' && !(s.byte(3) >= '0' && s.byte(3) <= '9') { s = s[3..s.len() - 3].trim() }
     let parts = s.split("-")
-    if parts.len() == 2 && !is_site(parts[1]) && !is_ear(parts[1]) && (is_site(parts[0]) || is_ear(parts[0])) { s = parts[0].trim() }
+    if parts.len() > 1 && parts[0].trim().len() > 0 {
+        let last = parts[parts.len() - 1]
+        // Against a reference that is named only as such.
+        if match std.text.ascii_upper_str(last.trim()) { "REF" | "AV" | "AVG" => true, _ => false } { return s[0..s.len() - last.len() - 1].trim().clone() }
+    }
+    if parts.len() == 2 && !same_letters(parts[0], parts[1]) && !is_site(parts[1]) && !is_ear(parts[1]) && (is_site(parts[0]) || is_ear(parts[0])) { s = parts[0].trim() }
     let n = s.len()
     while n > 1 && s.byte(n - 1) == '.' { n -= 1 }
     s[0..n].clone()
@@ -127,9 +142,10 @@ pub fn Recording.compared(r: Recording, d: [u8], first: u64, m: Montage) -> (Vec
     let held = std.num.min(first + d.len() / r.size, r.records)
     let have: Vec<u32> = []
     let pairs = false
-    // The head electrodes behind the average reference, for each sample rate among the lines.
+    // The electrodes behind the average reference, for each kind and sample rate among the lines.
     let all: Vec<Vec<u32>> = []
-    let wanted: Vec<u32> = m.refs.clone()
+    let own: Vec<(Kind, u64)> = []
+    let wanted: Vec<u32> = if m.average { [] } else { m.refs.clone() }
     for t in m.traces {
         wanted.push(t.plus)
         if t.minus != NOTHING {
@@ -137,14 +153,16 @@ pub fn Recording.compared(r: Recording, d: [u8], first: u64, m: Montage) -> (Vec
             pairs = true
         }
     }
-    if m.average && m.refs.len() == 0 {
+    if m.average {
         for t in m.traces {
-            if t.minus != NOTHING || t.plus.to_u64() >= r.channels.len() || !(r.channels[t.plus.to_u64()].kind is .Scalp) { continue }
-            if all.any({ g => g.contains(t.plus) }) { continue }
+            if t.minus != NOTHING || t.plus.to_u64() >= r.channels.len() || !(r.channels[t.plus.to_u64()].kind is .Scalp | .Contact) { continue }
             let n = r.channels[t.plus.to_u64()].count
+            let sort = r.channels[t.plus.to_u64()].kind
+            if own.any({ o => o.0 == sort && o.1 == n }) { continue }
+            own.push((sort, n))
             let same: Vec<u32> = []
             for c in 0..r.channels.len() {
-                if r.channels[c].kind is .Scalp && r.channels[c].count == n { same.push(c.to_u32()) }
+                if r.channels[c].kind == sort && r.channels[c].count == n && !m.refs.contains(c.to_u32()) { same.push(c.to_u32()) }
             }
             for c in same { wanted.push(c) }
             all.push(move same)
@@ -171,7 +189,7 @@ pub fn Recording.compared(r: Recording, d: [u8], first: u64, m: Montage) -> (Vec
     // Nothing to subtract, and no channel twice: the samples are the lines.
     if !pairs && !m.average && m.refs.len() == 0 && have.len() == m.traces.len() { return (move raw, 0) }
 
-    if m.refs.len() > 0 {
+    if !m.average && m.refs.len() > 0 {
         let long = raw[position(have, m.refs[0])].len()
         for c in m.refs {
             if raw[position(have, c)].len() != long { fail .MixedRates }
@@ -179,7 +197,7 @@ pub fn Recording.compared(r: Recording, d: [u8], first: u64, m: Montage) -> (Vec
         all = Vec.filled(1, m.refs.clone())
     }
     // One electrode has no average.
-    let means: Vec<Vec<f64>> = [if g.len() < 2 && m.refs.len() == 0 { [] } else { mean_of(raw, [position(have, c) for c in g]) } for g in all]
+    let means: Vec<Vec<f64>> = [if g.len() < 2 && m.average { [] } else { mean_of(raw, [position(have, c) for c in g]) } for g in all]
 
     let out: Vec<Vec<f64>> = Vec.with_capacity(m.traces.len())
     for t in m.traces {
@@ -188,10 +206,11 @@ pub fn Recording.compared(r: Recording, d: [u8], first: u64, m: Montage) -> (Vec
             let k = position(have, t.minus)
             if raw[k].len() != x.len() { fail .MixedRates }
             for i in 0..x.len() { x[i] -= raw[k][i] }
-        } else if all.len() > 0 && r.channels[t.plus.to_u64()].kind is .Scalp {
+        } else if all.len() > 0 && r.channels[t.plus.to_u64()].kind is .Scalp | .Contact {
+            let c = t.plus.to_u64()
             let k: u64 = 0
-            if m.refs.len() == 0 {
-                while !all[k].contains(t.plus) { k += 1 }
+            if m.average {
+                while own[k].0 != r.channels[c].kind || own[k].1 != r.channels[c].count { k += 1 }
             } else if means[0].len() != x.len() { fail .MixedRates }
             for i in 0..means[k].len() { x[i] -= means[k][i] }
         }

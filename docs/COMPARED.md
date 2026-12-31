@@ -13,6 +13,8 @@ The scripts are in [`tests`](../tests); each fails when the tools disagree.
 | Butterworth filters, away from the ends | MNE | below 0.0001 µV |
 | Epochs and averages without a high-pass, 64 channels | MNE | 1e-13 µV, the same epochs dropped |
 | Epochs with a high-pass of 1 Hz | MNE | 0.00004 µV |
+| Inside the skull: pairs, average without bad contacts, three notches, 254 contacts | MNE, SciPy | 1e-11 µV |
+| Power of a band over time | SciPy, step by step | 2e-7 dB |
 | Interrupted EDF+D | MNE, SciPy run by run | rounding; filters below 1e-10 µV |
 | BrainVision, 19 headers | MNE | rounding |
 | t-tests, adjusted p | SciPy | 1e-13 |
@@ -78,6 +80,8 @@ What that means (single jobs vary by 10 to 60 % between runs, so take the ratios
 - **Averages take about a sixth and the cluster test about an eighteenth of MNE's time.**
 - **ICA is about equal.** Both start at random and need different numbers of rounds, so another seed can turn the order round.
 - **Starting is where most of the difference is.** MNE spends one to two seconds on being loaded. Inside a running notebook that is gone.
+- **Many contacts at a high rate** (30 seconds of 192 made-up channels at 2048 Hz, measured apart from the table): the average reference, a band-pass and three notches take 0.4 s, and 1.1 s
+  or more with MNE's default filters. High gamma in eight parts takes 1.4 s, and 5.3 s with MNE's filters and Hilbert transforms.
 
 Not measured: several threads in bleeg (it has none), graphics cards, and the browser itself.
 
@@ -96,7 +100,7 @@ Repeat it with [`bench/compare.py`](../bench/compare.py). EDFbrowser and EEGLAB 
 | Read other EEG formats | BrainVision | about 30 readers | no | no |
 | Band-pass, notch | yes | yes | no | no |
 | Average, ear or any other reference; bipolar montages | yes | yes | no | no |
-| Look at traces | in a browser, one 340 KB file | window from Python | no | no |
+| Look at traces | in a browser, one 410 KB file | window from Python | no | no |
 | Remove the patient | yes | yes | by hand | yes |
 | Use it without Python | in a browser, Node, command line | no | no | no |
 | Power spectrum, frequency bands | yes | yes | no | no |
@@ -111,6 +115,12 @@ Repeat it with [`bench/compare.py`](../bench/compare.py). EDFbrowser and EEGLAB 
 | Years of use in published research | no | yes | yes | some |
 
 ## Limits
+
+**Inside the skull.** Contacts are told from electrodes on the head by their names alone, by rows of numbers that no cap has. Checked against the channel lists of 16 public datasets; what is missed are mostly electrodes with one or two contacts.
+Unused inputs with such names count as contacts too, so name them, and bad contacts, with `bad`. Caps with names of their own could be mistaken; among 338 public recordings only the
+implanted ones changed. More than 18 contacts on one electrode are taken for a grid with rows of eight. Lists of bad channels (BIDS `channels.tsv`), places in the brain and the subtraction of white matter aren't there.
+
+**Power of a band over time** varies as slowly as the parts of 10 Hz are wide, so a sudden start looks spread over about 50 ms to both sides. Remove the mains hum inside the band with several notches.
 
 **No source localisation.** The calculation works in Blood and agrees with MNE's, but it isn't part of bleeg. With an assumed head shape
 instead of the person's MRI, a single source was found 10 to 15 mm off (median), and in one case of ten it was off by more than 18 to 28 mm. When two places were active at once, as in

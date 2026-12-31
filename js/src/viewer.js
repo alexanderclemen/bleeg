@@ -3,7 +3,9 @@ import { lab, several } from './lab.js';
 
 // <eeg-viewer>: the page around the engine. Blood decides what the lines are; this only loads, paints and listens.
 
-const GUTTER = 118, AXIS = 42, ROW = 24, MM = 96 / 25.4, MOST = 64;
+const GUTTER = 118, AXIS = 42, ROW = 24, MM = 96 / 25.4, MOST = 256;
+/** Electrodes, on the head or inside the skull, and the differences of two. */
+const isBrain = c => c.kind === 'scalp' || c.kind === 'contact' || c.kind === 'bipolar';
 const STEPS = [1, 2, 3, 5, 7, 10, 15, 20, 30, 50, 70, 100, 200, 500];
 const two = n => String(n).padStart(2, '0');
 const clock = (s, digits = 0) => {
@@ -94,6 +96,8 @@ function mount(host, root) {
       if (r.cutShort) say('This file is shorter than its header says. Showing the part that is there.');
       else if (r.missing) say(`There are no annotations and no date, because they are in ${r.missing}. Open that file together with the others.`);
       else if (files.length > 1 && heads.length !== 1) say(`Only ${$('name').textContent} is shown. Recordings are opened one at a time.`);
+      // Inside the skull the waves are several times as large. A sensitivity that somebody chose stays.
+      if (r.signals.some(c => c.kind === 'contact') && num('sens') === 10) $('sens').value = 50;
       montages(); channels(); marks(); draw();
       host.focus({ preventScroll: true });
       host.dispatchEvent(new CustomEvent('eeg-open', { detail: r }));
@@ -133,10 +137,11 @@ function mount(host, root) {
 
   /** Offer the montages that this file has the electrodes for, and keep the last choice when it is still there. */
   function montages() {
-    const m = $('montage'), was = m.value, { r } = rec, heads = r.signals.filter(c => c.kind === 'scalp');
+    const m = $('montage'), was = m.value, { r } = rec, heads = r.signals.filter(c => c.kind === 'scalp' || c.kind === 'contact');
     m.replaceChildren(new Option('As recorded', ''));
     if (heads.length > 1) m.add(new Option('Average reference', 'average'));
     if (r.ears.length) m.add(new Option('Linked ears', 'ears'));
+    if (r.montages.shafts.length) m.add(new Option('Bipolar, along each electrode', 'shafts'));
     if (r.montages.longitudinal.length) m.add(new Option('Bipolar, longitudinal', 'longitudinal'));
     if (r.montages.transverse.length) m.add(new Option('Bipolar, transverse', 'transverse'));
     if (heads.length > 1) {
@@ -150,20 +155,30 @@ function mount(host, root) {
   /** What the choice means for the engine. A difference needs both of its electrodes ticked. */
   function montage() {
     const { r, shown } = rec, v = $('montage').value, ticked = r.signals.filter(c => shown.has(c));
-    const pairs = r.montages[v];
-    if (pairs) return { channels: [...pairs.filter(l => shown.has(l.plus) && shown.has(l.minus)), ...ticked.filter(c => c.kind !== 'scalp')] };
+    const pairs = r.montages[v], away = v === 'shafts' ? 'contact' : 'scalp';
+    if (pairs) return { channels: [...pairs.filter(l => shown.has(l.plus) && shown.has(l.minus)), ...ticked.filter(c => c.kind !== away)] };
     // An electrode that isn't ticked may be a bad one, so it stays out of the average.
-    if (v === 'average') { const heads = ticked.filter(c => c.kind === 'scalp'), same = heads.filter(c => c.rate === heads[0].rate); return { channels: ticked, reference: same.length > 1 ? same : undefined, average: true }; }
-    return { channels: ticked, reference: v.startsWith('at ') ? r.signals.find(c => c.kind === 'scalp' && c.name === v.slice(3)) : v || undefined };
+    if (v === 'average') {
+      const enough = ['scalp', 'contact'].some(k => ticked.filter(c => c.kind === k).length > 1);
+      return { channels: ticked, reference: enough ? 'average' : undefined, bad: r.signals.filter(c => !shown.has(c)), average: true };
+    }
+    return { channels: ticked, reference: v.startsWith('at ') ? r.signals.find(c => (c.kind === 'scalp' || c.kind === 'contact') && c.name === v.slice(3)) : v || undefined };
   }
 
   function channels() {
-    $('channels').replaceChildren(...rec.r.signals.map(one => {
+    const all = rec.r.signals, shafts = new Set();
+    $('channels').replaceChildren(...all.flatMap(one => {
       const l = document.createElement('label'), c = document.createElement('input');
       c.type = 'checkbox'; c.checked = rec.shown.has(one);
       c.onchange = () => { c.checked ? rec.shown.add(one) : rec.shown.delete(one); draw(); };
       l.append(c, one.label || `Channel ${one.index + 1}`);
-      return l;
+      if (!one.shaft || shafts.has(one.shaft)) return [l];
+      // A depth electrode or a grid comes and goes as a whole.
+      shafts.add(one.shaft);
+      const own = all.filter(o => o.shaft === one.shaft), b = document.createElement('button');
+      b.className = 'shaft'; b.textContent = `${one.shaft}, ${several(own.length, 'contact')}`; b.title = 'Show or hide this electrode';
+      b.onclick = () => { const on = own.some(o => rec.shown.has(o)); own.forEach(o => on ? rec.shown.delete(o) : rec.shown.add(o)); const at = $('channels').scrollTop; channels(); $('channels').scrollTop = at; draw(); };
+      return [b, l];
     }));
   }
 
@@ -185,9 +200,9 @@ function mount(host, root) {
 
   async function paint() {
     const now = rec, win = num('win'), from = now.at, to = from + win, l = look();
-    const { channels: chosen, reference, average } = montage();
+    const { channels: chosen, reference, bad, average } = montage();
     const w = $('body').clientWidth, wide = Math.max(50, w - GUTTER), columns = Math.round(wide);
-    const got = await now.r.lines({ without: now.without, channels: chosen, reference, from, to, columns, ...l });
+    const got = await now.r.lines({ without: now.without, channels: chosen, reference, bad, from, to, columns, ...l });
     if (now !== rec) return;
     const css = getComputedStyle(host), color = n => css.getPropertyValue(n).trim();
     const row = Math.max(ROW, $('body').clientHeight / Math.max(1, chosen.length)), h = Math.max(row * chosen.length, 1);
@@ -228,7 +243,7 @@ function mount(host, root) {
     last = { from, win, wide, row, lines: [], up };
     got.lines.forEach((line, k) => {
       const c = line.channel, v = line.values, mid = (k + .5) * row;
-      const eeg = c.kind === 'scalp' || c.kind === 'bipolar';
+      const eeg = isBrain(c);
       let lo = Infinity, hi = -Infinity, sum = 0, known = 0;
       // BrainVision files can have gaps, whose values are no numbers.
       for (const y of v) if (!Number.isNaN(y)) { lo = Math.min(lo, y); hi = Math.max(hi, y); sum += y; known++; }
@@ -239,7 +254,7 @@ function mount(host, root) {
       const y = q => mid - (eeg ? up : 1) * (q - zero) * scale;
       last.lines.push({ line, c });
       g.fillStyle = color('--ink'); g.textAlign = 'left';
-      g.fillText((c.plus ? c.label : c.label.replace(/^EEG\s+/i, '')), 10, eeg || row < 30 ? mid : mid - 7, GUTTER - 20);
+      g.fillText((c.plus ? c.label : c.label.replace(/^(EEG|POL)\s+/i, '')), 10, eeg || row < 30 ? mid : mid - 7, GUTTER - 20);
       if (!eeg && row >= 30 && known) { g.fillStyle = color('--soft'); g.fillText(`range ${amount(hi - lo, c.unit)}`, 10, mid + 8, GUTTER - 20); }
       if (!v.length) return;
       if (!known) { g.fillStyle = color('--soft'); g.fillText(`Missing values${l.low || l.high || l.notch ? '; the filters spread them over the page' : ''}`, GUTTER + 8, mid); return; }
@@ -253,15 +268,15 @@ function mount(host, root) {
     });
 
     // A bar of known height, so the size on this screen never has to be guessed.
-    if (last.lines.some(o => o.c.kind === 'scalp' || o.c.kind === 'bipolar')) {
+    if (last.lines.some(o => isBrain(o.c))) {
       const uv = nice(26 / perUv), px = uv * perUv;
       top.strokeStyle = top.fillStyle = color('--ink'); top.lineWidth = 2;
       top.beginPath(); top.moveTo(12, 21 - px / 2); top.lineTo(12, 21 + px / 2); top.stroke(); top.lineWidth = 1;
       top.fillText(`${uv} µV`, 20, 21);
     }
-    const lone = 'The average reference needs at least two head electrodes on screen, so the traces are as recorded.';
+    const lone = 'The average reference needs at least two electrodes on screen, so the traces are as recorded.';
     if (average && !got.electrodes) say(lone); else if ($('say').textContent === lone) say('');
-    $('montage').title = average && got.electrodes ? `Average of the ${got.electrodes} electrodes shown` : '';
+    $('montage').title = average && got.electrodes ? 'Average of the electrodes that are ticked' : '';
     // After a pause of unknown length nobody knows the time of day.
     const real = now.clock === null || Number.isNaN(now.r.pauses.findLast(p => p.at <= from)?.lasts) ? '' : ` (${clock((now.clock + now.r.elapsed(from)) % 86400)})`;
     $('where').textContent = `${clock(from)}${real}`;

@@ -1,6 +1,6 @@
 // Types for the library. Kept by hand; checked with `tsc` against js/test/types.ts.
 
-export type ErrorCode = 'not-edf' | 'cut-short' | 'bad-header' | 'interrupted' | 'no-data' | 'bad-window' | 'too-small' | 'mixed-rates' | 'bad-epoch' | 'no-places' | 'bad-map' | 'too-few' | 'bad-shape' | 'overlap' | 'flat' | 'not-signals' | 'odd-layout' | 'averages' | 'wrong-length' | 'not-markers' | 'only-edf' | 'missing-file' | 'no-such-component' | 'too-short' | 'no-such-channel' | 'no-signals' | 'not-found' | 'no-memory' | 'engine';
+export type ErrorCode = 'not-edf' | 'cut-short' | 'bad-header' | 'interrupted' | 'no-data' | 'bad-window' | 'too-small' | 'mixed-rates' | 'bad-epoch' | 'no-places' | 'bad-map' | 'too-few' | 'bad-shape' | 'overlap' | 'flat' | 'not-signals' | 'odd-layout' | 'averages' | 'wrong-length' | 'not-markers' | 'only-edf' | 'bad-band' | 'missing-file' | 'no-such-component' | 'too-short' | 'no-such-channel' | 'no-signals' | 'not-found' | 'no-memory' | 'engine';
 /** The only error that the library throws for a file it can't handle. `message` is fit to show to a person. */
 export class EegError extends Error { readonly code: ErrorCode; }
 
@@ -12,9 +12,9 @@ export function open(source: Source | readonly Source[]): Promise<Recording>;
 /** A made-up recording to try things with. No person was measured. */
 export function openSample(): Promise<Recording>;
 
-/** scalp: head electrode; bipolar: difference of two, made by the recorder; volts: ECG, EOG, EMG; other: not a voltage. */
-export type Kind = 'scalp' | 'bipolar' | 'volts' | 'other' | 'notes';
-export interface Channel { readonly index: number; readonly label: string; /** The electrode alone: "O1" for "EEG O1-Ref". */ readonly name: string; readonly unit: string; /** What the recorder had filtered. */ readonly filters: string; readonly kind: Kind; /** Samples per second. */ readonly rate: number; }
+/** scalp: head electrode; contact: of a depth electrode, strip or grid inside the skull; bipolar: difference of two, made by the recorder; volts: ECG, EOG, EMG; other: not a voltage. */
+export type Kind = 'scalp' | 'contact' | 'bipolar' | 'volts' | 'other' | 'notes';
+export interface Channel { readonly index: number; readonly label: string; /** The electrode alone: "O1" for "EEG O1-Ref". */ readonly name: string; readonly unit: string; /** What the recorder had filtered. */ readonly filters: string; readonly kind: Kind; /** The electrode that a contact belongs to: "LAH" for LAH3. Empty for any other channel. */ readonly shaft: string; /** Samples per second. */ readonly rate: number; }
 /** The difference of two electrodes. */
 export interface Difference { readonly label: string; readonly name: string; readonly unit: string; readonly kind: 'bipolar'; readonly rate: number; readonly plus: Channel; readonly minus: Channel; }
 /** A channel, a difference, a channel's index from 0, or a name. "O1" also finds "EEG O1-Ref", and "Fp1-F7" is a difference unless a channel has that name. */
@@ -22,13 +22,17 @@ export type Which = Channel | Difference | number | string;
 export interface Filters {
   /** Remove what is slower or faster than this, in Hz. 0 is off. */
   low?: number; high?: number;
-  /** Remove mains hum: 50 or 60. 0 is off. */
-  notch?: number;
-  /** Measure the head electrodes against the average of all of them, both ears, or the mean of these electrodes. Differences don't change. */
+  /** Remove mains hum: 50 or 60, or up to eight frequencies such as [50, 100, 150]. 0 is off. */
+  notch?: number | readonly number[];
+  /** Channels to leave out of the average, and of the channels when none are named. */
+  bad?: Which | readonly Which[];
+  /** Measure the electrodes against the average of all of their kind (on the head, or inside the skull), both ears, or the mean of these electrodes. Differences don't change. */
   reference?: 'average' | 'ears' | string | Channel | readonly (string | number | Channel)[];
   /** Leave components of an ICA out, before montage and filters: `{ ica, components: ica.blinks.found }`. */
   without?: { ica: Ica; components: readonly number[] };
 }
+/** Instead of the voltage, how strong these frequencies are from moment to moment, in dB of 1 µV²: [70, 150] is high gamma. The band is cut into parts of about 10 Hz that count the same. */
+export interface Power { power?: readonly [number, number]; }
 export interface Window extends Filters { /** Default: every signal. */ channels?: readonly Which[]; /** Seconds from the first sample. */ from?: number; to?: number; }
 export interface Samples { label: string; unit: string; rate: number; /** Time of the first value in seconds. */ start: number; values: Float64Array; }
 export interface Line { channel: Channel | Difference; pairs: boolean; /** Seconds from the window's start to the first value. */ start: number; /** Seconds per value, or per pair. */ step: number; values: Float32Array; }
@@ -40,8 +44,10 @@ export type Band = 'delta' | 'theta' | 'alpha' | 'beta' | 'gamma';
 /** The edges of the bands in Hz. */
 export const BANDS: Readonly<Record<Band, readonly [number, number]>>;
 export interface Spectrum { label: string; unit: string; rate: number; /** How many segments were averaged. */ segments: number; hz: Float64Array; /** Per frequency, in µV²/Hz. */ power: Float64Array; /** In µV²; NaN for a band above half the sample rate. */ bands: Record<Band, number>; }
+/** The power of a spectrum from one frequency up to, not including, another, in µV²; NaN when it doesn't reach that far. */
+export function bandPower(spectrum: Pick<Spectrum, 'hz' | 'power'>, low: number, high: number): number;
 
-export interface EpochWindow extends Filters {
+export interface EpochWindow extends Filters, Power {
   /** Default: every voltage. They have to share one sample rate. */
   channels?: readonly Which[];
   /** The text of the annotations to cut around; several texts are taken together. */
@@ -66,7 +72,7 @@ export interface Likeness { /** Labels of these channels; empty when there are n
 /** A recording taken apart. Components are numbered from 0, those with the most power first. */
 export interface Ica {
   /** The channels that took part: indices and labels. */
-  channels: number[]; labels: string[]; reference: Filters['reference'];
+  channels: number[]; labels: string[]; reference: Filters['reference']; bad?: Filters['bad'];
   /** How many there are: fewer than channels when some follow from the others, as with an average reference. */
   components: number;
   /** Per channel, without filters. */ mean: Float64Array;
@@ -94,7 +100,7 @@ export class Recording {
   /** The channels that hold signals and not annotations. */
   readonly signals: readonly Channel[];
   /** Bipolar montages to give as `channels`; empty when the file doesn't have the electrodes. */
-  readonly montages: { readonly longitudinal: readonly Difference[]; readonly transverse: readonly Difference[] };
+  readonly montages: { readonly longitudinal: readonly Difference[]; readonly transverse: readonly Difference[]; /** Inside the skull: every contact against the next one on its electrode. More than 18 contacts are taken for a grid with rows of eight. */ readonly shafts: readonly Difference[] };
   /** Both ear or mastoid electrodes, or none. */
   readonly ears: readonly Channel[];
   /** Empty for a continuous recording. */
@@ -104,7 +110,7 @@ export class Recording {
   /** Seconds that had really passed at this recorded time since the start time in the header, pauses included. After a pause of unknown length it is a guess, as if nothing was missing. */
   elapsed(seconds: number): number;
   /** Samples from one time up to, not including, another; voltages in microvolts. */
-  samples(window?: Window): Promise<Samples[]>;
+  samples(window?: Window & Power): Promise<Samples[]>;
   /** Lines for painting: plain samples, or with `pairs` the lowest and highest value of each column of pixels. */
   lines(window: Window & { from: number; to: number; columns: number }): Promise<{ electrodes: number; lines: Line[] }>;
   /** All annotations, at the recorded time where their samples are. `found` hears of them piece by piece and may return false to stop. */
@@ -120,7 +126,7 @@ export class Recording {
   /** The mean of every line over `windows` of seconds from the event, both ends included, such as [[0.3, 0.5]]: one row per event, for mixed models in R and the like. */
   trials(how: EpochWindow & { windows: readonly [number, number] | readonly (readonly [number, number])[] }): Promise<Trials>;
   /**
-   * Take the recording apart into independent components (FastICA), by default all head electrodes above 1 Hz.
+   * Take the recording apart into independent components (FastICA), by default all head electrodes above 1 Hz, or without any the contacts inside the skull.
    * `eog` and `ecg` name channels that show the eyes and the heart; without them the names decide.
    */
   ica(how?: Window & { /** At most so many. */ components?: number; seed?: number; eog?: Which | readonly Which[]; ecg?: Which | readonly Which[] }): Promise<Ica>;

@@ -55,3 +55,16 @@ def night(folder, orientation="MULTIPLEXED", kind="INT_16", more="", extra="", m
             f"Brain Vision Data Exchange Marker File, Version 1.0\r\n[Common Infos]\r\nDataFile=night.eeg\r\n[Marker Infos]\r\n{NIGHT_SEGMENT}"
             f"Mk2=Stimulus,S  1,251,1,0\r\nMk3=Comment,eyes\\1 closed,501,125,0\r\n{more}").encode())
     return folder / "night.vhdr"
+
+
+INSIDE = ["LAH1", "LAH2", "LAH3", "LAH4", "LAH5", "F'1", "F'2", "F'3", "F'4", "ECG"]
+
+
+@pytest.fixture
+def inside():
+    """A made-up recording inside the skull as bytes: noise on two depth electrodes, 20 seconds at 500 Hz."""
+    x = np.random.default_rng(1).integers(-3000, 3000, (20, len(INSIDE), 500)).astype("<i2")
+    fields = [(16, INSIDE), (80, [""]), (8, ["uV"]), (8, [-3277]), (8, [3277]), (8, [-32768]), (8, [32767]), (80, [""]), (8, [500]), (32, [""])]
+    head = f"{0:<8}{'X X X X':<80}{'Startdate X X X X':<80}01.01.0100.00.00{256 * 11:<8}{'':44}{20:<8}{1:<8}{10:<4}"
+    head += "".join(f"{v:<{n}}" for n, column in fields for v in (column if len(column) > 1 else column * len(INSIDE)))
+    return head.encode() + x.tobytes()

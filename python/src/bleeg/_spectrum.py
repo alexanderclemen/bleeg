@@ -29,6 +29,13 @@ class Spectrum:
     #: How many segments were averaged.
     segments: int
 
+    def band(self, low: float, high: float) -> NDArray[np.float64]:
+        """The power of every line from one frequency up to, not including, another, in µV²: ``band(70, 150)`` for high
+        gamma. NaN when the spectrum doesn't reach that far."""
+        if not low < high <= self.hz[-1] + 1e-6:
+            return np.full(len(self.power), np.nan)
+        return self.power[:, (self.hz >= low - 1e-6) & (self.hz < high - 1e-6)].sum(axis=1) * self.hz[1]
+
 
 class Welch:
     """Adds up the spectra of one stretch of time after another."""

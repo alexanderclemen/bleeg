@@ -100,6 +100,40 @@ fn spectrum(path: str, file: Opened, m: bleeg.Montage, o: Options) -> Vec<u8> ne
     std.bytes.Bytes.into_vec(move out)
 }
 
+/// The usual bands, or those of --bands: "high=70:150,ripple=80:250".
+priv fn bands_of(o: Options) -> Vec<(str, f64, f64)> fails { Wrong } {
+    if o.bands.len() == 0 { return [(name.clone(), low, high) for (name, low, high) in bleeg.BANDS] }
+    let out: Vec<(str, f64, f64)> = []
+    for one in o.bands.split(",") {
+        let p = one.split("=")
+        let name = p[0].trim()
+        if p.len() != 2 || name.len() == 0 { fail Wrong { why: "--bands needs names with their edges in Hz, such as beta=13:30,high=70:150" } }
+        let (low, high) = span("--bands", p[1])?
+        out.push((name.clone(), low, high))
+    }
+    out
+}
+
+/// "70:150" in Hz.
+fn span(option: str, s: str) -> (f64, f64) fails { Wrong } {
+    let p = s.split(":")
+    let a = std.num.parse_f64(p[0].trim()) ?? std.f64.NAN
+    let b = if p.len() == 2 { std.num.parse_f64(p[1].trim()) ?? std.f64.NAN } else { std.f64.NAN }
+    if !(a > 0.0) || !(b > a) || !b.is_finite() { fail Wrong { why: "$option needs a lower and an upper end in Hz, such as 70:150" } }
+    (a, b)
+}
+
+/// The lowest and the highest edge.
+priv fn ends(bands: Vec<(str, f64, f64)>) -> (f64, f64) {
+    let low = bands[0].1
+    let high = bands[0].2
+    for (_, a, b) in bands {
+        low = std.f64.min(low, a)
+        high = std.f64.max(high, b)
+    }
+    (low, high)
+}
+
 /// Does a spectrum have any frequency in this band?
 priv fn holds(s: bleeg.Spectrum, low: f64, high: f64) -> bool {
     for k in 0..s.power.len() {
@@ -110,40 +144,44 @@ priv fn holds(s: bleeg.Spectrum, low: f64, high: f64) -> bool {
 }
 
 /// The bands that these channels can show. A band above half the sample rate has no power to tell, which is not 0.
-priv fn shown(r: bleeg.Recording, m: bleeg.Montage, o: Options) -> Vec<bool> needs { std.sys.Stdio } fails { Wrong } {
+priv fn shown(r: bleeg.Recording, m: bleeg.Montage, o: Options, bands: Vec<(str, f64, f64)>) -> Vec<bool> needs { std.sys.Stdio } fails { Wrong } {
     let rate = r.rate(m.traces[0].plus.to_u64())
     let s = bleeg.welch([], rate, bleeg.segment(rate, o.segment))
-    let out: Vec<bool> = [low < rate / 2.0 && holds(s, low, high) for (_, low, high) in bleeg.BANDS]
-    if rate / 2.0 <= bleeg.BANDS[0].1 { fail Wrong { why: "$rate samples per second show nothing above ${rate / 2.0} Hz, and the bands start at ${bleeg.BANDS[0].1} Hz" } }
+    let out: Vec<bool> = [low < rate / 2.0 && holds(s, low, high) for (_, low, high) in bands]
+    let (least, most): (f64, f64) = ends(bands)
+    if rate / 2.0 <= least { fail Wrong { why: "$rate samples per second show nothing above ${rate / 2.0} Hz, and the bands start at $least Hz" } }
     for i in 0..out.len() {
-        if !out[i] && bleeg.BANDS[i].1 < rate / 2.0 { fail Wrong { why: "--segment ${o.segment} is too short to tell the bands apart; 1 second is enough" } }
+        if !out[i] && bands[i].1 < rate / 2.0 { fail Wrong { why: "--segment ${o.segment} is too short to tell the bands apart${if o.bands.len() == 0 { "; 1 second is enough" } else { "" }}" } }
     }
-    if rate / 2.0 < bleeg.BANDS[bleeg.BANDS.len() - 1].2 { std.sys.Stdio.eprintln("$rate samples per second show nothing above ${rate / 2.0} Hz, so the bands end there and the shares are of less") }
+    if rate / 2.0 < most { std.sys.Stdio.eprintln("$rate samples per second show nothing above ${rate / 2.0} Hz, so the bands end there and the shares are of less") }
     out
 }
 
 fn bands(path: str, file: Opened, m: bleeg.Montage, o: Options) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
     let r = file.r.clone()
+    let bands = bands_of(o)?
+    let (least, most): (f64, f64) = ends(bands)
     let out = std.bytes.Bytes.new()
     out.push_str("during,from,to,channel,segments")
-    for (name, _, _) in bleeg.BANDS { out.push_str(",$name (µV²)") }
-    for (name, _, _) in bleeg.BANDS { out.push_str(",$name (%)") }
+    for (name, _, _) in bands { out.push_str(",${cell("$name (µV²)")}") }
+    for (name, _, _) in bands { out.push_str(",${cell("$name (%)")}") }
     out.push_str("\n")
     let any = false
-    let there = shown(r, m, o)?
+    let there = shown(r, m, o, bands)?
     for p in parts(path, file, o)? {
         let s = spectra(path, r, m, o, p.spans)?
         for k in 0..s.len() {
             // A stretch shorter than one segment has no spectrum, and an empty row says so.
             out.push_str("${cell(p.during)},${p.from},${p.to},${cell(r.trace_name(m.traces[k]))},${s[k].segments}")
             if s[k].segments == 0 {
-                out.push_str(",,,,,,,,,,\n")
+                for _ in 0..2 * bands.len() { out.push_str(",") }
+                out.push_str("\n")
                 continue
             }
             any = true
-            let all = s[k].band(bleeg.BANDS[0].1, bleeg.BANDS[bleeg.BANDS.len() - 1].2)
-            for i in 0..there.len() { out.push_str(if there[i] { ",${s[k].band(bleeg.BANDS[i].1, bleeg.BANDS[i].2)}" } else { "," }) }
-            for i in 0..there.len() { out.push_str(if there[i] { ",${if all > 0.0 { 100.0 * s[k].band(bleeg.BANDS[i].1, bleeg.BANDS[i].2) / all } else { 0.0 }}" } else { "," }) }
+            let all = s[k].band(least, most)
+            for i in 0..there.len() { out.push_str(if there[i] { ",${s[k].band(bands[i].1, bands[i].2)}" } else { "," }) }
+            for i in 0..there.len() { out.push_str(if there[i] { ",${if all > 0.0 { 100.0 * s[k].band(bands[i].1, bands[i].2) / all } else { 0.0 }}" } else { "," }) }
             out.push_str("\n")
         }
     }

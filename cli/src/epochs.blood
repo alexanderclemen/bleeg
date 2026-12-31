@@ -118,9 +118,9 @@ fn tally(what: str, c: Cut, limit: f64) needs { std.sys.Stdio } {
     tell("$what: ${c.kept.len()} epoch${if c.kept.len() == 1 { "" } else { "s" }} kept, ${c.dropped.len()} dropped${if reasons.len() > 0 { " ($reasons)" } else { "" }}")
 }
 
-priv fn names(r: bleeg.Recording, m: bleeg.Montage, what: str) -> str {
+priv fn names(r: bleeg.Recording, m: bleeg.Montage, look: bleeg.Look, what: str) -> str {
     let out = ""
-    for t in m.traces { out.push(",${cell("${r.trace_name(t)}$what (${r.channels[t.plus.to_u64()].unit})")}") }
+    for t in m.traces { out.push(",${cell("${r.trace_name(t)}$what (${unit(r, t, look)})")}") }
     out
 }
 
@@ -146,7 +146,7 @@ fn average_table(path: str, file: Opened, m: bleeg.Montage, o: Options) -> Vec<u
         texts = Vec.filled(1, o.events.clone())
     }
     let out = std.bytes.Bytes.new()
-    out.push_str("${if texts.len() > 1 { "event," } else { "" }}seconds${names(r, m, "")}${names(r, m, " error")}\n")
+    out.push_str("${if texts.len() > 1 { "event," } else { "" }}seconds${names(r, m, o.look, "")}${names(r, m, o.look, " error")}\n")
     let any = false
     for t in texts {
         let c = cut(path, r, m, o, if o.together { notes.clone() } else { notes.filter { n => n.text == t } }, .Mean)?
@@ -177,7 +177,7 @@ fn epochs_table(path: str, file: Opened, m: bleeg.Montage, o: Options) -> Vec<u8
     tally(o.events, c, o.reject)
     if c.kept.len() == 0 { fail Wrong { why: "no epoch was left" } }
     let out = std.bytes.Bytes.new()
-    out.push_str("epoch,event,seconds${names(r, m, "")}\n")
+    out.push_str("epoch,event,seconds${names(r, m, o.look, "")}\n")
     out.push_bytes(c.rows.view_of())
     std.bytes.Bytes.into_vec(move out)
 }

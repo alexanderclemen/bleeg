@@ -14,7 +14,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ._engine import Out, as_json, boot, sample_at
-from ._epochs import Average, Baseline, Cut, Epochs, Trials, average_epochs, cut_epochs, trials_of
+from ._epochs import Average, Baseline, Cut, Epochs, Trials, average_epochs, cut_epochs, trials_of, units_of
 from ._errors import EegError
 from ._files import gather
 from ._ica import Ica, Without, take_apart
@@ -24,6 +24,8 @@ if TYPE_CHECKING:
     import mne
 
 NOTHING = 0xFFFFFFFF
+# How many numbers filters and reference take, before the components to leave out.
+LOOK = 13
 # Without filters, long stretches go through the engine in pieces of about this many samples or bytes.
 PIECE_SAMPLES, PIECE_BYTES = 2_000_000, 8 << 20
 # WebAssembly can address 4 GB. Filters need a line as a whole, so many long lines are filtered some at a time.
@@ -41,10 +43,12 @@ class Channel:
     unit: str
     #: What the recorder had filtered.
     filters: str
-    #: scalp: head electrode; bipolar: difference of two, made by the recorder; volts: ECG, EOG, EMG; other: not a voltage; notes: annotations.
+    #: scalp: head electrode; contact: of a depth electrode, strip or grid inside the skull; bipolar: difference of two, made by the recorder; volts: ECG, EOG, EMG; other: not a voltage; notes: annotations.
     kind: str
     #: Samples per second.
     rate: float
+    #: The electrode that a contact belongs to: "LAH" for LAH3. Empty for any other channel.
+    shaft: str = ""
 
 
 @dataclass(frozen=True)
@@ -77,6 +81,10 @@ class Difference:
 #: difference unless a channel has that name.
 Which = Channel | Difference | int | str
 Reference = Which | Sequence[Which] | None
+#: Channels to leave out.
+Bad = Which | Sequence[Which]
+#: One frequency in Hz, or several.
+Notch = float | Sequence[float]
 
 
 @dataclass(frozen=True)
@@ -173,11 +181,12 @@ class Recording:
         self.seconds: float = self._records * self._span
         #: The file holds less than its header promises.
         self.cut_short: bool = facts["short"]
-        self.channels = [Channel(i, *(c[k] for k in ("label", "name", "unit", "filters", "kind", "rate"))) for i, c in enumerate(facts["channels"])]
+        self.channels = [Channel(i, *(c[k] for k in ("label", "name", "unit", "filters", "kind", "rate", "shaft"))) for i, c in enumerate(facts["channels"])]
         #: The channels that hold signals and not annotations.
         self.signals = [c for c in self.channels if c.kind != "notes"]
-        #: Bipolar montages ("longitudinal", "transverse") to give as channels; empty when the file lacks the electrodes.
-        self.montages = {k: [Difference(self.channels[a], self.channels[b]) for a, b in facts[k]] for k in ("longitudinal", "transverse")}
+        #: Bipolar montages to give as channels: "longitudinal" and "transverse" on the head, and inside the skull "shafts", every
+        #: contact against the next one on its electrode. Empty when the file lacks the electrodes.
+        self.montages = {k: [Difference(self.channels[a], self.channels[b]) for a, b in facts[k]] for k in ("longitudinal", "transverse", "shafts")}
         #: Both ear or mastoid electrodes, or none.
         self.ears = [self.channels[i] for i in facts["ears"]]
 
@@ -240,13 +249,14 @@ class Recording:
             raise EegError("no-such-channel", f"{c.label} is a channel of another recording, and this one has it elsewhere or not at all. Give its name instead.")
         return self.channels[c.index]
 
-    def _lines(self, channels: Which | Sequence[Which] | None) -> list[Channel | Difference]:
+    def _lines(self, channels: Which | Sequence[Which] | None, bad: Bad = ()) -> list[Channel | Difference]:
         if channels is None:
-            return list(self.signals)
+            gone = self._lines(bad)
+            return [c for c in self.signals if c not in gone]
         return [self._line(c) for c in ([channels] if isinstance(channels, (str, int, Channel, Difference)) else channels)]
 
-    def _voltages(self, channels: Which | Sequence[Which] | None) -> list[Channel | Difference]:
-        return self._lines([c for c in self.signals if c.kind != "other"] if channels is None else channels)
+    def _voltages(self, channels: Which | Sequence[Which] | None, bad: Bad = ()) -> list[Channel | Difference]:
+        return self._lines([c for c in self._lines(None, bad) if c.kind != "other"] if channels is None else channels)
 
     def _one_rate(self, lines: list[Channel | Difference]) -> float:
         if not lines:
@@ -255,13 +265,14 @@ class Recording:
             raise EegError("mixed-rates", "These channels have different sample rates. Take those of one rate at a time; by_rate() sorts them.")
         return lines[0].rate
 
-    def _against(self, reference: Reference) -> tuple[NDArray[np.uint32], bool]:
-        """The electrodes of a reference, and whether it is the average instead."""
+    def _against(self, reference: Reference, bad: Bad = ()) -> tuple[NDArray[np.uint32], bool]:
+        """The electrodes of a reference; or those to leave out of the average, and True."""
         if reference is None or isinstance(reference, str) and reference == "average":
             # Without them nothing would be subtracted, and nobody would notice.
-            if reference is not None and sum(c.kind == "scalp" for c in self.signals) < 2:
-                raise EegError("no-such-channel", "An average reference needs two or more head electrodes, and no such names are recognised in this recording. Name the electrodes instead.")
-            return np.zeros(0, np.uint32), reference is not None
+            left = [c.kind for c in self._lines(None, bad)]
+            if reference is not None and max(left.count("scalp"), left.count("contact")) < 2:
+                raise EegError("no-such-channel", "An average reference needs two or more electrodes, and no such names are recognised in this recording. Name the electrodes instead.")
+            return np.array([c.index for c in self._lines(bad) if isinstance(c, Channel)] if reference else [], np.uint32), reference is not None
         against = self._lines(self.ears if isinstance(reference, str) and reference == "ears" else reference)
         if not against:
             raise EegError("no-such-channel", "This recording has no pair of ear electrodes." if reference == "ears" else "The reference names no electrodes.")
@@ -270,9 +281,15 @@ class Recording:
             raise EegError("no-such-channel", "A reference has to be single electrodes.")
         return np.array(single, np.uint32), False
 
-    def _look(self, low: float, high: float, notch: float, average: bool, without: Without | None = None) -> NDArray[np.float64]:
+    def _look(self, low: float, high: float, notch: Notch, average: bool, without: Without | None = None, power: tuple[float, float] | None = None) -> NDArray[np.float64]:
         """Filters and reference as the engine takes them, followed by the components to take out."""
-        look = [low, high, notch, average]
+        hums = [notch] if isinstance(notch, (int, float)) else [float(hz) for hz in notch]
+        if len(hums) > 8 or not all(hz >= 0 for hz in hums):
+            raise EegError("bad-band", "A mains filter takes up to eight frequencies in Hz, such as 50, 100 and 150.")
+        if power is not None and not (len(power) == 2 and 0 < power[0] < power[1]):
+            raise EegError("bad-band", "power needs two frequencies in Hz, the lower one first, such as (70, 150).")
+        hums += [0.0] * (8 - len(hums))
+        look = [low, high, hums[0], average, *hums[1:], *(power or (0, 0))]
         if without is None:
             return np.array(look, np.float64)
         ica, gone = without[0], [operator.index(k) for k in dict.fromkeys(without[1])]
@@ -283,7 +300,7 @@ class Recording:
         for k in gone:
             if not 0 <= k < ica.components:
                 raise EegError("no-such-component", f"There is no component {k}. They are numbered 0 to {ica.components - 1}.")
-        refs, mean = self._against(ica.reference)
+        refs, mean = self._against(ica.reference, ica.bad)
         return np.concatenate([
             [*look, len(ica.labels), len(refs), len(gone), mean], ica.channels, refs, ica.mean, ica.unmixing[gone].ravel(), ica.mixing[:, gone].ravel(),
         ]).astype(np.float64)
@@ -322,7 +339,7 @@ class Recording:
 
     def _values(self, lines: list[Channel | Difference], refs: NDArray[np.uint32], start: float, end: float, look: NDArray[np.float64]) -> NDArray[np.float64]:
         """Samples of lines of one rate, as lines × samples."""
-        rate, busy = lines[0].rate, (look[:3] > 0).any()
+        rate, busy = lines[0].rate, (look[[*range(3), *range(4, LOOK)]] > 0).any()
         data = np.empty((len(lines), sample_at(end, rate) - sample_at(start, rate)))
         spans, groups = [(start, end)], [slice(0, len(lines))]
         if not busy:
@@ -334,10 +351,12 @@ class Recording:
             _, records = self._plan(start, end, look)
             long = records * self._span * rate
             # Every group needs the electrodes of the reference, all of the head for the average, and those of the components.
-            around = len(refs) + (sum(c.kind == "scalp" and c.rate == rate for c in self.channels) if look[3] else 0) + (3 * int(look[4]) if len(look) > 4 else 0)
-            base, each, some = records * self._size + 8 * long * around, 26 * long, len(lines)
-            if base + some * each > ROOM:
-                some = max(4, int((ROOM - base) / each) // 4 * 4)
+            around = len(refs) + (sum(c.kind in ("scalp", "contact") and c.rate == rate for c in self.channels) if look[3] else 0) + (3 * int(look[LOOK]) if len(look) > LOOK else 0)
+            base, each, some = records * self._size + (8 * around + (160 if look[LOOK - 1] else 0)) * long, 26 * long, len(lines)
+            # Each group reads all the electrodes of an average again, so with many of them a few large groups are better.
+            room = max(ROOM, min(2 * base, MOST_ROOM))
+            if base + some * each > room:
+                some = max(4, int((room - base) / each) // 4 * 4)
             if base + min(some, len(lines)) * each > MOST_ROOM:
                 raise EegError("no-memory", "This is too much to filter at once. Take a shorter part or fewer channels.")
             groups = [slice(i, i + some) for i in range(0, len(lines), some)]
@@ -356,20 +375,26 @@ class Recording:
 
     def samples(
         self, channels: Which | Sequence[Which] | None = None, start: float = 0, stop: float | None = None, *,
-        low: float = 0, high: float = 0, notch: float = 0, reference: Reference = None, without: Without | None = None,
+        low: float = 0, high: float = 0, notch: Notch = 0, reference: Reference = None, bad: Bad = (), without: Without | None = None,
+        power: tuple[float, float] | None = None,
     ) -> Samples:
         """Samples from one time up to, not including, another, in seconds; by default of every signal and to the end.
 
-        ``low`` and ``high`` remove what is slower or faster, in Hz, and ``notch`` mains hum; 0 is off. ``reference`` is
-        "average", "ears", or the electrodes whose mean is subtracted from the head electrodes. The average is that of
-        all head electrodes of the recording, also of those not chosen here; to leave a bad one out, name the others.
+        ``low`` and ``high`` remove what is slower or faster, in Hz, and ``notch`` mains hum, at one frequency or at up to
+        eight such as ``(50, 100, 150)``; 0 is off. ``reference`` is "average", "ears", or the electrodes whose mean is
+        subtracted from the others. The average is that of all head electrodes of the recording, also of those not chosen
+        here; for contacts inside the skull it is that of all contacts. Channels in ``bad`` stay out of it, and out of the
+        result when no channels are named.
         ``without`` leaves components of an ICA out, before reference and filters: ``(ica, ica.blinks.found)``. The
         channels need to have one sample rate; see ``by_rate``.
+
+        ``power`` gives instead of the voltage how strong a band is from moment to moment, in dB of 1 µV²: ``(70, 150)`` is
+        high gamma. The band is cut into parts of about 10 Hz that count the same.
         """
-        lines = self._lines(channels)
-        rate, (refs, average), end = self._one_rate(lines), self._against(reference), self._end(start, stop)
-        data = self._values(lines, refs, float(start), end, self._look(low, high, notch, average, without))
-        return Samples(data, [l.label for l in lines], [l.unit for l in lines], rate, sample_at(start, rate) / rate)
+        lines = self._lines(channels, bad)
+        rate, (refs, average), end = self._one_rate(lines), self._against(reference, bad), self._end(start, stop)
+        data = self._values(lines, refs, float(start), end, self._look(low, high, notch, average, without, power))
+        return Samples(data, [l.label for l in lines], units_of(lines, power is not None), rate, sample_at(start, rate) / rate)
 
     # Annotations
 
@@ -410,15 +435,15 @@ class Recording:
     def spectrum(
         self, channels: Which | Sequence[Which] | None = None, start: float = 0, stop: float | None = None, *,
         during: str | None = None, notes: Sequence[Note] | None = None, segment: float = 4,
-        low: float = 0, high: float = 0, notch: float = 0, reference: Reference = None, without: Without | None = None,
+        low: float = 0, high: float = 0, notch: Notch = 0, reference: Reference = None, bad: Bad = (), without: Without | None = None,
     ) -> Spectrum:
         """Power per frequency (Welch, Hamming window, half overlap); by default of every voltage and the whole recording.
 
         ``during`` keeps to the time while an annotation holds, of this file or of ``notes``. ``segment`` is in seconds.
         The other options are those of ``samples``.
         """
-        lines = self._voltages(channels)
-        rate, (refs, average), end = self._one_rate(lines), self._against(reference), self._end(start, stop)
+        lines = self._voltages(channels, bad)
+        rate, (refs, average), end = self._one_rate(lines), self._against(reference, bad), self._end(start, stop)
         look = self._look(low, high, notch, average, without)
         if not 0 < segment < math.inf:
             raise ValueError("segment has to be above 0")
@@ -435,7 +460,8 @@ class Recording:
     def epochs(
         self, events: str | Sequence[str], channels: Which | Sequence[Which] | None = None, *,
         before: float = 0.2, after: float = 0.8, baseline: Baseline = "before", reject: float = 0, notes: Sequence[Note] | None = None,
-        low: float = 0, high: float = 0, notch: float = 0, reference: Reference = None, without: Without | None = None,
+        low: float = 0, high: float = 0, notch: Notch = 0, reference: Reference = None, bad: Bad = (), without: Without | None = None,
+        power: tuple[float, float] | None = None,
     ) -> Epochs:
         """The time around every annotation with one of these texts, by default of every voltage.
 
@@ -444,55 +470,60 @@ class Recording:
         lines as they are. ``reject`` drops an epoch in which a voltage varies by more than this from peak to peak, in
         µV; 0 is off. ``notes`` are annotations from elsewhere. The other options are those of ``samples``.
         """
-        refs, average = self._against(reference)
-        cut = Cut(events, before, after, baseline, reject, notes, refs, self._look(low, high, notch, average, without))
-        return cut_epochs(self, self._voltages(channels), cut)
+        refs, average = self._against(reference, bad)
+        cut = Cut(events, before, after, baseline, reject, notes, refs, self._look(low, high, notch, average, without, power))
+        return cut_epochs(self, self._voltages(channels, bad), cut)
 
     def trials(
         self, events: str | Sequence[str], windows: Sequence[tuple[float, float]] | tuple[float, float], channels: Which | Sequence[Which] | None = None, *,
         before: float = 0.2, after: float = 0.8, baseline: Baseline = "before", reject: float = 0, notes: Sequence[Note] | None = None,
-        low: float = 0, high: float = 0, notch: float = 0, reference: Reference = None, without: Without | None = None,
+        low: float = 0, high: float = 0, notch: Notch = 0, reference: Reference = None, bad: Bad = (), without: Without | None = None,
+        power: tuple[float, float] | None = None,
     ) -> Trials:
         """One row per event with the mean of every line over ``windows`` of seconds from the event, both ends included,
         such as ``[(0.3, 0.5)]``: for mixed models in R and the like. Takes the options of ``epochs``."""
-        refs, average = self._against(reference)
-        cut = Cut(events, before, after, baseline, reject, notes, refs, self._look(low, high, notch, average, without))
-        return trials_of(self, self._voltages(channels), cut, windows)
+        refs, average = self._against(reference, bad)
+        cut = Cut(events, before, after, baseline, reject, notes, refs, self._look(low, high, notch, average, without, power))
+        return trials_of(self, self._voltages(channels, bad), cut, windows)
 
     def average(
         self, events: str | Sequence[str], channels: Which | Sequence[Which] | None = None, *,
         before: float = 0.2, after: float = 0.8, baseline: Baseline = "before", reject: float = 0, notes: Sequence[Note] | None = None,
-        low: float = 0, high: float = 0, notch: float = 0, reference: Reference = None, without: Without | None = None,
+        low: float = 0, high: float = 0, notch: Notch = 0, reference: Reference = None, bad: Bad = (), without: Without | None = None,
+        power: tuple[float, float] | None = None,
     ) -> Average:
         """The mean of those epochs (ERP) and its standard error. Takes the options of ``epochs``, but only a part of the
         epochs is in memory at a time."""
-        refs, average = self._against(reference)
-        cut = Cut(events, before, after, baseline, reject, notes, refs, self._look(low, high, notch, average, without))
-        return average_epochs(self, self._voltages(channels), cut)
+        refs, average = self._against(reference, bad)
+        cut = Cut(events, before, after, baseline, reject, notes, refs, self._look(low, high, notch, average, without, power))
+        return average_epochs(self, self._voltages(channels, bad), cut)
 
     def ica(
         self, channels: Which | Sequence[Which] | None = None, start: float = 0, stop: float | None = None, *,
         components: int = 0, seed: int = 1, eog: Which | Sequence[Which] | None = None, ecg: Which | Sequence[Which] | None = None,
-        low: float = 1, high: float = 0, notch: float = 0, reference: Reference = None,
+        low: float = 1, high: float = 0, notch: Notch = 0, reference: Reference = None, bad: Bad = (),
     ) -> Ica:
-        """Take the recording apart into independent components (FastICA), by default all head electrodes above 1 Hz.
+        """Take the recording apart into independent components (FastICA), by default all head electrodes above 1 Hz, or
+        without any the contacts inside the skull.
 
         ``components`` is the most to look for; 0 is as many as there are. ``eog`` and ``ecg`` name channels that show
         the eyes and the heart; without them the names decide. To see the recording without blinks, give the other
         methods ``without=(ica, ica.blinks.found)``. The other options are those of ``samples``.
         """
-        lines = self._lines([c for c in self.signals if c.kind in ("scalp", "bipolar")] or [c for c in self.signals if c.kind == "volts"]) if channels is None else self._lines(channels)
+        all = self._lines(None, bad)
+        kinds = [("scalp", "bipolar"), ("contact",), ("volts",)]
+        lines = next((some for k in kinds if (some := [c for c in all if c.kind in k])), []) if channels is None else self._lines(channels)
         named = [None if c is None else self._lines(c) for c in (eog, ecg)]
-        return take_apart(self, lines, reference, float(start), self._end(start, stop), components, (low, high, notch), seed, *named)
+        return take_apart(self, lines, reference, bad, float(start), self._end(start, stop), components, (low, high, notch), seed, *named)
 
     def svg(
         self, channels: Which | Sequence[Which] | None = None, start: float = 0, stop: float | None = None, *,
         width: int = 1200, row: int = 32, scale: float = 100, negative_up: bool = True,
-        low: float = 0, high: float = 0, notch: float = 0, reference: Reference = None, without: Without | None = None,
+        low: float = 0, high: float = 0, notch: Notch = 0, reference: Reference = None, bad: Bad = (), without: Without | None = None,
     ) -> str:
         """A page of traces as SVG text, by default of 10 seconds. ``scale`` is in microvolts per row, ``width`` and
         ``row`` in pixels. The other options are those of ``samples``, but the sample rates may differ."""
-        lines, (refs, average) = self._lines(channels), self._against(reference)
+        lines, (refs, average) = self._lines(channels, bad), self._against(reference, bad)
         end = self._end(start, start + 10 if stop is None else stop)
         look = self._look(low, high, notch, average, without)
         first, count = self._plan(start, end, look)
@@ -517,7 +548,7 @@ class Recording:
 
     def to_mne(
         self, channels: Which | Sequence[Which] | None = None, start: float = 0, stop: float | None = None, *,
-        low: float = 0, high: float = 0, notch: float = 0, reference: Reference = None, without: Without | None = None,
+        low: float = 0, high: float = 0, notch: Notch = 0, reference: Reference = None, bad: Bad = (), without: Without | None = None,
     ) -> mne.io.RawArray:
         """The samples as an ``mne.io.RawArray`` in volts, with channel types, annotations and measurement date.
 
@@ -526,4 +557,4 @@ class Recording:
         from ._mne import to_mne
 
         lines = self._lines(channels)
-        return to_mne(self, lines, self.samples(lines, start, stop, low=low, high=high, notch=notch, reference=reference, without=without))
+        return to_mne(self, lines, self.samples(lines, start, stop, low=low, high=high, notch=notch, reference=reference, bad=bad, without=without))

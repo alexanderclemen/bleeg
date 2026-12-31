@@ -11,10 +11,10 @@ File only the parts that are needed are read, so long recordings don't have to f
 | `Recording` | |
 |---|---|
 | `format`, `date`, `time`, `seconds`, `cutShort` | from the header; `cutShort` when the file holds less than it promises |
-| `channels`, `signals` | all channels, and those that aren't annotations: `label`, `unit`, `filters`, `kind`, `rate` |
+| `channels`, `signals` | all channels, and those that aren't annotations: `label`, `unit`, `filters`, `kind`, `rate`, and for a contact inside the skull `shaft`, its electrode |
 | `missing` | the name of a BrainVision marker file that wasn't given; then there are no annotations and no date |
 | `pauses`, `runs(rate?)`, `elapsed(t)` | where an interrupted recording stood still, its continuous runs, and the seconds that had really passed at a recorded time |
-| `montages`, `ears` | bipolar lines to give as `channels` (`longitudinal`, `transverse`), and both ear electrodes; empty when the file lacks them |
+| `montages`, `ears` | bipolar lines to give as `channels` (`longitudinal`, `transverse`, and `shafts` along each electrode inside the skull), and both ear electrodes; empty when the file lacks them |
 | `samples({ channels, from, to, ...filters })` | the samples of a stretch of time, voltages in µV |
 | `lines({ channels, from, to, columns, ...filters })` | the same made ready for painting, at most two numbers per column of pixels |
 | `notes(found?)` | the annotations. Reads the whole file, in pieces; `found` hears of each piece and may return `false` to stop |
@@ -27,10 +27,13 @@ File only the parts that are needed are read, so long recordings don't have to f
 | `toSVG({ channels, from, to, width, row, scale, negativeUp, ...filters })` | a page of traces |
 | `deidentify({ keepDate, removeNotes })` | a cleaned copy as a Blob, for EDF and BDF |
 
-Filters are `low`, `high` and `notch` in Hz (0 is off). `reference` is `'average'`, `'ears'`, or one or more electrodes whose mean is subtracted from
-the head electrodes. The average is that of all head electrodes, whichever are chosen; name electrodes to leave a bad one out. `without: { ica, components: ica.blinks.found }`
+Filters are `low`, `high` and `notch` in Hz (0 is off); `notch` can be a list such as `[50, 100, 150]`. `reference` is `'average'`, `'ears'`, or one or more electrodes whose mean is subtracted from
+the head electrodes. The average is that of all head electrodes, whichever are chosen, or for contacts inside the skull of all contacts; `bad` names channels to leave out. `without: { ica, components: ica.blinks.found }`
 leaves components of an ICA out of anything that takes filters. Components count from 0 here and from 1 on the command line and in the viewer. A channel is given as the object itself, its index from 0, or its name; `O1` also finds `EEG O1-Ref`, and `Fp1-F7` is the
 difference of the two. Without `channels` you get every signal. `samples` without `to` reads to the end, which can be a lot.
+
+`samples`, `epochs`, `average` and `trials` take `power: [70, 150]` and then give, instead of the voltage, how strong these frequencies are from moment to moment, in dB of 1 µV².
+`reject` looks at voltages and can't be used with it.
 
 All times are seconds of recorded signal from the first sample, without the pauses. Annotations are moved to match.
 
@@ -39,6 +42,7 @@ These work on arrays and need no recording:
 | Function | |
 |---|---|
 | `tTest(a, b?, { paired })` | t, two-sided p and degrees of freedom: against 0, two groups (Welch) or pairs |
+| `bandPower(spectrum, low, high)` | the power of one line of `spectrum` in a band of your own, in µV² |
 | `fdr(p)` | p adjusted after Benjamini and Hochberg |
 | `clusterTest(a, b?, { lines, neighbours, threshold, permutations, seed, paired })` | the cluster permutation test |
 | `effectSize(a, b?, { paired, level })` | the difference, Cohen's d and Hedges' g, with 95 % intervals |

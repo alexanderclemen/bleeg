@@ -85,6 +85,10 @@ class Cut:
     #: Reference electrodes and look, as the engine takes them.
     refs: NDArray[np.uint32]
     look: NDArray[np.float64]
+    @property
+    def power(self) -> bool:
+        return bool(self.look[12] > 0)
+
     #: What `each` found: every event in order of time, and the number in WHY of its fate.
     found: list[Event] = field(default_factory=list)
     why: list[int] = field(default_factory=list)
@@ -101,6 +105,8 @@ class Cut:
                 raise EegError("not-found", f"No annotation says {t}.")
         if not texts:
             raise EegError("not-found", "Say which annotations to cut epochs around.")
+        if self.reject and self.power:
+            raise EegError("bad-epoch", "reject looks at voltages, so it can't be used with power.")
         found = [Event(n.at, n.text) for n in sorted(notes, key=lambda n: n.at) if n.text in texts]
 
         # Without a time before the event there is nothing to take as the baseline by default.
@@ -108,7 +114,7 @@ class Cut:
         how = np.array([rate, self.before, self.after, base is not None, *(base or (0, 0))], np.float64)
         runs = np.round(np.array(rec.runs(), np.float64) * rate)
         at = np.array([e.at for e in found], np.float64)
-        plan = engine.sized(np.float64, 1 << 12, "eeg_epochs_plan", at, how, runs, len(lines), np.array([*self.look[:3], 0], np.float64))
+        plan = engine.sized(np.float64, 1 << 12, "eeg_epochs_plan", at, how, runs, len(lines), self.look[:13])
         first, size, loads = (int(v) for v in plan[:3])
         events, why = plan[3 : 3 + 2 * len(found)].reshape(-1, 2).T.copy()
         # The limit is in microvolts, so it can't say anything about other units.
@@ -128,11 +134,16 @@ class Cut:
         return rate, times, [e for e, w in zip(found, why) if not w], [Dropped(e.at, e.text, WHY[int(w)]) for e, w in zip(found, why) if w]
 
 
+def units_of(lines: Sequence[Channel | Difference], power: bool) -> list[str]:
+    """The units of lines, which are others once they show power."""
+    return ["dB" if power and l.kind != "other" else l.unit for l in lines]
+
+
 def cut_epochs(rec: Recording, lines: list[Channel | Difference], cut: Cut) -> Epochs:
     parts: list[NDArray[np.float64]] = []
     rate, times, kept, dropped = cut.each(rec, lines, parts.append)
     data = np.concatenate(parts) if parts else np.empty((0, len(lines), len(times)))
-    return Epochs(data, [l.label for l in lines], [l.unit for l in lines], rate, times, kept, dropped)
+    return Epochs(data, [l.label for l in lines], units_of(lines, cut.power), rate, times, kept, dropped)
 
 
 def _field(s: str) -> str:
@@ -208,4 +219,4 @@ def average_epochs(rec: Recording, lines: list[Channel | Difference], cut: Cut) 
     if count:
         boot().call("eeg_epochs_mean", np.zeros(0), count, 1, Out(sums[0]), Out(sums[1]))
     mean, error = sums or np.full((2, len(lines), len(times)), math.nan)
-    return Average(mean, error, [l.label for l in lines], [l.unit for l in lines], rate, times, count, dropped)
+    return Average(mean, error, [l.label for l in lines], units_of(lines, cut.power), rate, times, count, dropped)

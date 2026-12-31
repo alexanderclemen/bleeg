@@ -1,7 +1,8 @@
 // The packed library in Node: node --test js/test/library.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { open, openSample, EegError, BANDS, place, neighbours, topography, tTest, fdr, clusterTest, effectSize, anova, anovaClusterTest } from '../dist/index.js';
+import { open, openSample, EegError, BANDS, place, neighbours, bandPower, topography, tTest, fdr, clusterTest, effectSize, anova, anovaClusterTest } from '../dist/index.js';
+import { made, INSIDE } from './made.mjs';
 
 const bytes = async blob => new Uint8Array(await blob.arrayBuffer());
 /** The example as bytes: cleaning with everything kept is the shortest way to a copy, so only its header differs. */
@@ -320,4 +321,41 @@ test('a row per trial', async () => {
   assert.ok(lines[0].startsWith('recording,trial,event,at,dropped,') && lines[1].startsWith(`"'=a,b",1,`) && lines[1].endsWith(',,'));
   await assert.rejects(r.trials({ ...how, windows: [.4, .9] }), { code: 'bad-epoch' });
   await assert.rejects(r.trials(how), { code: 'bad-epoch' });
+});
+
+test('contacts inside the skull have their electrodes, average and pairs, without the bad ones', async () => {
+  const r = await open(new Blob([made(INSIDE)])), at = { from: 1, to: 3 }, rows = async how => (await r.samples({ ...at, ...how })).map(l => l.values);
+  assert.deepEqual(r.signals.map(c => c.kind), INSIDE.map(n => n === 'ECG' ? 'volts' : 'contact'));
+  assert.deepEqual(r.signals.map(c => c.shaft), INSIDE.map(n => n === 'ECG' ? '' : n.slice(0, -1)));
+  assert.deepEqual(r.montages.shafts.map(l => l.label), ['LAH1-LAH2', 'LAH2-LAH3', 'LAH3-LAH4', 'LAH4-LAH5', "F'1-F'2", "F'2-F'3", "F'3-F'4"]);
+  const raw = await rows(), some = await rows({ reference: 'average', bad: ['LAH2', "F'4"] }), left = [0, 2, 3, 4, 5, 6, 7];
+  assert.equal(some.length, 8);
+  const mean = k => left.reduce((sum, i) => sum + raw[i][k], 0) / left.length;
+  for (const k of [0, 77, 199]) assert.ok(Math.abs(some[1][k] - (raw[2][k] - mean(k))) < 1e-9);
+  // The ECG stays as it was.
+  assert.deepEqual(some[7], raw[9]);
+  await assert.rejects(rows({ reference: 'average', bad: r.signals.slice(1) }), { code: 'no-such-channel' });
+});
+
+test('power in a band, over time and of a spectrum', async () => {
+  const r = await openSample(), at = { channels: ['O1'], power: [8, 12] };
+  const [open_] = await r.samples({ ...at, from: 10, to: 20 }), [closed] = await r.samples({ ...at, from: 40, to: 50 });
+  const mean = v => v.reduce((a, b) => a + b, 0) / v.length;
+  assert.equal(closed.unit, 'dB');
+  assert.ok(mean(closed.values) > mean(open_.values) + 6);
+  await assert.rejects(r.samples({ power: [8, 200] }), { code: 'bad-band' });
+  await assert.rejects(r.samples({ power: [12, 8] }), { code: 'bad-band' });
+  const [s] = await r.spectrum({ channels: ['O1'] });
+  assert.ok(Math.abs(bandPower(s, ...BANDS.alpha) - s.bands.alpha) < 1e-9 * s.bands.alpha);
+  assert.ok(Number.isNaN(bandPower(s, 100, 200)));
+  const [a] = await r.average({ events: 'Eyes closed', ...at, before: 2, after: 5 }).then(e => e.lines);
+  assert.equal(a.unit, 'dB');
+  await assert.rejects(r.average({ events: 'Eyes closed', ...at, reject: 100 }), { code: 'bad-epoch' });
+});
+
+test('several notches at once are the notches one by one', async () => {
+  const r = await openSample(), of = async notch => (await r.samples({ channels: ['O1'], from: 20, to: 40, notch }))[0].values;
+  assert.deepEqual(await of([50]), await of(50));
+  assert.notDeepEqual(await of([50, 100]), await of(50));
+  await assert.rejects(of(Array(9).fill(50)), { code: 'bad-band' });
 });

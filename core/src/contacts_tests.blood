@@ -1,0 +1,108 @@
+namespace bleeg
+
+/// Names like "LAH 1..8" stand for LAH1 to LAH8, anything else for itself.
+priv fn listed(groups: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for g in groups {
+        let p = g.split(" 1..")
+        if p.len() < 2 {
+            out.push(g.clone())
+            continue
+        }
+        for k in 1..(std.num.parse_u64(p[1]) ?? 0) + 1 { out.push("${p[0]}$k") }
+    }
+    out
+}
+
+priv fn read(groups: [str], unit: str) -> Recording fails { Bad } {
+    let d = made(listed(groups), ("-1000", "1000"), unit)
+    parse(d, d.len())?
+}
+
+priv fn kinds(r: Recording, k: Kind) -> str {
+    let out = ""
+    for c in r.channels {
+        if c.kind == k { out.push("${if out.len() > 0 { " " } else { "" }}${c.label}") }
+    }
+    out
+}
+
+test "contacts are told from places on the head by the whole file" {
+    let r = read(["Fp1", "F3", "F4", "F7", "F8", "C3", "C4", "Cz", "T3", "T4", "T5", "T6", "O1", "O2", "EKG1", "EKG2", "LAF14-1", "LAF14-2", "LAF14-3", "LAF14-4", "RA 1..4"], "uV")?
+    assert kinds(r, .Contact) == "LAF14-1 LAF14-2 LAF14-3 LAF14-4 RA1 RA2 RA3 RA4"
+    assert kinds(r, .Volts) == "EKG1 EKG2"
+    // Every letter an electrode, also those of places, and an ear's name.
+    let s = read(["POL ECG", "EEG A1-Ref", "EEG A2-Ref", "POL A3", "POL A4", "POL A5", "POL B 1..12", "EEG F3-Ref", "EEG F4-Ref", "POL F1", "POL F2", "POL F5", "POL DC01"], "uV")?
+    assert kinds(s, .Volts) == "POL ECG POL DC01"
+    assert kinds(s, .Scalp) == ""
+    assert s.ears().len() == 0
+    // A grid called F.
+    let g = read(["F01", "F02", "F03", "F04", "F05", "ECG+"], "uV")?
+    assert kinds(g, .Contact) == "F01 F02 F03 F04 F05"
+}
+
+test "caps stay caps" {
+    assert kinds(read(["Fp1", "Fp2", "F3", "F4", "F7", "F8", "F9", "F10", "T 1..6", "Cz", "X 1..7"], "uV")?, .Contact) == ""
+    assert kinds(read(["F 1..8", "FC 1..6", "C 1..6", "CP 1..6", "P 1..10", "Cz", "FCz", "Nk 1..4", "BIP 1..8"], "uV")?, .Contact) == ""
+    assert kinds(read(["A 1..32", "B 1..32", "EXG 1..8"], "uV")?, .Contact) == ""
+    assert kinds(read(["C 1..4", "F3", "F4", "EMG 1..6", "DC 1..8"], "uV")?, .Contact) == ""
+    assert kinds(read(["E 1..16"], "uV")?, .Contact) == ""
+    assert kinds(read(["CH 1..32"], "uV")?, .Contact) == ""
+    // 64 contacts under one letter are more than a cap has.
+    assert kinds(read(["A 1..64", "B 1..64"], "uV")?, .Scalp) == ""
+}
+
+test "contacts without a unit are in microvolts, and stored pairs are pairs" {
+    let r = read(["mAHL 1..8", "SpO2"], "")?
+    assert r.channels[0].kind is .Contact
+    assert r.channels[0].unit == "µV"
+    assert r.channels[8].kind is .Other
+    let p = read(["LAF1-LAF2", "LAF2-LAF3", "LAF3-LAF4", "P10-P11", "EKG1-EKG2"], "uV")?
+    assert kinds(p, .Bipolar) == "LAF1-LAF2 LAF2-LAF3 LAF3-LAF4 P10-P11"
+    // A night in a sleep laboratory.
+    let n = read(["C3-A2", "CHIN1-CHIN2", "LLEG1-LLEG2", "RLEG1-RLEG2", "E1-M2"], "uV")?
+    assert kinds(n, .Volts) == "CHIN1-CHIN2 LLEG1-LLEG2 RLEG1-RLEG2 E1-M2"
+}
+
+test "pairs follow the electrode and not the end of a grid's row" {
+    let r = read(["LAF14-2", "LAF14-1", "LAF14-4", "LAF14-3", "LAF14-6", "LAF14-7", "G 1..20"], "uV")?
+    let names: Vec<str> = [r.trace_name(t) for t in r.shafts()]
+    assert names[0..5].to_vec() == ["LAF14-1-LAF14-2", "LAF14-2-LAF14-3", "LAF14-3-LAF14-4", "LAF14-6-LAF14-7", "G1-G2"]
+    assert !names.contains("G8-G9") && names.contains("G9-G10") && names.contains("G19-G20")
+    assert r.find_trace("LAF14-2-LAF14-3") is .Some(t) && t == r.shafts()[1]
+}
+
+/// The first sample of these channels against the average without the bad ones, in steps of the file.
+priv fn against(r: Recording, body: Vec<u8>, who: Vec<u32>, bad: Vec<u32>) -> Vec<f64> fails { Bad } {
+    let v = r.values(body, 0, Montage { average: true, refs: bad.clone(), ..plain(who.clone()) }, 0.0, 1.0, Look {})?
+    [(x[0] / r.channels[0].gain).round_ties_even() for x in v]
+}
+
+test "scalp and contacts have averages of their own, without the bad ones" {
+    let d = made(["C3", "C4", "O1", "O2", "RA1", "RA2", "RA3", "RA4"], ("-1000", "1000"), "uV")
+    let r = parse(d, d.len())?
+    let body = d[r.header..d.len()].to_vec()
+    // Samples 1000, 2000 ... 8000 as they are stored.
+    for k in 0..8 {
+        let v = 1000 * (k + 1)
+        body[2 * k] = (v % 256).to_u8()
+        body[2 * k + 1] = (v / 256).to_u8()
+    }
+    assert against(r, body, [0, 4], [])? == [-1500.0, -1500.0]
+    assert against(r, body, [4, 0], [7])? == [-1000.0, -1500.0]
+    // A bad one that is shown all the same is measured against the good ones.
+    assert against(r, body, [7], [7])? == [2000.0]
+}
+
+test "the power of a band is that of a wave in it, and nothing of one outside" {
+    let rate = 1000.0
+    let n: u64 = 4000
+    // 20 µV at 105 Hz in the second half, beside 500 µV at 10 Hz.
+    let x: Vec<f64> = [500.0 * (std.f64.TAU * 10.0 * i.to_f64() / rate).sin() + (if i >= 2000 { 20.0 * (std.f64.TAU * 105.0 * i.to_f64() / rate).sin() } else { 0.0 }) for i in 0..n]
+    let lines: Vec<Vec<f64>> = [x.clone(), x.clone()]
+    band_power(mut lines, [1], 0, n, rate, 100.0, 110.0)
+    assert lines[0] == x
+    // 20 µV have a power of 200 µV².
+    assert (lines[1][3000] - 10.0 * 200.0f64.ln() / 10.0f64.ln()).abs() < 0.01
+    assert lines[1][1000] < -20.0
+}

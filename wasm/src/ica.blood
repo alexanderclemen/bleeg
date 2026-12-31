@@ -52,7 +52,7 @@ namespace bleeg_wasm
 
 priv fn list(v: [f64], from: u64, n: u64) -> Vec<f64> { if from + n <= v.len() { v[from..from + n].to_vec() } else { [] } }
 
-/// Components to take out, from what follows the four numbers of a look: how many channels, how many references, how
+/// Components to take out, from what follows the numbers of a look: how many channels, how many references, how
 /// many components, 1 for the average as reference; then the channels, the references, the mean of each channel, and
 /// the components' rows of the unmixing and columns of the mixing matrix.
 fn cut(v: [f64]) -> bleeg.Cut {

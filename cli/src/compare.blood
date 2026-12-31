@@ -12,7 +12,7 @@ fn caveats(lines: u64, neighbours: Vec<(u32, u32)>, orders: u64, exact: bool) ->
     }
     let alone = joined.filter { j => !j }.len()
     if lines > 1 && alone > 0 {
-        out = "$alone of $lines channels have no known neighbours (a difference of two electrodes, a second one at the same place, or a name that isn't in the 10-10 system), so their clusters grow only in time"
+        out = "$alone of $lines channels have no known neighbours (a difference of two electrodes, a second one at the same place, or a name that tells no place), so their clusters grow only in time"
     }
     if orders < 20 { out = "$out${if out.len() > 0 { "\n" } else { "" }}with $orders orders no p can be below ${1.0 / orders.to_f64()}, so this can't show a difference; it needs more ${if exact { "epochs" } else { "--permutations" }}" }
     out
@@ -52,6 +52,19 @@ priv fn clusters_table(data: [f64], groups: Vec<u64>, names: Vec<str>, times: Ve
     std.bytes.Bytes.into_vec(move out)
 }
 
+/// Which lines are next to each other: electrodes by their place on the head, contacts along their electrode.
+priv fn adjacent(r: bleeg.Recording, m: bleeg.Montage) -> Vec<(u32, u32)> {
+    let out = bleeg.neighbours([if r.trace_kind(t) is .Scalp { bleeg.short_name(r.trace_name(t)) } else { "" } for t in m.traces])
+    let place: std.Map<u32, u32> = std.Map.new()
+    for i in 0..m.traces.len() {
+        if m.traces[i].minus == bleeg.NOTHING { place.insert(m.traces[i].plus, i.to_u32()) }
+    }
+    for t in r.shafts() {
+        if place.lookup(t.plus) is .Some(a) && place.lookup(t.minus) is .Some(b) { out.push((a, b)) }
+    }
+    out
+}
+
 /// The clusters between the epochs of two or more events, heaviest first, each with the times of its first and last sample.
 fn compare_table(path: str, file: Opened, m: bleeg.Montage, o: Options) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
     let r = file.r.clone()
@@ -71,5 +84,5 @@ fn compare_table(path: str, file: Opened, m: bleeg.Montage, o: Options) -> Vec<u
     }
     let names: Vec<str> = [r.trace_name(t) for t in m.traces]
     let times: Vec<f64> = [seconds_of(shape, i, rate) for i in 0..shape.size]
-    clusters_table(data, groups, names, times, bleeg.neighbours([bleeg.short_name(n) for n in names]), o)?
+    clusters_table(data, groups, names, times, adjacent(r, m), o)?
 }
