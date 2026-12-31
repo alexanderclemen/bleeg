@@ -56,7 +56,7 @@ power doesn't rise, and movement raises power too, so this is no detector. [`sei
 ![One head from above: the colours change second by second through a seizure](figures/seizure-moving.gif)
 
 The same seizure as one moving head. To look at the seizures of all 22 people, download [`seizure-moving.html`](figures/seizure-moving.html) and open it: a list chooses the seizure, and
-the bar under the head moves through time by hand. They differ a lot. In person 11 the power rises on the left only, in person 9 everywhere within seconds, and in person 14 it falls.
+the bar under the head moves through time by hand. They differ a lot. In person 11 the power rises mostly on the left, in person 9 everywhere within seconds, and in person 14 it falls.
 Red is more power than in the minutes before, up to 18 dB, and blue is less. Neighbouring seconds are blended here, and at the rim, beyond the outer dots, the colours are only a guess.
 Loose electrodes show as sudden blue, as in persons 8 and 19.
 
