@@ -52,7 +52,7 @@ priv fn pack(js: str, engine: str) needs { std.sys.Fs, std.sys.Stdio } fails { W
     let wasm = std.sys.Fs.read(engine) catch { _ => fail Wrong { why: "could not read $engine" } }
     let packed = std.enc.base64_str(std.compress.deflate.deflate_level(wasm, 9), .Standard)
     let page = quoted("<style>${read("$js/src/page/viewer.css")?}</style>${read("$js/src/page/viewer.html")?}")
-    let library = "const ENGINE = '$packed';\n${inner(read("$js/src/engine.js")?)}${inner(read("$js/src/index.js")?)}${inner(read("$js/src/brainvision.js")?)}${inner(read("$js/src/meg.js")?)}${inner(read("$js/src/epochs.js")?)}${inner(read("$js/src/places.js")?)}${inner(read("$js/src/stats.js")?)}${inner(read("$js/src/ica.js")?)}"
+    let library = "const ENGINE = '$packed';\n${inner(read("$js/src/engine.js")?)}${inner(read("$js/src/index.js")?)}${inner(read("$js/src/brainvision.js")?)}${inner(read("$js/src/meg.js")?)}${inner(read("$js/src/eeglab.js")?)}${inner(read("$js/src/epochs.js")?)}${inner(read("$js/src/places.js")?)}${inner(read("$js/src/stats.js")?)}${inner(read("$js/src/ica.js")?)}"
     let viewer = "const PAGE = $page;\n${inner(read("$js/src/viewer.js")?)}${inner(read("$js/src/lab.js")?)}${inner(read("$js/src/average.js")?)}${inner(read("$js/src/components.js")?)}${inner(read("$js/src/aside.js")?)}"
     let out = "$js/dist"
     std.sys.Fs.make_dir_all(out) catch { _ => fail Wrong { why: "could not make $out" } }

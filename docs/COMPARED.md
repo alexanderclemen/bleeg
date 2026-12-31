@@ -20,6 +20,7 @@ The scripts are in [`tests`](../tests); each fails when the tools disagree.
 | Measures: events per minute, coupling to phases | NumPy, SciPy, step by step | correlation over lines 0.997 or more |
 | Interrupted EDF+D | MNE, SciPy run by run | rounding; filters below 1e-10 µV |
 | BrainVision, 19 headers | MNE | rounding |
+| EEGLAB, 14 public recordings from different labs: names, samples, events | MNE | rounding |
 | MEG: samples, projections and events of FIF and CTF, two public recordings of 1 GB and made ones | MNE | rounding |
 | MEG: averages with a limit for the epochs | MNE | 1e-12 of the value, the same epochs |
 | t-tests, adjusted p | SciPy | 1e-13 |
@@ -34,6 +35,9 @@ The scripts are in [`tests`](../tests); each fails when the tools disagree.
 BrainVision files, up to 24 MB of each. On 30 December 2026 these were 338 datasets. bleeg and MNE both read 323 of them, with the same samples in all.
 Both refuse the other 15: in 14 the BrainVision header names a data file that was renamed since, and one BDF header is damaged. The first run, before some fixes,
 found that bleeg refused files with an empty channel and left the electrodes of numbered caps out of the average reference.
+
+**On EEGLAB files:** of one `.set` file from each of 152 OpenNeuro datasets, bleeg reads all but four on 31 December 2026: three name a `.fdt` file that isn't there under that name, and one is cut off.
+Four that MNE stumbles over are among those it reads. For most of them only the header was compared, because their samples are large.
 
 Where they differ:
 
@@ -106,7 +110,7 @@ Repeat it with [`bench/compare.py`](../bench/compare.py). EDFbrowser and EEGLAB 
 |---|---|---|---|---|
 | Read EDF, EDF+ and BDF | yes | yes | yes | yes |
 | Open interrupted recordings (EDF+D) | yes | yes | no | yes |
-| Read other formats | BrainVision, FIF, CTF | about 30 readers | no | no |
+| Read other formats | BrainVision, EEGLAB, FIF, CTF | about 30 readers | no | no |
 | Band-pass, notch | yes | yes | no | no |
 | Average, ear or any other reference; bipolar montages | yes | yes | no | no |
 | Look at traces | in a browser, one 500 KB file | window from Python | no | no |
@@ -176,6 +180,10 @@ ICA of 102 magnetometers over eight minutes at 1100 Hz took five minutes and end
 
 **BrainVision.** Text data, big-endian and UINT_16 samples are refused, and so are frequency data. Electrode positions and impedances aren't read. A break without dates, or with dates that contradict the samples, has an unknown length, and no time of day
 is shown after it. Cleaned or de-identified copies can only be written of EDF and BDF.
+
+**EEGLAB.** Read are `.set` files of any MATLAB version since 5, with the samples inside or in a `.fdt` or `.dat` file. Epochs are read one after the other with a break between them, and a boundary event is a break too. An event
+between two samples keeps its place. The date isn't in such a file. ICA weights, epoch fields other than the events, and what a study adds aren't read. A channel's kind comes from its type if EEGLAB was told one, otherwise from its
+name. Samples packed inside the file are unpacked in memory. The Python package doesn't read `.set` files; load them with MNE and pass the arrays.
 
 **Interrupted recordings.** No public EDF+D file with a real pause was found, so this was checked on made-up files and on a real recording with 30 seconds cut out.
 

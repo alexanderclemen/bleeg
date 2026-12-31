@@ -2,8 +2,8 @@ namespace bleeg_wasm
 
 // BrainVision recordings come as three files. JavaScript has them all and asks here which is which.
 
-/// 1 for the beginning of a BrainVision header, 2 for that of a marker file, 3 for that of a FIF file, 4 for a CTF header, 0 for anything else.
-@export("eeg_part") pub fn eeg_part(d: [u8]) -> i32 { if bleeg.is_brainvision(d) { 1 } else if bleeg.is_brainvision_markers(d) { 2 } else if bleeg.is_fif(d) { 3 } else if bleeg.is_ctf(d) { 4 } else { 0 } }
+/// 1 for the beginning of a BrainVision header, 2 for that of a marker file, 3 for that of a FIF file, 4 for a CTF header, 5 for that of a MATLAB file, 0 for anything else.
+@export("eeg_part") pub fn eeg_part(d: [u8]) -> i32 { if bleeg.is_brainvision(d) { 1 } else if bleeg.is_brainvision_markers(d) { 2 } else if bleeg.is_fif(d) { 3 } else if bleeg.is_ctf(d) { 4 } else if bleeg.is_matlab(d) { 5 } else { 0 } }
 
 @derive(std.Json)
 struct Files {

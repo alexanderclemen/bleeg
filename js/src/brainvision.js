@@ -1,6 +1,7 @@
 import { EegError } from './engine.js';
 import { bytesOf, MOST_HEADER } from './index.js';
 import { gatherFif, gatherCtf } from './meg.js';
+import { gatherSet } from './eeglab.js';
 
 const MOST_MARKERS = 1 << 26;
 const asBlob = s => s instanceof Blob ? s : new Blob([s]);
@@ -12,11 +13,13 @@ const lost = message => new EegError('missing-file', message);
  */
 async function gather(engine, source) {
   const all = await Promise.all([source].flat().map(async s => { const blob = asBlob(s); return { blob, name: s.name ?? '', part: engine.call('eeg_part', await bytesOf(blob, 0, 200)) }; }));
+  if (all.some(f => f.part === 5)) return gatherSet(engine, all);
   if (all.some(f => f.part === 4)) return gatherCtf(engine, all);
   if (all.some(f => f.part === 3)) return gatherFif(engine, all);
   const head = all.find(f => f.part === 1);
   if (!head) {
     const one = all.find(f => f.part === 0 && !/\.eeg$/i.test(f.name));
+    if (one && /\.fdt$/i.test(one.name)) throw lost('These are the samples of an EEGLAB recording. Open them together with its .set file.');
     if (one && /meg4$/i.test(one.name)) throw lost('These are the samples of a CTF recording. Open all files of its folder together, or drop the folder here.');
     if (one) return { blob: one.blob, start: await bytesOf(one.blob, 0, MOST_HEADER) };
     if (!all.length) throw lost('There is no file to open.');

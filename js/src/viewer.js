@@ -121,7 +121,7 @@ function mount(host, root) {
       rec.clock = [h, m, s].every(Number.isFinite) ? h * 3600 + m * 60 + s : null;
       for (const id of ['top', 'view', 'foot']) $(id).hidden = false;
       $('start').hidden = true;
-      const files = [source].flat(), heads = files.filter(f => /\.(vhdr|res4)$/i.test(f.name));
+      const files = [source].flat(), heads = files.filter(f => /\.(vhdr|res4|set)$/i.test(f.name));
       $('name').textContent = name || r.files?.[0] || (heads[0] ?? files.find(f => !/\.(eeg|vmrk)$/i.test(f.name)) ?? files[0]).name?.replace(/\.res4$/i, '') || 'Recording';
       const rates = [...new Set(r.signals.map(c => +c.rate.toFixed(2)))];
       $('facts').textContent = `${r.format}, ${r.signals.length} channels, ${rates.length > 3 ? `${Math.min(...rates)} to ${Math.max(...rates)}` : rates.join(' / ')} Hz, ${clock(rec.total)}${r.date && `, recorded ${r.date} at ${r.time}`}`;

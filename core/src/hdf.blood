@@ -1,0 +1,251 @@
+namespace bleeg
+
+// What MATLAB 7.3 writes of HDF5. Every object has a header, a list of messages about it: its shape, its type, where its
+// numbers are, or, for a group, where its members are listed. A structure array is a group with one array of references for each field.
+
+const NOWHERE: u64 = 0xffffffffffffffff
+
+struct Object {
+    /// As in MATLAB, so the other way round than in the file.
+    shape: Vec<u64> = []
+    stored: Option<Stored> = .None
+    reference: bool = false
+    /// The list of members and their names.
+    group: Option<(u64, u64)> = .None
+    layout: Place = Place { at: 0 }
+    packing: Packing = Packing {}
+    strange: bool = false
+    class: str = ""
+    empty: bool = false
+    base: u64
+}
+
+fn Known.hdf_root(mut k: Known, at: u64) -> Vec<(str, Var)> fails { Bad } {
+    let version = k.whole(Place { at: at + 8 }, 1)?
+    if version > 1 || k.whole(Place { at: at + 13 }, 2)? != 0x0808 { fail .OddMatlab }
+    let p = at + 24 + 4 * version
+    let base = k.address(Place { at: p })?
+    let root = k.address(Place { at: p + 40 })?
+    let o = k.object(Var { hdf: true, p: Place { at: base + root }, base: base })?
+    k.members(o)?
+}
+
+/// No file is so long that an address in it needs all 64 bits, and sums of these can't overflow.
+priv fn near(at: u64) -> u64 fails { Bad } {
+    if at > 1u64 << 48 { fail .BadHeader }
+    at
+}
+
+/// An address, a length or an index.
+priv fn Known.address(mut k: Known, p: Place) -> u64 fails { Bad } { near(k.whole(p, 8)?)? }
+
+/// Read the header of an object.
+fn Known.object(mut k: Known, v: Var) -> Object fails { Bad } {
+    let out = Object { base: v.base }
+    if k.whole(v.p, 1)? != 1 { fail .OddMatlab }
+    let left = k.whole(v.p.on(2), 2)?
+    let blocks: Vec<(u64, u64)> = [(v.p.at + 16, v.p.at + 16 + k.whole(v.p.on(8), 4)?)]
+    let b: u64 = 0
+    while b < blocks.len() && left > 0 {
+        let (at, end): (u64, u64) = blocks[b]
+        b += 1
+        while at + 8 <= end && left > 0 {
+            left -= 1
+            let sort = k.whole(Place { at: at }, 2)?
+            let size = k.whole(Place { at: at + 2 }, 2)?
+            let p = Place { at: at + 8 }
+            at += 8 + size
+            match sort {
+                1 => {
+                    let rank = k.whole(p.on(1), 1)?
+                    let skip: u64 = if k.whole(p, 1)? == 1 { 8 } else { 4 }
+                    if rank > 32 { fail .BadHeader }
+                    out.shape = [k.whole(p.on(skip + 8 * (rank - 1 - i)), 8)? for i in 0..rank]
+                    if rank == 0 { out.shape = [1] }
+                },
+                3 => {
+                    let first = k.whole(p, 1)? & 15
+                    let bits = k.whole(p.on(1), 1)?
+                    let wide = k.whole(p.on(4), 4)?
+                    out.reference = first == 7
+                    out.stored = match (first, wide, bits & 8 != 0) {
+                        (0, 1, false) => .Some(.U8),
+                        (0, 1, true) => .Some(.I8),
+                        (0, 2, false) => .Some(.U16),
+                        (0, 2, true) => .Some(.I16),
+                        (0, 4, false) => .Some(.U32),
+                        (0, 4, true) => .Some(.I32),
+                        (0, 8, false) => .Some(.U64),
+                        (0, 8, true) => .Some(.I64),
+                        (1, 4, _) => .Some(.F32),
+                        (1, 8, _) => .Some(.F64),
+                        (7, 8, _) => .Some(.U64),
+                        _ => .None,
+                    }
+                    // The highest byte first.
+                    if first < 2 && bits & 1 != 0 { out.stored = .None }
+                },
+                8 => { out.layout = p },
+                11 => k.filters(p, mut out)?,
+                12 => k.attribute(p, mut out)?,
+                16 => {
+                    if blocks.len() > 1000 { fail .BadHeader }
+                    let from = v.base + k.address(p)?
+                    blocks.push((from, from + k.address(p.on(8))?))
+                },
+                17 => { out.group = .Some((k.address(p)?, k.address(p.on(8))?)) },
+                _ => {},
+            }
+        }
+    }
+    out
+}
+
+priv fn Known.filters(mut k: Known, p: Place, mut o: Object) fails { Bad } {
+    let old = k.whole(p, 1)? == 1
+    let n = k.whole(p.on(1), 1)?
+    let at = p.on(if old { 8 } else { 2 })
+    for _ in 0..n {
+        let id = k.whole(at, 2)?
+        let named = old || id >= 256
+        let name = if named { k.whole(at.on(2), 2)? } else { 0 }
+        let q = at.on(if named { 4 } else { 2 })
+        let values = k.whole(q.on(2), 2)?
+        at = q.on(4 + name + 4 * (if old { values + values % 2 } else { values }))
+        match id {
+            1 => { o.packing.zipped = true },
+            2 => {
+                // Sorting comes before zipping; the other order isn't known here.
+                if o.packing.zipped { o.strange = true }
+                o.packing.sorted = true
+            },
+            _ => { o.strange = true },
+        }
+    }
+}
+
+priv fn Known.attribute(mut k: Known, p: Place, mut o: Object) fails { Bad } {
+    let version = k.whole(p, 1)?
+    let long = k.whole(p.on(2), 2)?
+    let kind = k.whole(p.on(4), 2)?
+    let space = k.whole(p.on(6), 2)?
+    if long > 256 { return }
+    let name = latin(k.bytes(p.on(if version == 3 { 9 } else { 8 }), long)?).trim().clone()
+    let up = if version == 1 { 7 } else { 0 }
+    let round = if version == 1 { 8 } else { 1 }
+    let q = p.on((if version == 3 { 9 } else { 8 }) + (long + up) / round * round)
+    let data = q.on((kind + up) / round * round + (space + up) / round * round)
+    if name == "MATLAB_class" {
+        let wide = k.whole(q.on(4), 4)?
+        if wide < 64 { o.class = latin(k.bytes(data, wide)?).trim().clone() }
+    } else if name == "MATLAB_empty" { o.empty = k.whole(data, 1)? != 0 }
+}
+
+/// The members of a group.
+priv fn Known.members(mut k: Known, o: Object) -> Vec<(str, Var)> fails { Bad } {
+    let .Some((tree, heap)) = o.group else { fail .OddMatlab }
+    let names = o.base + k.address(Place { at: o.base + heap + 24 })?
+    let out: Vec<(str, Var)> = []
+    let open: Vec<u64> = [tree]
+    let i: u64 = 0
+    while i < open.len() {
+        let at = Place { at: o.base + open[i] }
+        i += 1
+        if open.len() > 100000 { fail .BadHeader }
+        let mark = k.whole(at, 4)?
+        if mark == 0x45455254 {
+            for j in 0..k.whole(at.on(6), 2)? { open.push(k.address(at.on(32 + 16 * j))?) }
+        } else if mark == 0x444f4e53 {
+            for j in 0..k.whole(at.on(6), 2)? {
+                let e = at.on(8 + 40 * j)
+                let from = Place { at: names + k.address(e)? }
+                let n: u64 = 0
+                while k.whole(from.on(n), 1)? != 0 {
+                    n += 1
+                    if n > 4096 { fail .BadHeader }
+                }
+                out.push((latin(k.bytes(from, n)?), Var { hdf: true, p: Place { at: o.base + k.address(e.on(8))? }, base: o.base }))
+            }
+        } else { fail .BadHeader }
+    }
+    out
+}
+
+fn Known.hdf_numbers(mut k: Known, o: Object) -> Numbers fails { Bad } {
+    let .Some(s) = o.stored else { fail .OddMatlab }
+    let p = o.layout
+    if p.at == 0 || k.whole(p, 1)? != 3 { fail .OddMatlab }
+    let out = Numbers { stored: s, shape: o.shape.clone(), from: .None, packing: o.packing }
+    match k.whole(p.on(1), 1)? {
+        0 => { out.from = .Some(p.on(4)) },
+        1 => {
+            let at = k.whole(p.on(2), 8)?
+            // Never written, so all 0.
+            if at != NOWHERE { out.from = .Some(Place { at: o.base + near(at)? }) } else { out.each = o.shape.clone() }
+        },
+        2 => {
+            if o.strange { fail .OddMatlab }
+            let rank = k.whole(p.on(2), 1)?
+            if rank != o.shape.len() + 1 { fail .BadHeader }
+            let tree = k.whole(p.on(3), 8)?
+            out.each = [k.whole(p.on(11 + 4 * (rank - 2 - i)), 4)? for i in 0..rank - 1]
+            if out.each.any({ e => e == 0 }) || elements(out.each)? > 268435456 { fail .BadHeader }
+            let open: Vec<u64> = []
+            if tree != NOWHERE { open.push(near(tree)?) }
+            let i: u64 = 0
+            while i < open.len() {
+                let at = Place { at: o.base + open[i] }
+                i += 1
+                if k.whole(at, 4)? != 0x45455254 || k.whole(at.on(4), 1)? != 1 || open.len() > 1000000 { fail .BadHeader }
+                let leaf = k.whole(at.on(5), 1)? == 0
+                let each = 16 + 8 * rank
+                for j in 0..k.whole(at.on(6), 2)? {
+                    let e = at.on(24 + each * j)
+                    let child = k.address(e.on(8 + 8 * rank))?
+                    if !leaf {
+                        open.push(child)
+                        continue
+                    }
+                    let mask = k.whole(e.on(4), 4)?
+                    let all: u64 = (if o.packing.sorted { 1 } else { 0 }) + (if o.packing.zipped { 1 } else { 0 })
+                    // Left out for this piece, all of it or none.
+                    if mask != 0 && mask != (1u64 << all) - 1 { fail .OddMatlab }
+                    out.pieces.push(Piece { at: o.base + child, size: k.whole(e, 4)?, from: [k.address(e.on(8 + 8 * (rank - 2 - d)))? for d in 0..rank - 1], packed: mask == 0 })
+                }
+            }
+        },
+        _ => fail .OddMatlab,
+    }
+    out
+}
+
+fn Known.hdf_fields(mut k: Known, v: Var, wanted: [str]) -> Option<Fields> fails { Bad } {
+    let o = k.object(v)?
+    if o.empty { return .None }
+    if o.class == "cell" && o.reference { return k.from_cells(k.referred(o)?, wanted)? }
+    if o.group is .None { return .None }
+    let out = Fields { count: 1, of: [[] for _ in wanted] }
+    for (name, m) in k.members(o)? {
+        for w in 0..wanted.len() {
+            if wanted[w] != name { continue }
+            let f = k.object(m)?
+            // One element has its fields itself. Cells are references as well, but say what they are.
+            if !f.reference || f.class.len() > 0 {
+                out.of[w].push(m)
+                continue
+            }
+            out.of[w] = k.referred(f)?
+            out.count = out.of[w].len()
+        }
+    }
+    .Some(out)
+}
+
+/// The objects that an array of references leads to.
+priv fn Known.referred(mut k: Known, o: Object) -> Vec<Var> fails { Bad } {
+    let a = k.hdf_numbers(o)?
+    let n = elements(a.shape)?
+    if n > MOST_ELEMENTS { fail .BadHeader }
+    let d = k.contents(a)?
+    [Var { hdf: true, p: Place { at: o.base + near(lowest_first(d, 8 * i, 8))? }, base: o.base } for i in 0..n]
+}

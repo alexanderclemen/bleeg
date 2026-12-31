@@ -7,6 +7,7 @@ import xml.dom.minidom
 
 tool, bad = os.path.abspath(sys.argv[1]), 0
 random.seed(1)
+start = os.getcwd()
 
 def run(*a):
     try: return subprocess.run([tool, *a], capture_output=True, timeout=20)
@@ -121,5 +122,31 @@ with tempfile.TemporaryDirectory() as tmp:
         with open("broken.fif", "wb") as f: f.write(d)
         good = good and run("info", "broken.fif").returncode in (0, 1)
     check("200 damaged FIF files end in an answer", good)
+
+    # A MATLAB file is a tree of parts that say how long they are, packed or not; one of version 7.3 is full of addresses.
+    here = os.path.join(os.path.dirname(os.path.abspath(sys.argv[0] if os.path.isabs(sys.argv[0]) else os.path.join(start, sys.argv[0]))), "eeglab")
+    for kind in ("five", "packed", "beside", "seven", "epochs"):
+        got = run("csv", f"{here}/{kind}.set", "e.csv")
+        rows = list(csv.reader(open("e.csv", newline="")))
+        want = [[c * 1000 + k for c in range(4)] for k in range(1000)]
+        check(f"the EEGLAB recording {kind} has its samples", got.returncode == 0 and rows[0][1:] == ["Fp1 (µV)", "Cz (µV)", "O2 (µV)", "VEOG (µV)"] and [[float(v) for v in r[1:]] for r in rows[1:]] == want)
+        os.remove("e.csv")
+    notes = [run("notes", f"{here}/{kind}.set").stdout.decode().split("\n") for kind in ("five", "packed", "beside", "seven")]
+    check("and its events", all(n == ["1.0\t0.0\tgo", "3.0\t0.5\t7", "4.995\t0.0\tboundary", "7.0\t0.0\tstop", ""] for n in notes))
+    check("a break of known length and epochs", b"0:00:05, 0:00:01" in run("info", f"{here}/seven.set").stdout and b"9 pauses" in run("info", f"{here}/epochs.set").stdout)
+    with open("lost.set", "wb") as f: f.write(bytes_of(f"{here}/beside.set"))
+    check("missing samples are told by name", b"beside.fdt, which isn't beside it" in run("info", "lost.set").stderr)
+    with open("lost.fdt", "wb") as f: f.write(bytes_of(f"{here}/beside.fdt"))
+    check("a pair that was renamed opens", b"0:00:10" in run("info", "lost.set").stdout)
+    for kind in ("five", "packed", "beside", "seven"):
+        whole, good = bytes_of(f"{here}/{kind}.set"), True
+        places = [i for i in range(len(whole)) if whole[i]]
+        for k in range(150):
+            d = bytearray(whole[:random.randrange(1, len(whole))] if k % 5 == 0 else whole)
+            for _ in range(0 if k % 5 == 0 else 1 + k % 3): d[random.choice(places)] = random.randrange(256)
+            with open("lost.set", "wb") as f: f.write(d)
+            got = run("info", "lost.set")
+            if got.returncode not in (0, 1): good = False; print(kind, k, got.returncode, got.stderr[-200:])
+        check(f"150 damaged copies of {kind} end in an answer", good)
     os.chdir("/")
 sys.exit(int(bad > 0))

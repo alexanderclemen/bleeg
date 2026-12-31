@@ -11,7 +11,7 @@
 <a href="docs/COMPARED.md">Next to MNE</a>
 </p>
 
-Read, show, filter, analyse, convert and de-identify EEG recordings (EDF, EDF+, BDF and BrainVision) and MEG recordings (FIF and CTF, all but de-identifying) in the browser, from the
+Read, show, filter, analyse, convert and de-identify EEG recordings (EDF, EDF+, BDF, BrainVision and EEGLAB) and MEG recordings (FIF and CTF, all but de-identifying) in the browser, from the
 command line, in Node and from Blood. None of it needs Python, though there is a Python package for those who work there. The analyses are power spectra, epochs and averages, t-tests, analysis of variance, cluster tests, effect sizes, head maps, time-frequency maps and ICA. Recordings from inside the skull (iEEG) have montages along each electrode and high gamma power. The project is
 laid out like [3Bloodicom](https://github.com/threebdev/3Bloodicom), which does this for DICOM.
 
@@ -27,7 +27,7 @@ laid out like [3Bloodicom](https://github.com/threebdev/3Bloodicom), which does 
 ## Use it
 
 **Just look at a recording:** download [`js/dist/eeg-viewer.html`](js/dist/eeg-viewer.html) and open it. Nothing to install, and files stay on
-your computer. Open the three files of a BrainVision recording together, and drop the folder (.ds) of a CTF recording. "Analyse" has spectra, averages and ICA.
+your computer. Open the three files of a BrainVision recording together, an EEGLAB `.set` together with its `.fdt` if it has one, and drop the folder (.ds) of a CTF recording. "Analyse" has spectra, averages and ICA.
 
 **From the command line**, on Linux (x86-64, such as Ubuntu 22.04 or later): one file of 1.7 MB, nothing to install. On other systems [build it](docs/BLOOD.md#building).
 
@@ -115,7 +115,7 @@ All [ten worked examples](examples/gallery/README.md) use public recordings and 
   describes; the viewer does so by itself and says it. [What this can't do](docs/COMPARED.md#limits).
 - **Days of recording** go through `bleeg measures`, which writes 58 numbers per channel and 57 for all together, for every piece, about rhythms, spikes, ripples and how lines go together, and
   goes on where it stopped. [What it measures](docs/BLOOD.md#days-of-recording).
-- **Interrupted recordings** (EDF+D, breaks in BrainVision, FIF and CTF) are read with their pauses. All times count recorded signal only. No filter, spectrum
+- **Interrupted recordings** (EDF+D, breaks in BrainVision, EEGLAB, FIF and CTF) are read with their pauses. All times count recorded signal only. No filter, spectrum
   segment or epoch runs across a pause.
 - **De-identifying** (EDF and BDF only) clears patient, staff, equipment and date in the header, keeps the time of day, and drops anything behind the last record. Annotations stay unless you remove
   them. Channel names and filter texts always stay, so look at them before you share a file.

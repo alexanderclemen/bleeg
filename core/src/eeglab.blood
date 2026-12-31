@@ -1,0 +1,281 @@
+namespace bleeg
+
+// Recordings by EEGLAB: a MATLAB file (.set) with the structure EEG, or with its fields side by side. The samples stand in
+// it or in a file beside it (.fdt). `eeglab` finds out where, and puts the rest into a short header that `parse` understands.
+
+const EEGLAB_HEAD: str = "BLEEGSET"
+
+@derive(std.Json)
+struct SetChannel {
+    label: str
+    sort: str
+    place: Vec<f64>
+}
+
+@derive(std.Json)
+struct SetHead {
+    rate: f64
+    /// Samples of each channel that the file promises.
+    points: u64
+    /// 2 and 4 are whole numbers of so many bytes, 14 and 18 fractions of 4 and 8.
+    stored: u64
+    /// One channel after the other.
+    rows: bool
+    /// The first byte of the samples.
+    at: u64
+    channels: Vec<SetChannel>
+    /// First sample after a break, and the seconds that are missing; below 0 when the file doesn't tell.
+    breaks: Vec<Vec<f64>>
+}
+
+/// Where the samples of a recording are.
+pub enum Samples {
+    /// In the file itself.
+    Here
+    /// In what is unpacked from there: first byte and length.
+    Packed { at: u64, size: u64 }
+    /// In pieces, which `Pieces.put` puts together.
+    Pieces { all: Pieces }
+    /// In a file beside this one with this name, or with the name of this one and the ending .fdt.
+    Beside { name: str }
+}
+
+pub struct Pieces {
+    /// Bytes of all together.
+    pub size: u64
+    array: Numbers
+}
+
+pub fn Pieces.list(p: Pieces) -> Vec<Piece> { p.array.pieces.clone() }
+/// Unpack a piece and put it where it belongs.
+pub fn Pieces.put(p: Pieces, i: u64, d: Vec<u8>, mut out: Vec<u8>) fails { Bad } {
+    if out.len() != p.size { fail .BufferTooSmall }
+    p.array.put(p.array.pieces[i], d, mut out)?
+}
+
+/// Bytes of a number, the shape of the whole array and of a piece, and whether pieces are zipped and sorted by bytes.
+pub fn Pieces.about(p: Pieces) -> (u64, Vec<u64>, Vec<u64>, bool, bool) { (p.array.stored.width(), p.array.shape.clone(), p.array.each.clone(), p.array.packing.zipped, p.array.packing.sorted) }
+
+/// A piece of `n` numbers of `width` bytes before it was packed.
+pub fn as_it_was(d: [u8], zipped: bool, sorted: bool, n: u64, width: u64) -> Vec<u8> fails { Bad } { opened_piece(d, Packing { sorted: sorted, zipped: zipped }, true, n, width)? }
+
+pub struct Eeglab {
+    /// For `parse`.
+    pub head: Vec<u8>
+    pub notes: Vec<Note>
+    pub samples: Samples
+}
+
+fn gathered_eeglab(d: [u8]) -> bool { starts(d, EEGLAB_HEAD) }
+
+/// Read all but the samples. Fails with `Wanted` until everything needed is known.
+pub fn eeglab(mut k: Known) -> Eeglab fails { Bad } {
+    let names: [str] = ["data", "datfile", "nbchan", "pnts", "trials", "srate", "chanlocs", "event"]
+    let found: Vec<Option<Var>> = [.None for _ in names]
+    let all = k.variables()?
+    for (name, v) in all {
+        if name != "EEG" { continue }
+        let .Some(f) = k.fields(v, names)? else { continue }
+        if f.count != 1 { fail .NotEeglab }
+        for i in 0..names.len() {
+            if f.of[i].len() == 1 { found[i] = .Some(f.of[i][0]) }
+        }
+    }
+    for (name, v) in all {
+        for i in 0..names.len() {
+            if name == names[i] { found[i] = .Some(v) }
+        }
+    }
+    let .Some(data) = found[0] else { fail .NotEeglab }
+    let given: Vec<f64> = [std.f64.NAN, 1.0, 1.0, std.f64.NAN]
+    for i in 0..4 {
+        if found[2 + i] is .Some(v) { given[i] = k.number(v)? }
+    }
+    // With one epoch some versions leave the number of them empty.
+    if given[2].is_nan() { given[2] = 1.0 }
+    // Some programs cut a recording and write down a length that isn't whole. The samples themselves tell better.
+    if given[2] == 1.0 { given[1] = given[1].floor() }
+    for x in given[0..3] {
+        if !(x >= 1.0 && x < 1000000000000.0) || x != x.floor() { fail .NotEeglab }
+    }
+    let rate = given[3]
+    if given[0] > 8192.0 || !(rate > 0.0 && rate < 10000000.0) { fail .NotEeglab }
+    let lines = given[0].to_u64()
+    let each = given[1].to_u64()
+    let trials = given[2].to_u64()
+
+    let h = SetHead { rate: rate, points: each * trials, stored: 14, rows: false, at: 0, channels: [], breaks: [] }
+    let samples: Samples = .Here
+    if k.words(data)? is .Some(name) {
+        let file = name.clone()
+        if std.text.ascii_lower_str(name) == "in set file" || file.len() == 0 {
+            if found[1] is .Some(v) { file = k.words(v)? ?? "" } else { fail .NotEeglab }
+        }
+        h.rows = std.text.ascii_lower_str(file).ends_with(".dat")
+        samples = .Beside { name: beside(file, "") }
+    } else {
+        let .Some(a) = k.array(data)? else { fail .NotEeglab }
+        if elements(a.shape)? != lines * h.points || a.shape[0] != lines { fail .NotEeglab }
+        h.stored = match a.stored {
+            .I16 => 2,
+            .I32 => 4,
+            .F32 => 14,
+            .F64 => 18,
+            _ => fail .OddMatlab,
+        }
+        if a.from is .Some(p) {
+            h.at = p.at
+            if p.pack > 0 { samples = .Packed { at: p.pack, size: p.packed } }
+        } else { samples = .Pieces { all: Pieces { size: lines * h.points * a.stored.width(), array: a } } }
+    }
+
+    h.channels = k.set_channels(found[6], lines)?
+    let out = Eeglab { head: [], notes: [], samples: move samples }
+    let breaks: Vec<(u64, f64)> = [(t * each, -1.0) for t in 1..trials]
+    if found[7] is .Some(v) {
+        let (notes, more): (Vec<Note>, Vec<(u64, f64)>) = k.set_events(v, rate, h.points.to_f64())?
+        out.notes = notes.clone()
+        if trials == 1 { breaks = more.clone() }
+    }
+    h.breaks = [[first.to_f64(), lasts] for (first, lasts) in breaks]
+    out.head = std.bytes.of_str("$EEGLAB_HEAD${std.json.encode(h)}")
+    out
+}
+
+priv fn Known.set_channels(mut k: Known, v: Option<Var>, lines: u64) -> Vec<SetChannel> fails { Bad } {
+    let out: Vec<SetChannel> = [SetChannel { label: "Ch${i + 1}", sort: "", place: [] } for i in 0..lines]
+    let .Some(at) = v else { return out }
+    let .Some(f) = k.fields(at, ["labels", "type", "X", "Y", "Z"])? else { return out }
+    // Places of electrodes that were taken out may follow; fewer than there are channels say nothing about any.
+    if f.count < lines { return out }
+    for i in 0..lines {
+        if i < f.of[0].len() {
+            let name = k.words(f.of[0][i])? ?? ""
+            if name.len() > 0 { out[i].label = move name }
+        }
+        if i < f.of[1].len() { out[i].sort = std.text.ascii_lower_str(k.words(f.of[1][i])? ?? "") }
+        if i < f.of[2].len() && i < f.of[3].len() && i < f.of[4].len() {
+            let x = k.number(f.of[2][i])?
+            let y = k.number(f.of[3][i])?
+            let z = k.number(f.of[4][i])?
+            let far = (x * x + y * y + z * z).sqrt()
+            // Here the nose is where x grows and the left ear where y does. Lengths are in any unit.
+            if far > 0.0 && far.is_finite() { out[i].place = [0.0 - y / far * SET_RADIUS, x / far * SET_RADIUS, z / far * SET_RADIUS] }
+        }
+    }
+    out
+}
+
+/// Metres from the middle of the head to an electrode. Only the direction counts.
+const SET_RADIUS: f64 = 0.095
+
+/// Annotations in recorded time, and the breaks: the first sample after each and the seconds that are missing.
+priv fn Known.set_events(mut k: Known, v: Var, rate: f64, points: f64) -> (Vec<Note>, Vec<(u64, f64)>) fails { Bad } {
+    let notes: Vec<Note> = []
+    let breaks: Vec<(u64, f64)> = []
+    let .Some(f) = k.fields(v, ["type", "latency", "duration"])? else { return (notes, breaks) }
+    for i in 0..f.of[1].len() {
+        let at = k.number(f.of[1][i])?
+        if !(at.abs() < 1000000000000.0) { continue }
+        let lasts = if i < f.of[2].len() { k.number(f.of[2][i])? } else { 0.0 }
+        let text = ""
+        if i < f.of[0].len() {
+            if k.words(f.of[0][i])? is .Some(s) { text = s.clone() } else {
+                let n = k.number(f.of[0][i])?
+                if n.is_finite() { text = if n == n.floor() && n.abs() < 1000000000000000.0 { "${n.to_i64()}" } else { "$n" } }
+            }
+        }
+        // Samples count from 1. A break lies half a sample after the last one before it.
+        if std.text.ascii_lower_str(text) == "boundary" {
+            let first = (at - 1.0).ceil()
+            if first >= 1.0 { breaks.push((first.to_u64(), if lasts > 0.0 && lasts.is_finite() { lasts / rate } else { -1.0 })) }
+            // Here its length is what is missing, not a time in the recording.
+            notes.push(Note { at: std.f64.max(at - 1.0, 0.0) / rate, lasts: 0.0, text: text })
+            continue
+        }
+        // None goes on after the recording has ended, whatever the file says.
+        let most = if lasts > 1.0 { std.f64.min(lasts, points - at + 1.0) } else { 0.0 }
+        notes.push(Note { at: (at - 1.0) / rate, lasts: if most > 1.0 { most / rate } else { 0.0 }, text: text })
+    }
+    (notes, breaks)
+}
+
+/// Parse the header that `eeglab` made. `size` is the length of the file with the samples, or of what was unpacked.
+fn parse_eeglab(d: [u8], size: u64) -> Recording fails { Bad } {
+    let h: SetHead = std.json.decode_bytes(d[EEGLAB_HEAD.len()..d.len()]) catch { _ => fail .BadHeader }
+    let f: Format = match h.stored {
+        2 => .Int16,
+        4 => .Int32,
+        14 => .Float32,
+        18 => .Float64,
+        _ => fail .BadHeader,
+    }
+    let ns = h.channels.len()
+    if ns == 0 || ns > 8192 || !(h.rate > 0.0) || size < h.at { fail .BadHeader }
+    let r = Recording { family: .Eeglab, format: f, layout: if h.rows { .Rows } else { .Frames }, header: 0, records: 0, span: 1.0 / h.rate, size: 0, short: false, date: "", time: "", channels: [] }
+    r.size = ns * r.width()
+    let there = (size - h.at) / r.size
+    if h.rows && there != h.points { fail .WrongLength }
+    r.records = std.num.min(there, h.points)
+    r.short = there < h.points
+    if r.records == 0 { fail .NoData }
+    r.blocks = [Block { from: 0, at: h.at }]
+    r.stretch = r.records
+    for i in 0..ns {
+        let c = h.channels[i].clone()
+        let kind = set_kind(c.label, c.sort)
+        r.channels.push(Channel {
+            kind: kind
+            label: c.label.clone()
+            unit: if kind is .Other { "" } else { "µV" }
+            filters: ""
+            count: 1
+            at: i * r.width()
+            gain: 1.0
+            offset: 0.0
+            place: if c.place.len() == 3 && kind is .Scalp | .Volts | .Contact { .Some((c.place[0], c.place[1], c.place[2])) } else { .None }
+        })
+    }
+    r.unnamed([])
+    // L1 to L8 around an ear are named like contacts inside the skull, but those aren't called EEG here.
+    for i in 0..ns {
+        if r.channels[i].kind is .Contact && h.channels[i].sort == "eeg" { r.channels[i].kind = .Scalp }
+    }
+    // A place on the head tells of an electrode whatever its name is, unless there are contacts inside the skull.
+    let inside = r.channels.any({ c => c.kind is .Contact })
+    for i in 0..ns {
+        if r.channels[i].kind is .Volts && r.channels[i].place.is_some() && !inside && !aside(r.channels[i].label) && !ear(r.channels[i].label) && (h.channels[i].sort == "" || h.channels[i].sort == "eeg") { r.channels[i].kind = .Scalp }
+        if !(r.channels[i].kind is .Scalp) { r.channels[i].place = .None }
+    }
+    // After a break of unknown length the time goes on as if there were none.
+    let clock = 0.0
+    let from: u64 = 0
+    let all: Vec<(u64, f64)> = [(b[0].to_u64(), b[1]) for b in h.breaks if b.len() == 2 && b[0] >= 1.0 && b[0] < 1000000000000.0]
+    all.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
+    for (first, lasts) in all {
+        if first <= from || first >= r.records { continue }
+        clock += (first - from).to_f64() / h.rate + std.f64.max(lasts, 0.0)
+        from = first
+        r.pauses.push(Pause { record: first, lasts: if lasts >= 0.0 { nano(lasts) } else { std.f64.NAN }, start: clock })
+    }
+    r
+}
+
+priv fn ear(label: str) -> bool {
+    match std.text.ascii_upper_str(label.trim()) {
+        "A1" | "A2" | "M1" | "M2" | "LM" | "RM" | "EARL" | "EARR" | "NOSE" | "NZ" | "NAS" | "LPA" | "RPA" => true,
+        _ => false,
+    }
+}
+
+priv fn set_kind(label: str, sort: str) -> Kind {
+    for s in ["eog", "ecg", "ekg", "emg", "mastoid"] {
+        if sort.contains(s) { return .Volts }
+    }
+    match sort {
+        "seeg" | "ieeg" | "ecog" | "dbs" => .Contact,
+        "" | "eeg" | "nan" | "none" => if aside(label) && std.text.ascii_upper_str(label).contains("TRIG") { .Other } else { kind_of(label) },
+        "ref" => .Volts,
+        _ => .Other,
+    }
+}

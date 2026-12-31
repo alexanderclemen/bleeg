@@ -5,7 +5,7 @@ Two ways in: ES modules (`index.js`, `viewer.js`) or plain script tags (`index.s
 
 ## Library
 
-`open(source)` takes a File, a Blob or bytes and gives a `Recording`. For BrainVision give a list of the three files (.vhdr, .vmrk, .eeg) in any order, for CTF a list of the files in its folder, and for a FIF recording in several files a list of these. Of a
+`open(source)` takes a File, a Blob or bytes and gives a `Recording`. For BrainVision give a list of the three files (.vhdr, .vmrk, .eeg) in any order, for EEGLAB the `.set` file, with its `.fdt` if there is one, for CTF a list of the files in its folder, and for a FIF recording in several files a list of these. Of a
 File only the parts that are needed are read, so long recordings don't have to fit in memory. An EDF+D file is read once when it is opened, to find its pauses. `openSample()` gives a made-up one.
 
 | `Recording` | |
@@ -13,7 +13,7 @@ File only the parts that are needed are read, so long recordings don't have to f
 | `format`, `date`, `time`, `seconds`, `cutShort` | from the header; `cutShort` when the file holds less than it promises |
 | `channels`, `signals` | all channels, and those that aren't annotations: `label`, `unit`, `filters`, `kind`, `rate`, for a contact inside the skull `shaft`, its electrode, `bad` when the file says so, and for MEG `place`. Bad channels only take part when they are named |
 | `missing` | the name of a BrainVision marker file that wasn't given; then there are no annotations and no date |
-| `projections`, `trigger`, `shielded`, `files`, `continues` | of MEG: patterns of outside noise that the file describes, the channel with the event codes, whether MaxShield distorts the signals, the files that were used, and the next one when it wasn't given |
+| `projections`, `trigger`, `shielded`, `files`, `continues` | of MEG and EEGLAB: patterns of outside noise that the file describes, the channel with the event codes, whether MaxShield distorts the signals, the files that were used, and the next one when it wasn't given |
 | `pauses`, `runs(rate?)`, `elapsed(t)` | where an interrupted recording stood still, its continuous runs, and the seconds that had really passed at a recorded time |
 | `montages`, `ears` | bipolar lines to give as `channels` (`longitudinal`, `transverse`, and `shafts` along each electrode inside the skull), and both ear electrodes; empty when the file lacks them |
 | `samples({ channels, from, to, ...filters })` | the samples of a stretch of time, voltages in µV, magnetometers in fT, gradiometers in fT/cm |
@@ -79,7 +79,7 @@ Everything that can go wrong with a file throws an `EegError` with a `code` and 
 
 `<eeg-viewer src="…">` fills the space that you give it. Without `src` it offers to open a file.
 
-- `viewer.open(source, name)` shows a File, bytes, the list of the files of a BrainVision or CTF recording or a `Recording`; `viewer.goTo(seconds)` moves.
+- `viewer.open(source, name)` shows a File, bytes, the list of the files of a BrainVision, EEGLAB or CTF recording or a `Recording`; `viewer.goTo(seconds)` moves.
 - `eeg-open` fires with the recording as `detail`, `eeg-error` with the error.
 - It follows the light or dark setting of the system.
 
@@ -91,7 +91,7 @@ spectrum and average until you put them back. The file itself never changes.
 **MEG** starts with the good magnetometers, and the buttons above each kind of sensor in the list show or hide it. One sensitivity serves all: 1 µV, 50 fT and 20 fT/cm are drawn equally high. When the file describes
 outside noise it is taken out, and "Outside noise" puts it back. An analysis takes one kind of sensor at a time. Of a CTF recording drop the folder, or choose all files in it.
 
-`src` can't load BrainVision or CTF, because it is one address and those are several files.
+`src` can't load BrainVision, CTF or an EEGLAB recording with a `.fdt` file, because it is one address and those are several files.
 
 Keys: left and right move a tenth of the window, Page Up and Page Down a whole one, Home and End jump, up and down change the sensitivity.
 

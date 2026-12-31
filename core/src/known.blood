@@ -1,0 +1,122 @@
+namespace bleeg
+
+// A file of which only parts are at hand, for formats that spread what is needed all over it. Whoever reads one tries: when
+// bytes are missing it fails with `Wanted`, and `want` says which. The caller fetches them, adds them and tries again from the start.
+
+/// A place in the file, or inside a packed part of it once that is unpacked.
+@derive(Copy, Eq)
+pub struct Place {
+    /// Where the packed part begins in the file and how long it is; both 0 for the file itself.
+    pub pack: u64 = 0
+    pub packed: u64 = 0
+    pub at: u64
+}
+
+fn Place.on(p: Place, n: u64) -> Place { Place { pack: p.pack, packed: p.packed, at: p.at + n } }
+
+@derive(Copy)
+pub struct Want {
+    pub from: Place
+    /// With fewer bytes than this the file has ended too early.
+    pub least: u64
+    pub long: u64
+}
+
+struct Part {
+    pack: u64
+    at: u64
+    bytes: Vec<u8>
+}
+
+pub struct Known {
+    /// Length of the file.
+    pub size: u64
+    pub want: Want = Want { from: Place { at: 0 }, least: 0, long: 0 }
+    parts: Vec<Part> = []
+    last: u64 = 0
+}
+
+pub fn known(size: u64) -> Known { Known { size: size } }
+
+/// Answer the last `want`: bytes from there on.
+pub fn Known.give(mut k: Known, move bytes: Vec<u8>) fails { Bad } {
+    if bytes.len() < k.want.least { fail .Truncated }
+    k.parts.push(Part { pack: k.want.from.pack, at: k.want.from.at, bytes: move bytes })
+}
+
+/// Which part holds these bytes, and where in it they begin.
+priv fn Known.where_at(mut k: Known, p: Place, n: u64) -> (u64, u64) fails { Bad } {
+    if p.at > 1152921504606846976 || n > 1152921504606846976 || p.pack == 0 && p.at + n > k.size { fail .Truncated }
+    let count = k.parts.len()
+    for t in 0..count {
+        let i = (k.last + t) % count
+        if k.parts[i].pack == p.pack && k.parts[i].at <= p.at && p.at + n <= k.parts[i].at + k.parts[i].bytes.len() {
+            k.last = i
+            return (i, p.at - k.parts[i].at)
+        }
+    }
+    // More each time, so that there are never many turns.
+    let from = p.at - p.at % 4096
+    let least = p.at + n - from
+    let most = 65536u64 << std.num.min(count, 8)
+    k.want = Want { from: Place { pack: p.pack, packed: p.packed, at: from }, least: least, long: std.num.max(least, most) }
+    fail .Wanted
+}
+
+fn Known.bytes(mut k: Known, p: Place, n: u64) -> Vec<u8> fails { Bad } {
+    let (i, at): (u64, u64) = k.where_at(p, n)?
+    k.parts[i].bytes[at..at + n].to_vec()
+}
+
+/// A whole number of up to eight bytes, the lowest first.
+fn Known.whole(mut k: Known, p: Place, n: u64) -> u64 fails { Bad } {
+    let (i, at): (u64, u64) = k.where_at(p, n)?
+    lowest_first(k.parts[i].bytes, at, n)
+}
+
+@overflow(wrap)
+fn lowest_first(d: [u8], at: u64, n: u64) -> u64 {
+    let x: u64 = 0
+    for j in 0..n { x = x | (d[at + j].to_u64() << (8 * j)) }
+    x
+}
+
+/// Unpack what a file holds in the form of zlib.
+pub fn unpacked(d: [u8]) -> Vec<u8> fails { Bad } {
+    // No packing is tighter than a thousandth.
+    let how = std.compress.deflate.Options { max_out: 1100 * d.len() + 1024, max_blocks: d.len() + 16 }
+    std.compress.deflate.inflate_zlib(d, how) catch { _ => fail .BadHeader }
+}
+
+/// How numbers are stored.
+@derive(Copy, Eq)
+enum Stored { I8, U8, I16, U16, I32, U32, I64, U64, F32, F64 }
+
+fn Stored.width(s: Stored) -> u64 {
+    match s {
+        .I8 | .U8 => 1,
+        .I16 | .U16 => 2,
+        .I32 | .U32 | .F32 => 4,
+        .I64 | .U64 | .F64 => 8,
+    }
+}
+
+/// These bytes as numbers.
+@overflow(wrap)
+fn Stored.numbers(s: Stored, d: [u8]) -> Vec<f64> {
+    let w = s.width()
+    let out: Vec<f64> = Vec.with_capacity(d.len() / w)
+    for i in 0..d.len() / w {
+        let x = lowest_first(d, i * w, w)
+        out.push(match s {
+            .U8 | .U16 | .U32 | .U64 => x.to_f64(),
+            .I8 => ((x << 56).to_i64() >> 56).to_f64(),
+            .I16 => ((x << 48).to_i64() >> 48).to_f64(),
+            .I32 => ((x << 32).to_i64() >> 32).to_f64(),
+            .I64 => x.to_i64().to_f64(),
+            .F32 => std.f32.from_bits(x.to_u32()).to_f64(),
+            .F64 => f64.from_bits(x),
+        })
+    }
+    out
+}

@@ -32,11 +32,15 @@ pub enum Bad {
     NotCtf
     FewElectrodes
     Placeless
+    /// Not a failure of the file: more of it is needed, see `Known`.
+    Wanted
+    OddMatlab
+    NotEeglab
 }
 
 pub fn Bad.message(b: Bad) -> str {
     match b {
-        .NotEdf => "This is not a recording that bleeg can read: EDF, BDF, BrainVision, FIF or CTF.",
+        .NotEdf => "This is not a recording that bleeg can read: EDF, BDF, BrainVision, EEGLAB, FIF or CTF.",
         .Truncated => "The file ends inside its own header.",
         .BadHeader => "The header holds values that make no sense, so the file can't be read safely.",
         .Interrupted => "This is an interrupted recording (EDF+D), but not all of its records say when they start, so its pauses can't be found.",
@@ -63,6 +67,9 @@ pub fn Bad.message(b: Bad) -> str {
         .NotCtf => "These files don't fit together as a CTF recording (.ds).",
         .FewElectrodes => "Which electrodes are bad can only be told by comparing eight or more on the head.",
         .Placeless => "A bad electrode can only be made up when its place and those of three or more good ones are known, by names of the 10-20 or 10-10 system.",
+        .Wanted => "More of this file is needed.",
+        .OddMatlab => "This MATLAB file is stored in a way that isn't supported. Open it in EEGLAB and save it again.",
+        .NotEeglab => "This MATLAB file holds no EEGLAB recording with its samples.",
     }
 }
 
@@ -117,6 +124,7 @@ pub enum Format {
     Int32Big
     Float32Big
     Float64Big
+    Float64
 }
 
 @derive(Copy, Eq)
@@ -125,6 +133,7 @@ pub enum Family {
     BrainVision
     Fif
     Ctf
+    Eeglab
 }
 
 /// Records that stand together in the file, from record `from` up to the next block.
@@ -170,6 +179,8 @@ pub struct Recording {
     /// The files that hold the samples and where each begins when all of them are counted as one. For whoever opened them; the
     /// library doesn't look at it.
     pub files: Vec<(str, u64)> = []
+    /// Bytes that count as a file without a name in `files`: what was packed in the recording.
+    pub held: Vec<u8> = []
     /// Where the records are, when they don't follow each other from `header` on.
     pub blocks: Vec<Block> = []
     /// Samples of one channel that stand together in a block of `Layout.Rows`.
@@ -191,7 +202,7 @@ pub fn Recording.width(r: Recording) -> u64 {
         .Int16 | .Int16Big => 2,
         .Int24 => 3,
         .Int32 | .Float32 | .Int32Big | .Float32Big => 4,
-        .Float64Big => 8,
+        .Float64Big | .Float64 => 8,
     }
 }
 /// The name of the file format.
@@ -201,6 +212,7 @@ pub fn Recording.format_name(r: Recording) -> str {
         .BrainVision => "BrainVision",
         .Fif => "FIF",
         .Ctf => "CTF",
+        .Eeglab => "EEGLAB",
     }
 }
 pub fn Recording.seconds(r: Recording) -> f64 { r.records.to_f64() * r.span }
@@ -369,6 +381,7 @@ fn Recording.unnamed(mut r: Recording, blank: Vec<u64>) {
 pub fn parse(d: [u8], size: u64) -> Recording fails { Bad } {
     if is_brainvision(d) { return parse_brainvision(d, size)? }
     if gathered_fif(d) { return parse_fif(d, size)? }
+    if gathered_eeglab(d) { return parse_eeglab(d, size)? }
     if gathered_ctf(d) { return parse_ctf(d, size)? }
     if d.len() < 256 { fail .NotEdf }
     let wide = d[0] == 255 && field(d, 1, 7) == "BIOSEMI"

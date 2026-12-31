@@ -252,6 +252,12 @@ fn pick(d: [u8], step: u64, m: u64, f: Format, gain: f64, offset: f64, mut out: 
                 i += step
             }
         },
+        .Float64 => {
+            for _ in 0..m {
+                out.push(f64.from_bits(four(d, i).to_u64() | (four(d, i + 4).to_u64() << 32)) * gain + offset)
+                i += step
+            }
+        },
         .Float64Big => {
             for _ in 0..m {
                 out.push(big_float(d, i) * gain + offset)

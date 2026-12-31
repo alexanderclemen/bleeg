@@ -9,7 +9,7 @@ namespace bleeg_wasm
     give(std.json.encode([NoteFacts { at: n.at, lasts: n.lasts, text: n.text.clone() } for n in bleeg.triggers(x, rate)]), mut out)
 }
 
-priv fn bytes(b: Vec<u8>, mut out: [u8]) -> i32 {
+fn bytes(b: Vec<u8>, mut out: [u8]) -> i32 {
     if b.len() <= out.len() {
         for i in 0..b.len() { out[i] = b[i] }
     }

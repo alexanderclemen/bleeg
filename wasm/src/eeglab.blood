@@ -1,0 +1,96 @@
+namespace bleeg_wasm
+
+// Recordings by EEGLAB. JavaScript gathers what the engine asks for, piece by piece.
+
+@derive(std.Json)
+struct WantFacts {
+    /// Where the packed part begins that the bytes are in, and its length; 0 for the file itself.
+    pack: u64
+    packed: u64
+    at: u64
+    long: u64
+    least: u64
+}
+
+@derive(std.Json)
+struct PieceFacts {
+    at: u64
+    size: u64
+    from: Vec<u64>
+    packed: bool
+}
+
+@derive(std.Json)
+struct ArrayFacts {
+    /// Bytes of a number.
+    width: u64
+    shape: Vec<u64>
+    each: Vec<u64>
+    zipped: bool
+    sorted: bool
+    pieces: Vec<PieceFacts>
+}
+
+@derive(std.Json)
+struct SetFacts {
+    want: Option<WantFacts>
+    head: str
+    notes: Vec<NoteFacts>
+    /// "here", "packed", "pieces" or "beside"
+    samples: str
+    file: str
+    pack: u64
+    packed: u64
+    array: Option<ArrayFacts>
+}
+
+/// What a MATLAB file of `size` bytes holds, as JSON, or what is needed to tell. `parts` says of every part that is known
+/// already which pack it is from, where it begins there and how long it is; `d` holds them one after the other.
+@export("eeg_set") pub fn eeg_set(size: f64, parts: [f64], d: [u8], mut out: [u8]) -> i32 {
+    let k = bleeg.known(size.to_u64())
+    let at: u64 = 0
+    for i in 0..parts.len() / 3 {
+        let long = parts[3 * i + 2].to_u64()
+        if at + long > d.len() { return -7 }
+        k.want = bleeg.Want { from: bleeg.Place { pack: parts[3 * i].to_u64(), at: parts[3 * i + 1].to_u64() }, least: 0, long: long }
+        k.give(d[at..at + long].to_vec()) catch { e => return code(e) }
+        at += long
+    }
+    let f = SetFacts { want: .None, head: "", notes: [], samples: "here", file: "", pack: 0, packed: 0, array: .None }
+    match try bleeg.eeglab(mut k) {
+        .Ok(e) => {
+            f.head = std.text.from_utf8_slice(e.head) ?? ""
+            f.notes = [NoteFacts { at: n.at, lasts: n.lasts, text: n.text.clone() } for n in e.notes]
+            match e.samples {
+                .Here => {},
+                .Packed { at: a, size: s } => {
+                    f.samples = "packed"
+                    f.pack = a
+                    f.packed = s
+                },
+                .Pieces { all } => {
+                    f.samples = "pieces"
+                    let (width, shape, each, zipped, sorted) = all.about()
+                    f.array = .Some(ArrayFacts { width, shape: shape.clone(), each: each.clone(), zipped, sorted, pieces: [PieceFacts { at: p.at, size: p.size, from: p.from.clone(), packed: p.packed } for p in all.list()] })
+                },
+                .Beside { name } => {
+                    f.samples = "beside"
+                    f.file = name.clone()
+                },
+            }
+        },
+        .Err(b) => {
+            if !(b is .Wanted) { return code(b) }
+            f.want = .Some(WantFacts { pack: k.want.from.pack, packed: k.want.from.packed, at: k.want.from.at, long: k.want.long, least: k.want.least })
+        },
+    }
+    give(std.json.encode(f), mut out)
+}
+
+/// Unpack a part of the file.
+@export("eeg_unpack") pub fn eeg_unpack(d: [u8], mut out: [u8]) -> i32 { bytes(bleeg.unpacked(d) catch { e => return code(e) }, mut out) }
+
+/// A piece of the samples as it was before packing: `n` numbers of `width` bytes.
+@export("eeg_set_piece") pub fn eeg_set_piece(d: [u8], zipped: u32, sorted: u32, n: f64, width: u32, mut out: [u8]) -> i32 {
+    bytes(bleeg.as_it_was(d, zipped != 0, sorted != 0, n.to_u64(), width.to_u64()) catch { e => return code(e) }, mut out)
+}

@@ -15,6 +15,7 @@ each function are the reference.
 | `spectrum.blood` | power per frequency: `welch`, `Spectrum.band`, `stretches` |
 | `pauses.blood` | interrupted recordings: `Recording.settle`, `Recording.elapsed` |
 | `brainvision.blood` | BrainVision headers and markers: `is_brainvision`, `brainvision_files`, `Recording.markers` |
+| `eeglab.blood`, `matlab.blood`, `hdf.blood`, `known.blood` | EEGLAB: `eeglab` finds the samples, channels and events in a MATLAB 5 or 7.3 (HDF5) file and asks for the parts of the file that it needs |
 | `fif.blood`, `ctf.blood`, `meg.blood` | MEG: headers and places of the samples in FIF files and CTF folders, trigger codes, projections |
 | `epochs.blood` | epochs and their mean: `plan_epochs`, `epochs`, `Mean`, `window_means` |
 | `stats.blood`, `effect.blood`, `anova.blood` | `t_test`, `fdr`, `cluster_test`; `effects`; `anova`, `anova_clusters` |
@@ -114,7 +115,7 @@ It counts as broken when that holds for at least half of the time. This needs ei
 MEG: name the first `.fif` file, or the `.ds` folder. `--channels mag`, `grad` or `eeg` chooses all good channels of a kind, `--projections` takes out the outside noise that `info` lists, and `--reject mag=4000,grad=3000`
 gives each kind its limit. The sensors have no standard places, so `map` and its `--places RECORDING` take them from the recording.
 
-Of a BrainVision recording name the `.vhdr`; the other two files have to lie beside it under the names that it gives. A recording has to be a real file, not a pipe. [Examples with their results](../examples/README.md)
+Of a BrainVision recording name the `.vhdr`; the other two files have to lie beside it under the names that it gives. Of an EEGLAB recording name the `.set`; a `.fdt` has to lie beside it. A recording has to be a real file, not a pipe. [Examples with their results](../examples/README.md)
 
 ### Days of recording
 
@@ -180,7 +181,7 @@ Blood is early pre-alpha and changes a lot, so other versions may refuse this so
 
 ```
 blood test                                   # the library
-node --test js/test/library.test.mjs js/test/ica.test.mjs js/test/brainvision.test.mjs js/test/meg.test.mjs      # the package in Node
+node --test js/test/library.test.mjs js/test/ica.test.mjs js/test/brainvision.test.mjs js/test/meg.test.mjs js/test/eeglab.test.mjs      # the package in Node
 pytest python/tests                          # the Python package, after pip install -e "python[mne,test]"
 ```
 

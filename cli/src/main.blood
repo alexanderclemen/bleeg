@@ -1,8 +1,9 @@
 namespace bleeg_cli
 
 const HELP: str = """
-Read, convert, draw and clean EEG and MEG recordings (EDF, EDF+, BDF, BrainVision, FIF, CTF). Not for diagnosis.
-Of a BrainVision recording, name the header (.vhdr); the other two files have to lie beside it. Of a CTF
+Read, convert, draw and clean EEG and MEG recordings (EDF, EDF+, BDF, BrainVision, EEGLAB, FIF, CTF). Not for diagnosis.
+Of a BrainVision recording, name the header (.vhdr); the other two files have to lie beside it. Of an EEGLAB
+recording, name the .set; its .fdt has to lie beside it. Of a CTF
 recording, name the folder (.ds). A FIF recording that goes on in further files is read whole when they lie beside it.
 Tables are written as CSV and pictures as SVG. Every table has a line of names on top.
 

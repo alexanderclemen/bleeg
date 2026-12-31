@@ -1,0 +1,334 @@
+namespace bleeg
+
+// Variables of a MATLAB file: numbers, text and structures, which is all that a recording by EEGLAB needs. The files come
+// in two kinds. Until version 7 they are MATLAB's own (level 5), a chain of elements that may each be packed. Version 7.3 is
+// HDF5, a general format in which everything points to everything; of it this reads what MATLAB writes.
+
+/// The most numbers of one variable that are read here. Samples aren't read this way.
+const MOST_NUMBERS: u64 = 4194304
+/// The most elements in one structure array, such as events.
+const MOST_ELEMENTS: u64 = 2097152
+
+/// One variable, or one field of a structure.
+@derive(Copy)
+struct Var {
+    hdf: bool
+    /// Its contents in a level 5 file, or the header of its object in HDF5.
+    p: Place
+    size: u64 = 0
+    /// What HDF5 counts its places from.
+    base: u64 = 0
+}
+
+/// Where the numbers of an array stand.
+struct Numbers {
+    stored: Stored
+    /// As in MATLAB: channels, then samples.
+    shape: Vec<u64>
+    /// Where they begin, when they stand together.
+    from: Option<Place>
+    /// Otherwise their pieces, with the size of one in the order of `shape`.
+    each: Vec<u64> = []
+    pieces: Vec<Piece> = []
+    packing: Packing = Packing {}
+}
+
+/// A piece of an array that is stored by itself.
+pub struct Piece {
+    pub at: u64
+    pub size: u64
+    /// The first element that it holds, in the order of `shape`.
+    pub from: Vec<u64>
+    pub packed: bool
+}
+
+/// What was done to each piece, in this order.
+@derive(Copy)
+struct Packing {
+    /// The bytes of all numbers were sorted: all first ones, then all second ones.
+    sorted: bool = false
+    zipped: bool = false
+}
+
+/// Is this the beginning of a MATLAB file from version 5 on?
+pub fn is_matlab(d: [u8]) -> bool { d.len() >= 128 && (starts(d, "MATLAB 5.0 MAT-file") || starts(d, "MATLAB 7.3 MAT-file") || starts(d, "MATLAB 7.0 MAT-file")) }
+
+/// All variables of the file, with their names.
+fn Known.variables(mut k: Known) -> Vec<(str, Var)> fails { Bad } {
+    // "IM" when read lowest byte first; files of old workstations have it the other way round.
+    if k.whole(Place { at: 126 }, 2)? != 0x4d49 { fail .OddMatlab }
+    for at in [0u64, 512, 1024, 2048] {
+        if at + 96 <= k.size && k.whole(Place { at: at }, 8)? == 0x0a1a0a0d46444889 { return k.hdf_root(at)? }
+    }
+    let out: Vec<(str, Var)> = []
+    let at: u64 = 128
+    while at + 8 <= k.size {
+        let e = k.element(Place { at: at })?
+        at = e.next
+        let v = Var { hdf: false, p: e.p, size: e.size }
+        if e.sort == 15 {
+            let inner = k.element(Place { pack: e.p.at, packed: e.size, at: 0 })?
+            v = Var { hdf: false, p: inner.p, size: inner.size }
+            e.sort = inner.sort
+        }
+        if e.sort != 14 { continue }
+        out.push((k.matrix(v)?.name.clone(), v))
+    }
+    out
+}
+
+@derive(Copy)
+struct Element {
+    sort: u64
+    size: u64
+    p: Place
+    /// Where the next one begins.
+    next: u64
+}
+
+priv fn Known.element(mut k: Known, p: Place) -> Element fails { Bad } {
+    let first = k.whole(p, 4)?
+    // Up to four bytes stand in the place of their length.
+    if first >> 16 != 0 {
+        if first >> 16 > 4 { fail .BadHeader }
+        return Element { sort: first & 65535, size: first >> 16, p: p.on(4), next: p.at + 8 }
+    }
+    let size = k.whole(p.on(4), 4)?
+    Element { sort: first, size: size, p: p.on(8), next: p.at + 8 + (if first == 15 { size } else { (size + 7) / 8 * 8 }) }
+}
+
+priv fn stored_as(sort: u64) -> Stored fails { Bad } {
+    match sort {
+        1 => .I8,
+        2 | 16 => .U8,
+        3 => .I16,
+        4 | 17 => .U16,
+        5 => .I32,
+        6 | 18 => .U32,
+        7 => .F32,
+        9 => .F64,
+        12 => .I64,
+        13 => .U64,
+        _ => fail .OddMatlab,
+    }
+}
+
+struct Matrix {
+    /// 1 cells, 2 structure, 4 text, 6 to 15 numbers; 0 for nothing.
+    class: u64
+    shape: Vec<u64>
+    name: str
+    p: Place
+}
+
+priv fn Known.matrix(mut k: Known, v: Var) -> Matrix fails { Bad } {
+    if v.size == 0 { return Matrix { class: 0, shape: [0], name: "", p: v.p } }
+    let flags = k.element(v.p)?
+    let class = k.whole(flags.p, 4)?
+    // Complex numbers have a second part.
+    if class & 0x800 != 0 { return Matrix { class: 0, shape: [0], name: "", p: v.p } }
+    let e = k.element(Place { pack: v.p.pack, packed: v.p.packed, at: flags.next })?
+    if e.size > 256 { fail .OddMatlab }
+    let shape: Vec<u64> = [k.whole(e.p.on(4 * i), 4)? for i in 0..e.size / 4]
+    let n = k.element(Place { pack: v.p.pack, packed: v.p.packed, at: e.next })?
+    if n.size > 4096 { fail .BadHeader }
+    let name = latin(k.bytes(n.p, n.size)?)
+    Matrix { class: class & 255, shape: move shape, name: move name, p: Place { pack: v.p.pack, packed: v.p.packed, at: n.next } }
+}
+
+/// How many elements an array of this shape has.
+fn elements(shape: Vec<u64>) -> u64 fails { Bad } {
+    let n: u64 = 1
+    for s in shape {
+        if s > 0 && n > 1152921504606846976 / s { fail .BadHeader }
+        n *= s
+    }
+    n
+}
+
+/// Where the numbers of a variable are, or nothing when it holds something else.
+fn Known.array(mut k: Known, v: Var) -> Option<Numbers> fails { Bad } {
+    if v.hdf {
+        let o = k.object(v)?
+        if o.empty || o.class == "char" || o.class == "cell" || o.reference || o.group is .Some(_) { return .None }
+        return .Some(k.hdf_numbers(o)?)
+    }
+    let m = k.matrix(v)?
+    if m.class < 6 || m.class > 15 { return .None }
+    let n = elements(m.shape)?
+    if n == 0 { return .None }
+    let e = k.element(m.p)?
+    let s = stored_as(e.sort)?
+    if e.size != n * s.width() { fail .BadHeader }
+    .Some(Numbers { stored: s, shape: m.shape.clone(), from: .Some(e.p) })
+}
+
+/// All numbers of a variable; none when it holds something else, or too many.
+fn Known.numbers(mut k: Known, v: Var) -> Vec<f64> fails { Bad } {
+    let .Some(a) = k.array(v)? else { return [] }
+    if elements(a.shape)? > MOST_NUMBERS { return [] }
+    a.stored.numbers(k.contents(a)?)
+}
+
+fn Known.number(mut k: Known, v: Var) -> f64 fails { Bad } {
+    let x = k.numbers(v)?
+    if x.len() > 0 { x[0] } else { std.f64.NAN }
+}
+
+/// The text of a variable, or nothing when it is none.
+fn Known.words(mut k: Known, v: Var) -> Option<str> fails { Bad } {
+    let raw: Vec<u8> = []
+    let s = Stored.U16
+    if v.hdf {
+        let o = k.object(v)?
+        if o.class != "char" { return .None }
+        if o.empty { return .Some("") }
+        let a = k.hdf_numbers(o)?
+        if elements(a.shape)? > 65536 { return .None }
+        s = a.stored
+        raw = k.contents(a)?
+    } else {
+        let m = k.matrix(v)?
+        if m.class != 4 { return .None }
+        if elements(m.shape)? == 0 { return .Some("") }
+        let e = k.element(m.p)?
+        if e.size > 65536 { return .None }
+        raw = k.bytes(e.p, e.size)?
+        if e.sort == 16 || e.sort == 1 || e.sort == 2 { return .Some((std.text.from_utf8_slice(raw) ?? latin(raw)).trim().clone()) }
+        s = stored_as(e.sort)?
+    }
+    let out = std.bytes.Bytes.new()
+    for x in s.numbers(raw) {
+        // Two bytes each. Letters beyond them come as pairs and don't occur in names of channels and events.
+        let c = if x >= 0.0 && x < 65536.0 { x.to_u64() } else { 63 }
+        if c >= 0xd800 && c < 0xe000 { c = 63 }
+        if c < 128 {
+            out.push_byte((if c < 32 { 32 } else { c }).to_u8())
+        } else if c < 2048 {
+            out.push_byte((192 | (c >> 6)).to_u8())
+            out.push_byte((128 | (c & 63)).to_u8())
+        } else {
+            out.push_byte((224 | (c >> 12)).to_u8())
+            out.push_byte((128 | ((c >> 6) & 63)).to_u8())
+            out.push_byte((128 | (c & 63)).to_u8())
+        }
+    }
+    let t = out.to_str() ?? ""
+    .Some(t.trim().clone())
+}
+
+/// A structure array: for each of the wanted fields the variables of all elements in order, or none when the field isn't there.
+struct Fields {
+    count: u64
+    of: Vec<Vec<Var>>
+}
+
+fn Known.fields(mut k: Known, v: Var, wanted: [str]) -> Option<Fields> fails { Bad } {
+    if v.hdf { return k.hdf_fields(v, wanted)? }
+    let m = k.matrix(v)?
+    if m.class == 1 {
+        let list: Vec<Var> = []
+        let p = m.p
+        if elements(m.shape)? > MOST_ELEMENTS { fail .BadHeader }
+        for _ in 0..elements(m.shape)? {
+            let x = k.element(p)?
+            if x.sort != 14 { fail .BadHeader }
+            list.push(Var { hdf: false, p: x.p, size: x.size })
+            p.at = x.next
+        }
+        return k.from_cells(list, wanted)?
+    }
+    if m.class != 2 { return .None }
+    let n = elements(m.shape)?
+    if n > MOST_ELEMENTS { fail .BadHeader }
+    let l = k.element(m.p)?
+    let long = k.whole(l.p, 4)?
+    let p = m.p
+    p.at = l.next
+    let e = k.element(p)?
+    if long == 0 || e.size > 1048576 || e.size % long != 0 { fail .BadHeader }
+    let all = k.bytes(e.p, e.size)?
+    let place: Vec<Option<u64>> = []
+    for i in 0..all.len() / long {
+        let name = latin(all[i * long..(i + 1) * long])
+        let at: Option<u64> = .None
+        for w in 0..wanted.len() {
+            if wanted[w] == name { at = .Some(w) }
+        }
+        place.push(at)
+    }
+    let out = Fields { count: n, of: [[] for _ in wanted] }
+    p.at = e.next
+    for _ in 0..n {
+        for w in place {
+            let x = k.element(p)?
+            if x.sort != 14 { fail .BadHeader }
+            if w is .Some(i) { out.of[i].push(Var { hdf: false, p: x.p, size: x.size }) }
+            p.at = x.next
+        }
+    }
+    .Some(out)
+}
+
+/// Other programs than MATLAB write a cell with a structure of one element for each channel.
+fn Known.from_cells(mut k: Known, list: Vec<Var>, wanted: [str]) -> Option<Fields> fails { Bad } {
+    let out = Fields { count: list.len(), of: [[] for _ in wanted] }
+    for v in list {
+        // Cells within cells aren't followed, so that no file can lead in circles.
+        let cells = if v.hdf { k.object(v)?.class == "cell" } else { k.matrix(v)?.class == 1 }
+        if cells { return .None }
+        let .Some(f) = k.fields(v, wanted)? else { return .None }
+        for i in 0..wanted.len() { out.of[i].push(if f.of[i].len() > 0 { f.of[i][0] } else { Var { hdf: false, p: Place { at: 0 } } }) }
+    }
+    .Some(out)
+}
+
+/// The bytes of an array that isn't large.
+fn Known.contents(mut k: Known, a: Numbers) -> Vec<u8> fails { Bad } {
+    let size = elements(a.shape)? * a.stored.width()
+    if size > 8 * MOST_NUMBERS { fail .OddMatlab }
+    if a.from is .Some(p) { return k.bytes(p, size)? }
+    let out: Vec<u8> = Vec.filled(size, 0)
+    for q in a.pieces { a.put(q, k.bytes(Place { at: q.at }, q.size)?, mut out)? }
+    out
+}
+
+/// Unpack a piece and put it into the whole array.
+fn Numbers.put(a: Numbers, q: Piece, d: Vec<u8>, mut out: Vec<u8>) fails { Bad } {
+    let w = a.stored.width()
+    let n = elements(a.each)?
+    let x = opened_piece(d, a.packing, q.packed, n, w)?
+    let rank = a.shape.len()
+    if q.from.len() != rank || a.each.len() != rank || rank == 0 { fail .BadHeader }
+    // Runs along the first dimension stand together both here and there. The last pieces reach beyond the array.
+    if q.from[0] >= a.shape[0] { return }
+    let run = std.num.min(a.each[0], a.shape[0] - q.from[0]) * w
+    for r in 0..n / a.each[0] {
+        let to = q.from[0]
+        let step = a.shape[0]
+        let left = r
+        let inside = true
+        for i in 1..rank {
+            let c = q.from[i] + left % a.each[i]
+            left /= a.each[i]
+            inside = inside && c < a.shape[i]
+            to += c * step
+            step *= a.shape[i]
+        }
+        if !inside { continue }
+        let from = r * a.each[0] * w
+        for j in 0..run { out[to * w + j] = x[from + j] }
+    }
+}
+
+/// `n` numbers of `w` bytes each as they were before packing.
+fn opened_piece(d: [u8], how: Packing, packed: bool, n: u64, w: u64) -> Vec<u8> fails { Bad } {
+    let x = if packed && how.zipped { unpacked(d)? } else { d.to_vec() }
+    if x.len() != n * w { fail .BadHeader }
+    if !packed || !how.sorted || w == 1 { return x }
+    let y: Vec<u8> = Vec.filled(n * w, 0)
+    for b in 0..w {
+        for i in 0..n { y[i * w + b] = x[b * n + i] }
+    }
+    y
+}

@@ -7,7 +7,7 @@ import { takeApart } from './ica.js';
 /** Start the engine. `open` does this by itself. */
 export async function load() { await boot(); }
 
-/** Open a recording from a File, a Blob or bytes, or from a list with the files of a BrainVision, CTF or divided FIF recording. Only the parts that are needed are read. */
+/** Open a recording from a File, a Blob or bytes, or from a list with the files of a BrainVision, EEGLAB, CTF or divided FIF recording. Only the parts that are needed are read. */
 export async function open(source) {
   const engine = await boot(), { blob, start, facts: more } = await gather(engine, source);
   const facts = { ...JSON.parse(engine.text('eeg_open', start, blob.size)), ...more }, head = more ? start : start.slice(0, facts.header);
