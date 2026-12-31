@@ -19,6 +19,9 @@ Tables are written as CSV and pictures as SVG. Every table has a line of names o
   rhythms FILE OUT [options]   rhythms apart from the background of the spectrum, which falls steadily from slow to fast: how
                                steeply it falls, and where, how high and how wide rhythms rise above it; a picture (.svg) or
                                a table (.csv)
+  microstates FILE OUT [options]
+                               the few patterns over the head that take turns, each for a moment: their maps, how much of
+                               the time each holds, how long and how often; a picture (.svg) or a table (.csv)
   average FILE OUT [options]   mean of the epochs around annotations (ERP), and its standard error
   epochs FILE OUT [options]    every epoch by itself
   trials FILE OUT [options]    one row per event with the mean over a window of time, ready for mixed models in R
@@ -65,6 +68,10 @@ Options for everything that writes a table or a picture:
   --projections                take out the patterns of outside noise that a MEG recording holds; info lists them
   --low HZ, --high HZ, --notch HZ,HZ
                                notch takes up to eight frequencies, such as 50,100,150
+Options for microstates, which also takes --during, --each-note, --every, --notes and --seed from below, and keeps --low 2 and --high 20
+unless told otherwise:
+  --states N                   how many patterns to look for (4), 2 to 8
+  --maps TABLE                 the patterns of an earlier table instead of new ones, so that recordings can be compared
 Options for spectrum, bands and rhythms:
   --segment S                  length of the pieces that are averaged (4)
   --during TEXT                only while this annotation holds: for its own length, or until the next one
@@ -164,7 +171,7 @@ Options for map:
 
 priv fn known(cmd: str) -> bool {
     match cmd {
-        "info" | "notes" | "csv" | "svg" | "clean" | "spectrum" | "bands" | "rhythms" | "average" | "epochs" | "map" | "compare" | "trials" | "effect" | "ica" | "sample" | "measures" | "foretell" | "score" | "group" | "alike" | "repair" | "timefreq" | "connect" | "decode" | "sleep" => true,
+        "info" | "notes" | "csv" | "svg" | "clean" | "spectrum" | "bands" | "rhythms" | "microstates" | "average" | "epochs" | "map" | "compare" | "trials" | "effect" | "ica" | "sample" | "measures" | "foretell" | "score" | "group" | "alike" | "repair" | "timefreq" | "connect" | "decode" | "sleep" => true,
         _ => false,
     }
 }
@@ -294,6 +301,8 @@ struct Options {
     measure: str = ""
     emg: str = ""
     numbers: bool = false
+    states: u64 = 4
+    maps: str = ""
 }
 
 fn number(a: Vec<str>, i: u64) -> f64 fails { Wrong } {
@@ -363,8 +372,13 @@ priv fn options(cmd: str, a: Vec<str>, from: u64) -> Options fails { Wrong } {
     let ica = cmd == "ica"
     if ica { o.look.low = 1.0 }
     let hills = cmd == "rhythms"
+    let states = cmd == "microstates"
+    if states {
+        o.look.low = 2.0
+        o.look.high = 20.0
+    }
     let bands = cmd == "bands" || hills
-    let power = bands || cmd == "spectrum"
+    let power = bands || states || cmd == "spectrum"
     let windowed = cmd == "trials" || cmd == "effect"
     let tells = cmd == "decode"
     let cuts = cmd == "average" || cmd == "epochs" || cmd == "compare" || tells || windowed
@@ -389,7 +403,7 @@ priv fn options(cmd: str, a: Vec<str>, from: u64) -> Options fails { Wrong } {
             o.remove_notes = true
         } else if svg && k == "--positive-up" {
             o.positive = true
-        } else if (bands || links) && k == "--each-note" {
+        } else if (bands || states || links) && k == "--each-note" {
             o.each_note = true
         } else if long && k == "--tangents" {
             o.tangents = true
@@ -436,9 +450,9 @@ priv fn options(cmd: str, a: Vec<str>, from: u64) -> Options fails { Wrong } {
                 o.size = whole(a, i, 150, 4000)?
             } else if links && k == "--measure" {
                 o.measure = word(a, i)?
-            } else if (power || links || tells) && k == "--segment" {
+            } else if (power && !states || links || tells) && k == "--segment" {
                 o.segment = above(a, i)?
-            } else if (bands || long || maps || tells) && k == "--every" {
+            } else if (bands || states || long || maps || tells) && k == "--every" {
                 o.every = above(a, i)?
             } else if (cuts || maps || links) && k == "--before" {
                 o.before = number(a, i)?
@@ -464,9 +478,13 @@ priv fn options(cmd: str, a: Vec<str>, from: u64) -> Options fails { Wrong } {
                 } else { o.notes = word(a, i)? }
             } else if (power || links) && (k == "--during" || k == "--notes") {
                 if k == "--during" { o.during = word(a, i)? } else { o.notes = word(a, i)? }
+            } else if states && k == "--states" {
+                o.states = whole(a, i, 2, 8)?
+            } else if states && k == "--maps" {
+                o.maps = word(a, i)?
             } else if ica && k == "--components" {
                 o.components = whole(a, i, 1, 1000000)?
-            } else if (ica || cmd == "compare" || links || tells) && k == "--seed" {
+            } else if (ica || states || cmd == "compare" || links || tells) && k == "--seed" {
                 let seed = number(a, i)?
                 if seed > 9007199254740991.0 || seed != seed.floor() { fail Wrong { why: "--seed has to be a whole number" } }
                 o.seed = seed.to_u64()
@@ -498,7 +516,7 @@ priv fn options(cmd: str, a: Vec<str>, from: u64) -> Options fails { Wrong } {
     if o.look.powers() && (o.reject > 0.0 || o.reject_mag > 0.0 || o.reject_grad > 0.0) { fail Wrong { why: "--reject looks at voltages, so it can't be used with --power" } }
     if o.tangents && o.pairs { fail Wrong { why: "choose either --tangents or --pairs" } }
     if o.each_note && o.during.len() > 0 { fail Wrong { why: "choose either --during or --each-note" } }
-    if (power || links && o.events.len() == 0) && o.notes.len() > 0 && !o.each_note && o.during.len() == 0 { fail Wrong { why: "--notes needs ${if links { "--events, " } else { "" }}${if bands || links { "--each-note or " } else { "" }}--during, to say what the annotations are for" } }
+    if (power || links && o.events.len() == 0) && o.notes.len() > 0 && !o.each_note && o.during.len() == 0 { fail Wrong { why: "--notes needs ${if links { "--events, " } else { "" }}${if bands || states || links { "--each-note or " } else { "" }}--during, to say what the annotations are for" } }
     o
 }
 
@@ -699,14 +717,14 @@ priv fn run(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fa
     let power = cmd == "spectrum" || cmd == "bands" || cmd == "rhythms"
     let windowed = cmd == "trials" || cmd == "effect"
     let cuts = cmd == "average" || cmd == "epochs" || cmd == "compare" || windowed
-    let writes = cmd == "measures" || cmd == "csv" || cmd == "svg" || cmd == "clean" || cmd == "ica" || cmd == "repair" || cmd == "timefreq" || cmd == "rhythms" || cmd == "connect" || cmd == "decode" || cmd == "sleep" || power || cuts
+    let writes = cmd == "measures" || cmd == "csv" || cmd == "svg" || cmd == "clean" || cmd == "ica" || cmd == "repair" || cmd == "timefreq" || cmd == "rhythms" || cmd == "microstates" || cmd == "connect" || cmd == "decode" || cmd == "sleep" || power || cuts
     if !writes && cmd != "info" && cmd != "notes" { fail Wrong { why: "no command called $cmd" } }
     if a[1].starts_with("--") { fail Wrong { why: "the recording comes first: bleeg $cmd FILE${if writes { " OUT [options]" } else { "" }}" } }
     if writes && (a.len() < 3 || a[2].starts_with("--")) { fail Wrong { why: "$cmd needs a name for the result, right after the recording" } }
     if !writes && a.len() > 2 { fail Wrong { why: "$cmd doesn't know ${a[2]}" } }
     if writes && a[1] == a[2] { fail Wrong { why: "the result can't replace the recording itself" } }
-    if writes { fitting(a[2], cmd == "svg" || cmd == "timefreq" || cmd == "rhythms" || cmd == "connect" || cmd == "decode" || cmd == "sleep")? }
-    if (cmd == "timefreq" || cmd == "rhythms" || cmd == "connect" || cmd == "decode") && !std.text.ascii_lower_str(a[2]).ends_with(".svg") && !std.text.ascii_lower_str(a[2]).ends_with(".csv") { fail Wrong { why: "the name of the result has to end in .svg for a picture or in .csv for a table" } }
+    if writes { fitting(a[2], cmd == "svg" || cmd == "timefreq" || cmd == "rhythms" || cmd == "microstates" || cmd == "connect" || cmd == "decode" || cmd == "sleep")? }
+    if (cmd == "timefreq" || cmd == "rhythms" || cmd == "microstates" || cmd == "connect" || cmd == "decode") && !std.text.ascii_lower_str(a[2]).ends_with(".svg") && !std.text.ascii_lower_str(a[2]).ends_with(".csv") { fail Wrong { why: "the name of the result has to end in .svg for a picture or in .csv for a table" } }
     if cmd == "sleep" && !([".svg", ".csv", ".edf"].any({ e => std.text.ascii_lower_str(a[2]).ends_with(e) })) { fail Wrong { why: "the name of the result has to end in .csv for a table, in .svg for a picture or in .edf for annotations" } }
     // Cleaning needs no times, so it also works when they make no sense.
     let file = if cmd == "clean" { opened(a[1])? } else { settled(a[1])? }
@@ -746,7 +764,7 @@ priv fn run(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fa
         save(a[2], move d)?
         return
     }
-    let m = montage(r, o, power || cuts || cmd == "ica" || cmd == "timefreq" || cmd == "rhythms" || cmd == "connect" || cmd == "decode" || cmd == "sleep" || cmd == "measures", cmd == "measures")?
+    let m = montage(r, o, power || cuts || cmd == "ica" || cmd == "timefreq" || cmd == "rhythms" || cmd == "microstates" || cmd == "connect" || cmd == "decode" || cmd == "sleep" || cmd == "measures", cmd == "measures")?
     if m.traces.len() == 0 { fail Wrong { why: if r.channels.any({ c => !(c.kind is .Notes) }) { "no channel of this file says that it is a voltage; choose some with --channels" } else { "this file has no signals" } } }
     // A high pass at or above half the sample rate would do nothing, although nothing should be left.
     let slow = m.traces.filter { t => o.look.low > 0.0 && o.look.low >= r.rate(t.plus.to_u64()) / 2.0 }
@@ -771,6 +789,10 @@ priv fn run(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fa
     }
     if cmd == "timefreq" {
         timefreq(a[1], a[2], file, m, o)?
+        return
+    }
+    if cmd == "microstates" {
+        microstates(a[1], a[2], file, m, o)?
         return
     }
     if cmd == "rhythms" {

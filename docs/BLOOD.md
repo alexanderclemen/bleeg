@@ -25,6 +25,7 @@ each function are the reference.
 | `forecast.blood` | whether measures foretell seizures, and how good a forecast is: `foretell`, `score_forecast` |
 | `ica.blood` | independent components: `ica` |
 | `links.blood` | which channels go together: `waves`, `Waves.row` with the squared wPLI, the coherence and its delayed part, `luck`, and the picture `nets` |
+| `microstates.blood` | patterns that take turns: `strong_patterns`, `microstates`, `Microstates.followed`, `Stays`, `states_picture` |
 | `sleep.blood`, `sleep_weights.blood` | stages of sleep: `Recording.night_lines`, `Waves.sleep_numbers`, `sleep_inputs`, `sleeper().stages`, `hypnogram`, `stages_edf` |
 | `timefreq.blood` | all frequencies over time with Morlet wavelets, and the picture of them: `Grid.measure`, `Grid.decibels`, `Grid.page` |
 | `repair.blood` | bad electrodes: `signs` and `odd_ones` find them, `Recording.mend` and `Recording.repair` make them up |
@@ -133,6 +134,22 @@ bleeg map rhythms.csv peaks.svg --column "alpha (dB)"                         # 
 Power in the alpha band, as `bands` gives it, also grows when all frequencies grow, or when the background becomes flatter with age or sleep. Here each has its own number: `slope` and `offset` for the background, and for each band the highest hill's
 middle in Hz, how many dB it rises above the background, and its width. No hill, no numbers. The method is that of [Donoghue and others (2020)](https://doi.org/10.1038/s41593-020-00744-x), known as FOOOF or specparam, with a straight line, hills 1 to 8 Hz wide, at most six, each
 1 dB or higher. It looks from 2 to 40 Hz (`--frequencies`). Give it a minute or more for each row. Filters inside this range would bend the line, so they are refused.
+
+`microstates` finds the few patterns over the head that take turns at rest, each for less than a tenth of a second or so.
+
+```
+bleeg microstates rest.edf states.svg
+bleeg microstates rest.edf states.csv --each-note                             # a row for every state and annotation text
+bleeg microstates other.edf other.csv --maps states.csv                       # the same patterns in another recording
+```
+
+![Four maps of the head called A to D, the share of the time and the length of each, and four seconds in which they take turns](microstates.svg)
+
+*Subject 1 of the [EEG Motor Movement/Imagery Dataset](https://physionet.org/content/eegmmidb/1.0.0/) with closed eyes, 64 electrodes.*
+
+The patterns are found at the moments when the voltages are furthest apart over the head, whichever way round they are ([Pascual-Marqui and others, 1995](https://doi.org/10.1109/10.391164)), in the best of 100 searches. Then every moment gets the pattern most like it, and
+what lasts less than 30 ms goes to its neighbours. Four patterns are called A to D after those [usually found](https://doi.org/10.1016/j.neuroimage.2017.11.062); with another number (`--states`) they are counted, the strongest first. The table holds how much of the time each takes, its mean length, how often
+it begins and its map. It looks from 2 to 20 Hz (`--low`, `--high`). To compare people or conditions, use the same maps for all with `--maps`. Blinks are strong patterns too, so take them out first with `ica`.
 
 `decode` finds out whether single trials tell two events apart, and when.
 
@@ -255,4 +272,4 @@ pytest python/tests                          # the Python package, after pip ins
 
 The viewer's tests need `playwright-core` and a Chromium, and the outside checks need Python; they say how at the top:
 [`js/test/viewer.test.mjs`](../js/test/viewer.test.mjs), and the `compare_*.py` in
-[`tests`](../tests). `compare_decode.py` sets `decode` against scikit-learn and pyRiemann, `compare_rhythms.py` sets `rhythms` against specparam, `compare_forecast.py` sets `measures`, `foretell` and `score` against the Python package, and `compare_gallery.py` the [worked examples](../examples/gallery/README.md) against MNE. `sleep_nights.py` fetches the nights from which `sleep` learned and those on which it is judged; `build/tools learn` and `build/tools judge` do the rest. `compare_links.py` sets `connect` against MNE-Connectivity and looks for connections where there are none. `compare_timefreq.py` sets `timefreq` against MNE's wavelets. `compare_repair.py` sets `repair` against MNE and plants faults in recordings. Whole questions on public recordings, answered by MNE and by bleeg, are in [`demos`](../demos).
+[`tests`](../tests). `compare_decode.py` sets `decode` against scikit-learn and pyRiemann, `compare_rhythms.py` sets `rhythms` against specparam, `compare_microstates.py` sets `microstates` against pycrostates, `compare_forecast.py` sets `measures`, `foretell` and `score` against the Python package, and `compare_gallery.py` the [worked examples](../examples/gallery/README.md) against MNE. `sleep_nights.py` fetches the nights from which `sleep` learned and those on which it is judged; `build/tools learn` and `build/tools judge` do the rest. `compare_links.py` sets `connect` against MNE-Connectivity and looks for connections where there are none. `compare_timefreq.py` sets `timefreq` against MNE's wavelets. `compare_repair.py` sets `repair` against MNE and plants faults in recordings. Whole questions on public recordings, answered by MNE and by bleeg, are in [`demos`](../demos).

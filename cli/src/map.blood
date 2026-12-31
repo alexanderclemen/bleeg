@@ -216,6 +216,7 @@ priv fn by_component(t: Vec<Vec<str>>, component: u64) -> Vec<Shown> {
         for i in 0..t[0].len() {
             match t[0][i] {
                 "component" | "looks like" | "power (%)" | "blinks" | "heartbeat" => continue,
+                "during" | "from" | "to" | "state" | "time (%)" | "mean length (ms)" | "per second" | "explained (%)" => continue,
                 _ => {},
             }
             let (name, unit) = unit_of(t[0][i])
@@ -275,7 +276,15 @@ fn map(a: Vec<str>) needs { std.sys.Fs } fails { Wrong } {
     } else if where_is(t[0], "component") is .Some(c) {
         if at.len() > 0 || column.len() > 0 { fail Wrong { why: "--at and --column are for other tables; this one gives a map per component" } }
         list = by_component(t, c)
-    } else { fail Wrong { why: "a map needs a table from bands, average or ica" } }
+    } else if where_is(t[0], "state") is .Some(c) {
+        if at.len() > 0 || column.len() > 0 { fail Wrong { why: "--at and --column are for other tables; this one gives a map per state" } }
+        // The maps are the same in every part of the recording.
+        let once: Vec<Vec<str>> = [t[0].clone()]
+        for row in t[1..t.len()] {
+            if !once[1..once.len()].any({ x => x[c] == row[c] }) { once.push(row.clone()) }
+        }
+        list = by_component(once, c)
+    } else { fail Wrong { why: "a map needs a table from bands, average, ica or microstates" } }
     across = std.num.min(across, 10)
     if from.len() > 0 {
         let before = list.len()

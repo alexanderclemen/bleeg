@@ -1,0 +1,348 @@
+namespace bleeg
+
+// Microstates: for some 60 to 100 ms at a time the pattern of voltages over the head stays much the same, only stronger and weaker or
+// turned around, and then jumps to another. A few such patterns make up most of a recording at rest. They are found among the
+// moments at which the pattern is strongest, by k-means that doesn't mind the sign (Pascual-Marqui 1995); then every moment is given to one of them.
+
+const MOST_STEPS: u64 = 300
+/// A search ends when what is left unexplained shrinks by less than this share.
+const LITTLE: f64 = 0.000001
+
+pub struct Microstates {
+    pub lines: u64
+    /// States × lines, each around 0 and of length 1.
+    pub maps: Vec<f64>
+    /// The share of the squares of all the patterns that these explain.
+    pub explained: f64
+    /// How much of that each state explains, in the same order; the greatest comes first until they are `ordered`.
+    pub shares: Vec<f64> = []
+}
+
+pub fn Microstates.count(m: Microstates) -> u64 { m.maps.len() / std.num.max(m.lines, 1) }
+
+/// The patterns at one moment after the other, free of their mean: moments × lines.
+priv fn patterns(x: Vec<Vec<f64>>) -> Vec<f64> {
+    let lines = x.len()
+    let n = if lines > 0 { x[0].len() } else { 0 }
+    let out: Vec<f64> = Vec.with_capacity(n * lines)
+    for i in 0..n {
+        let mean: f64 = 0.0
+        for l in x { mean += l[i] / lines.to_f64() }
+        for l in x { out.push(l[i] - mean) }
+    }
+    out
+}
+
+/// The patterns at the moments when the voltages are further apart over the head than just before and after: moments × lines.
+pub fn strong_patterns(x: Vec<Vec<f64>>) -> Vec<f64> {
+    let lines = x.len()
+    if lines == 0 { return [] }
+    let all = patterns(x)
+    let size: Vec<f64> = [dot(all[i * lines..(i + 1) * lines], all[i * lines..(i + 1) * lines]) for i in 0..all.len() / lines]
+    let out: Vec<f64> = []
+    for i in 1..std.num.max(size.len(), 2) - 1 {
+        if !(size[i] > size[i - 1] && size[i] >= size[i + 1]) { continue }
+        for v in all[i * lines..(i + 1) * lines] { out.push(v) }
+    }
+    out
+}
+
+/// One search for `count` states among these patterns, from a random start. Many searches find the best.
+pub fn microstates(data: [f64], lines: u64, count: u64, seed: u64) -> Microstates fails { Bad } {
+    if lines < 2 || data.len() % lines != 0 { fail .BadShape }
+    let n = data.len() / lines
+    if count == 0 || n < count { fail .TooFew }
+    let random = seed
+    let maps: Vec<f64> = []
+    let taken: Vec<u64> = []
+    let tries: u64 = 0
+    while taken.len() < count {
+        let k = std.num.min((random_unit(mut random) * n.to_f64()).to_u64(), n - 1)
+        tries += 1
+        if tries > 1000 * count { fail .Flat }
+        let one = data[k * lines..(k + 1) * lines]
+        let long = dot(one, one).sqrt()
+        if taken.contains(k) || !(long > 0.0) { continue }
+        taken.push(k)
+        for v in one { maps.push(v / long) }
+    }
+    let all = dot(data, data)
+    let before: f64 = 0.0
+    let shares: Vec<f64> = Vec.filled(count, 0.0)
+    for _ in 0..MOST_STEPS {
+        let sums: Vec<f64> = Vec.filled(maps.len(), 0.0)
+        let got: f64 = 0.0
+        for k in 0..count { shares[k] = 0.0 }
+        for i in 0..n {
+            let one = data[i * lines..(i + 1) * lines]
+            let best: u64 = 0
+            let most: f64 = 0.0
+            for k in 0..count {
+                let a = dot(maps[k * lines..(k + 1) * lines], one)
+                if a.abs() > most.abs() {
+                    most = a
+                    best = k
+                }
+            }
+            got += most * most
+            shares[best] += most * most
+            add(mut sums.items.slice_mut(best * lines, (best + 1) * lines), most, one)
+        }
+        if got - before <= LITTLE * (all - got) || !(all > got) {
+            before = got
+            break
+        }
+        before = got
+        for k in 0..count {
+            let long = dot(sums[k * lines..(k + 1) * lines], sums[k * lines..(k + 1) * lines]).sqrt()
+            // A state that nothing goes to stays what it was.
+            if !(long > 0.0) { continue }
+            for l in 0..lines { maps[k * lines + l] = sums[k * lines + l] / long }
+        }
+    }
+    let order: Vec<u64> = [k for k in 0..count]
+    order.sort_by({ a, b => if shares[a] > shares[b] { .Less } else if shares[a] < shares[b] { .Greater } else { .Equal } })
+    let sorted: Vec<f64> = []
+    for k in order {
+        for v in maps[k * lines..(k + 1) * lines] { sorted.push(v) }
+    }
+    Microstates { lines: lines, maps: move sorted, explained: if all > 0.0 { before / all } else { 0.0 }, shares: [if all > 0.0 { shares[k] / all } else { 0.0 } for k in order] }
+}
+
+/// How alike two patterns are, whichever way they are turned: 0 to 1. Both are free of their mean.
+priv fn likeness(a: [f64], b: [f64]) -> f64 {
+    let size = (dot(a, a) * dot(b, b)).sqrt()
+    if size > 0.0 { dot(a, b) / size } else { 0.0 }
+}
+
+/// Put four states in the order in which they are known, A to D: left back to right front, right back to left front, back to front, and highest a little
+/// before the top of the head. Their signs follow these too. Without places, or with another number, nothing changes and this is false.
+pub fn Microstates.ordered(mut m: Microstates, at: Vec<Option<(f64, f64, f64)>>) -> bool {
+    let n = m.lines
+    if m.count() != 4 || at.len() != n || !at.all({ p => p.is_some() }) { return false }
+    let ideal: Vec<Vec<f64>> = [[], [], [], []]
+    for p in at {
+        let (a, b, c) = p ?? (0.0, 0.0, 1.0)
+        let (x, y, z): (f64, f64, f64) = on_sphere(a, b, c)
+        ideal[0].push(x + y)
+        ideal[1].push(y - x)
+        ideal[2].push(y)
+        ideal[3].push(z + 0.3 * y)
+    }
+    for k in 0..4 {
+        let mean = ideal[k].fold(0.0, { a, v => a + v }) / n.to_f64()
+        for l in 0..n { ideal[k][l] -= mean }
+    }
+    let like: Vec<f64> = []
+    for k in 0..4 {
+        for s in 0..4 { like.push(likeness(ideal[k], m.maps[s * n..(s + 1) * n])) }
+    }
+    let best: Vec<u64> = [0, 1, 2, 3]
+    let most: f64 = -1.0
+    for code in 0..256 {
+        let who: Vec<u64> = [code / 64, code / 16 % 4, code / 4 % 4, code % 4]
+        let sum: f64 = 0.0
+        let twice = false
+        for k in 0..4 {
+            sum += like[k * 4 + who[k]].abs()
+            for j in 0..k { if who[j] == who[k] { twice = true } }
+        }
+        if !twice && sum > most {
+            most = sum
+            best = who.clone()
+        }
+    }
+    let maps: Vec<f64> = []
+    for k in 0..4 {
+        for v in m.maps[best[k] * n..(best[k] + 1) * n] { maps.push(if like[k * 4 + best[k]] < 0.0 { 0.0 - v } else { v }) }
+    }
+    if m.shares.len() == 4 { m.shares = [m.shares[k] for k in best] }
+    m.maps = move maps
+    true
+}
+
+/// Which state each moment of one uninterrupted stretch belongs to. What lasts fewer than `least` samples goes to its neighbours, parted where that fits best.
+pub fn Microstates.followed(m: Microstates, x: Vec<Vec<f64>>, least: u64) -> Vec<u32> {
+    let all = patterns(x)
+    let n = all.len() / std.num.max(m.lines, 1)
+    let count = m.count()
+    let out: Vec<u32> = Vec.with_capacity(n)
+    let like: Vec<f32> = Vec.with_capacity(n * count)
+    for i in 0..n {
+        let best: u64 = 0
+        let most: f64 = -1.0
+        for k in 0..count {
+            let v = likeness(m.maps[k * m.lines..(k + 1) * m.lines], all[i * m.lines..(i + 1) * m.lines]).abs()
+            like.push(v.to_f32())
+            if v > most {
+                most = v
+                best = k
+            }
+        }
+        out.push(best.to_u32())
+    }
+    for long in 1..std.num.max(least, 1) {
+        let a: u64 = 0
+        while a < n {
+            let b = a + 1
+            while b < n && out[b] == out[a] { b += 1 }
+            if b - a <= long && b - a < n {
+                let left = if a > 0 { out[a - 1] } else { out[b] }
+                let right = if b < n { out[b] } else { left }
+                // Up to `cut` it goes to the one before, from there on to the one after.
+                let cut = a
+                let best: f64 = 0.0
+                let sum: f64 = 0.0
+                for i in a..b {
+                    sum += (like[i * count + left.to_u64()] - like[i * count + right.to_u64()]).to_f64()
+                    if sum > best {
+                        best = sum
+                        cut = i + 1
+                    }
+                }
+                for i in a..b { out[i] = if i < cut { left } else { right } }
+                // The one after has grown and is looked at from where it begins now.
+                a = cut
+                if cut == b || (a > 0 && out[a] == out[a - 1]) {
+                    a = b
+                    while a < n && out[a] == out[a - 1] { a += 1 }
+                }
+                continue
+            }
+            a = b
+        }
+    }
+    out
+}
+
+/// What the states did over some stretches of time.
+pub struct Stays {
+    /// Samples in each state.
+    pub samples: Vec<u64>
+    /// How often each began, and of those that neither an end nor a pause cut short how many there were and how long they were together.
+    pub times: Vec<u64>
+    pub whole: Vec<u64>
+    pub whole_samples: Vec<u64>
+    /// Squares of the patterns that each explains, and those of all patterns.
+    pub squares: Vec<f64>
+    pub all: f64
+}
+
+pub fn no_stays(states: u64) -> Stays { Stays { samples: Vec.filled(states, 0), times: Vec.filled(states, 0), whole: Vec.filled(states, 0), whole_samples: Vec.filled(states, 0), squares: Vec.filled(states, 0.0), all: 0.0 } }
+
+/// Take in what these moments, and the states that `followed` gave them, have in common.
+pub fn Stays.explain(mut s: Stays, m: Microstates, x: Vec<Vec<f64>>, states: [u32]) {
+    let all = patterns(x)
+    for i in 0..states.len() {
+        let k = states[i].to_u64()
+        let one = all[i * m.lines..(i + 1) * m.lines]
+        let a = dot(m.maps[k * m.lines..(k + 1) * m.lines], one)
+        s.squares[k] += a * a
+        s.all += dot(one, one)
+    }
+}
+
+/// The share of the time in one state in percent, its mean length in milliseconds and how often it begins in a second.
+pub fn Stays.told(s: Stays, k: u64, rate: f64) -> (f64, f64, f64) {
+    let all = s.samples.fold(0, { a, v => a + v }).to_f64()
+    if all == 0.0 { return (std.f64.NAN, std.f64.NAN, std.f64.NAN) }
+    (100.0 * s.samples[k].to_f64() / all, if s.whole[k] > 0 { 1000.0 * s.whole_samples[k].to_f64() / s.whole[k].to_f64() / rate } else { std.f64.NAN }, s.times[k].to_f64() / all * rate)
+}
+
+/// Take in how the states follow each other in one uninterrupted stretch.
+pub fn Stays.count(mut s: Stays, states: [u32]) {
+    let n = states.len()
+    let a: u64 = 0
+    while a < n {
+        let b = a + 1
+        while b < n && states[b] == states[a] { b += 1 }
+        let k = states[a].to_u64()
+        s.samples[k] += b - a
+        s.times[k] += 1
+        if a > 0 && b < n {
+            s.whole[k] += 1
+            s.whole_samples[k] += b - a
+        }
+        a = b
+    }
+}
+
+/// Colours that also people who don't tell red from green can tell apart; the letters say the same.
+const STATE_COLOURS: [str; 8] = ["#0072b2", "#e69f00", "#009e73", "#cc79a7", "#d55e00", "#56b4e9", "#8a7f00", "#777777"]
+
+/// The first moments of a recording, for a look at how the states follow each other.
+pub struct Strip {
+    pub from: f64
+    pub rate: f64
+    /// How far the voltages are apart over the head: their standard deviation.
+    pub power: Vec<f64>
+    pub states: Vec<u32>
+}
+
+/// How far the voltages are apart over the head at each moment, as a standard deviation.
+pub fn field_power(x: Vec<Vec<f64>>) -> Vec<f64> {
+    let lines = x.len()
+    let all = patterns(x)
+    [(dot(all[i * lines..(i + 1) * lines], all[i * lines..(i + 1) * lines]) / lines.to_f64()).sqrt() for i in 0..all.len() / std.num.max(lines, 1)]
+}
+
+/// The maps in a row, below them what each state did in each part of the recording, and some seconds of how they follow each other.
+pub fn states_picture(m: Microstates, labels: Vec<str>, names: Vec<str>, at: Vec<Option<(f64, f64, f64)>>, parts: Vec<(str, Stays)>, rate: f64, unit: str, strip: Strip) -> str fails { Bad } {
+    let count = m.count()
+    let map = 170.0
+    let named = parts.any({ p => p.0.len() > 0 })
+    let left = if named { 130.0 } else { 86.0 }
+    let full = std.f64.max(left + count.to_f64() * map + 14.0, 780.0)
+    let limit: f64 = 0.0
+    for v in m.maps { limit = std.f64.max(limit, v.abs()) }
+    let rows = 208.0
+    let head = 20.0
+    let under = rows + head + parts.len().to_f64() * 66.0 + 18.0
+    let tall = 90.0
+    let base = under + 16.0 + tall
+    let o = std.bytes.Bytes.new()
+    o.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"${px(full)}\" height=\"${px(base + 40.0)}\" font-family=\"sans-serif\" font-size=\"12\" fill=\"#1b1e23\"><rect width=\"100%\" height=\"100%\" fill=\"#fff\"/>\n")
+    for k in 0..count {
+        let how = Map { title: "", unit: "", power: false, low: 0.0 - limit, high: limit, size: 160 }
+        let picture = sensor_topography(m.maps[k * m.lines..(k + 1) * m.lines], names, at, false, how)?
+        let x = left + k.to_f64() * map
+        o.push_str("<text x=\"${px(x + 80.0)}\" y=\"20\" font-size=\"15\" font-weight=\"bold\" text-anchor=\"middle\">${escaped(labels[k])}</text><rect x=\"${px(x + 60.0)}\" y=\"26\" width=\"40\" height=\"5\" fill=\"${STATE_COLOURS[k % 8]}\"/>\n")
+        o.push_str(picture.replace("<svg xmlns=\"http://www.w3.org/2000/svg\"", "<svg x=\"${px(x)}\" y=\"34\""))
+    }
+    for p in 0..parts.len() {
+        let y = rows + head + p.to_f64() * 66.0
+        o.push_str("<path d=\"M10 ${px(y - 14.0)}H${px(full - 10.0)}\" stroke=\"#d5d9df\"/>")
+        if named { o.push_str("<text x=\"10\" y=\"${px(y + 4.0)}\" font-weight=\"bold\">${escaped(if parts[p].0.len() > 18 { "${parts[p].0[0..std.text.floor_char_boundary(parts[p].0, 17)]}…" } else { parts[p].0.clone() })}</text>") }
+        if !named { o.push_str("<text x=\"10\" y=\"${px(y + 4.0)}\" fill=\"#5d636d\">of the time</text><text x=\"10\" y=\"${px(y + 21.0)}\" fill=\"#5d636d\">mean length</text><text x=\"10\" y=\"${px(y + 38.0)}\" fill=\"#5d636d\">how often</text>") }
+        o.push_str("<g text-anchor=\"middle\">")
+        for k in 0..count {
+            let x = px(left + k.to_f64() * map + 80.0)
+            let (share, long, often): (f64, f64, f64) = parts[p].1.told(k, rate)
+            o.push_str("<text x=\"$x\" y=\"${px(y + 4.0)}\">${brief(share)} %</text><text x=\"$x\" y=\"${px(y + 21.0)}\">${if long.is_finite() { "${long.round().to_u64()} ms" } else { "" }}</text><text x=\"$x\" y=\"${px(y + 38.0)}\">${brief(often)} per second</text>")
+        }
+        o.push_str("</g>\n")
+    }
+    let n = strip.states.len()
+    if n > 1 {
+        let wide = full - left - 14.0
+        let top: f64 = 0.0
+        for v in strip.power { top = std.f64.max(top, v) }
+        if !(top > 0.0) { top = 1.0 }
+        o.push_str("<text x=\"${px(left - 8.0)}\" y=\"${px(under + 24.0)}\" text-anchor=\"end\">${brief(top)} ${escaped(unit)}</text><text x=\"${px(left - 8.0)}\" y=\"${px(base)}\" text-anchor=\"end\">0</text>\n")
+        let a: u64 = 0
+        while a < n {
+            let b = a + 1
+            while b < n && strip.states[b] == strip.states[a] { b += 1 }
+            let k = strip.states[a].to_u64()
+            let last = std.num.min(b, n - 1)
+            o.push_str("<path fill=\"${STATE_COLOURS[k % 8]}\" d=\"M${px(left + a.to_f64() / (n - 1).to_f64() * wide)} ${px(base)}")
+            for i in a..last + 1 { o.push_str("L${px(left + i.to_f64() / (n - 1).to_f64() * wide)} ${px(base - strip.power[i] / top * tall)}") }
+            o.push_str("V${px(base)}Z\"><title>${escaped(labels[k])}</title></path>")
+            if (last - a).to_f64() / (n - 1).to_f64() * wide > 11.0 { o.push_str("<text x=\"${px(left + (a + last).to_f64() / 2.0 / (n - 1).to_f64() * wide)}\" y=\"${px(base + 13.0)}\" font-size=\"10\" text-anchor=\"middle\">${escaped(labels[k])}</text>") }
+            a = b
+        }
+        o.push_str("\n<text x=\"${px(left)}\" y=\"${px(base + 31.0)}\" fill=\"#5d636d\">${brief((n - 1).to_f64() / strip.rate)} seconds from ${clock(strip.from)}: how far the voltages are apart over the head, and the state</text>\n")
+    }
+    o.push_str("</svg>\n")
+    o.to_str() ?? ""
+}

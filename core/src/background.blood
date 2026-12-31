@@ -339,7 +339,6 @@ pub fn hilly(all: Vec<Hilly>, unit: str) -> str fails { Bad } {
         // Between the background and what line and hills make together.
         let axis = (bottom, top, head, t)
         let shape = std.bytes.Bytes.new()
-        let under = std.bytes.Bytes.new()
         let line = std.bytes.Bytes.new()
         let p: Vec<f64> = []
         for q in h.back.hills {

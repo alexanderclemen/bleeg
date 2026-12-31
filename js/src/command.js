@@ -49,6 +49,7 @@ const TASKS = {
   timefreq: { fields: ['span', 'around', 'epoch'], save: ['csv'], about: 'Shows the strength of all frequencies over time, or how it changes around an annotation.' },
   connect: { fields: ['span', 'around', 'epoch'], save: ['csv'], about: 'Finds channels that go together with a delay, beyond luck and beyond what spreads through the head. It takes a few minutes of recording to find much.' },
   decode: { fields: ['around', 'versus', 'epoch', 'band'], save: ['csv'], about: 'Finds out whether single trials tell two annotations apart, and when. It takes ten trials of each, better thirty or more.' },
+  microstates: { fields: ['span'], save: ['csv'], about: 'Finds the four patterns over the head that take turns at rest, each for a moment. It takes 8 or more electrodes, better 20, and a minute or more without blinks.' },
   sleep: { fields: [], save: ['csv', 'edf'], about: 'Gives every half minute of a whole night its stage. It picks the channels by their names. No replacement for an expert.' },
   repair: { fields: [], save: ['csv', 'copy'], about: 'Tells which electrodes on the head look broken. The copy has them made up from the others.' },
 };

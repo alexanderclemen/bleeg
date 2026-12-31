@@ -44,7 +44,7 @@ Click a picture for its axes, numbers and script. All [ten worked examples](exam
 | | |
 |---|---|
 | **Reads** | EDF, EDF+, BDF, BrainVision, EEGLAB, and MEG as FIF or CTF |
-| **Analyses** | spectra, averages, statistics, head maps, time-frequency maps, ICA, rhythms apart from the background, connections, decoding, stages of sleep |
+| **Analyses** | spectra, averages, statistics, head maps, time-frequency maps, ICA, rhythms apart from the background, connections, decoding, microstates, stages of sleep |
 | **Cleans** | filters, references, broken electrodes, blinks, and the person's name in EDF and BDF |
 
 In the viewer all of these are under **Analyse**. The [command line](docs/BLOOD.md#the-command-line) has the same with more to choose, and tests over people.

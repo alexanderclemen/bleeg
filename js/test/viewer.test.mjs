@@ -499,6 +499,7 @@ test('more analyses run in the page and can be saved', async () => {
   await command(p, 'rhythms', { span: 'page' }); await drawn(p);
   await command(p, 'timefreq', { around: 'at a' }); await drawn(p);
   await command(p, 'connect', { around: '', span: 'all' }); await drawn(p);
+  assert.match(await command(p, 'microstates'), /4 states explain/); await drawn(p);
   await command(p, 'repair');
   assert.equal(await p.locator('#table tbody tr').count(), HEADS.length);
   assert.match(await command(p, 'sleep'), /\w/);

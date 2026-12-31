@@ -18,6 +18,7 @@ The scripts are in [`tests`](../tests); each fails when the tools disagree.
 | Connections: squared wPLI, delayed and ordinary coherence | MNE-Connectivity | 1e-8 |
 | Connections found in 100 made-up recordings without any, at p < 0.05 | | 3 (wPLI), 1 (delayed coherence) |
 | Rhythms and background, 960 spectra: slope, middle, height | specparam | mostly 0.00003 and less; more where hills overlap |
+| Microstates in 16 recordings: maps; share of time; explained | pycrostates, given the same filtered voltages | the same maps in 15; 1 point; 0.6 points |
 | Decoding from voltages, 12 people, every moment | scikit-learn, step by step | rounding |
 | Decoding from rhythms, 12 people | tangent space of pyRiemann with scikit-learn's LDA | right in 72.8 and 73.4 % of pairs |
 | Decoding of 200 made-up event lists over rest, at p < 0.05 | | 9 (voltages), 11 (rhythm) found something |
@@ -147,6 +148,7 @@ Repeat it with [`bench/compare.py`](../bench/compare.py). EDFbrowser and EEGLAB 
 | Maps of the head | yes | yes | no | no |
 | Connections between electrodes | yes, three measures with a test | yes, many more, in MNE-Connectivity | no | no |
 | Rhythms apart from the background | yes | in specparam | no | no |
+| Microstates | yes | in pycrostates | no | no |
 | Decoding from single trials | yes | with scikit-learn | no | no |
 | Stages of sleep | yes | in YASA | no | no |
 | Time-frequency maps | yes, Morlet wavelets | yes, more methods | no | no |
@@ -198,6 +200,9 @@ single electrode as reference is part of every channel. Two sources with a stead
 
 **Rhythms and background.** The background is a straight line; one that bends (a knee), as often inside the skull or over a range beyond 40 Hz, isn't fitted, so look at the picture. Where hills overlap, several ways to
 take them apart fit about as well: of 960 channels, the same rhythms came out as in specparam but for 28 of 2651, with middles that differ by more than 1.6 Hz in 1 % of them. Muscles make the line flatter. Rhythms aren't followed over time.
+
+**Microstates.** Every recording gets as many patterns as asked for, whether it has them or not. In one of the 16 recordings four patterns explained only a fifth, and there each search and each program finds others; a note says so. The mean length depends on how short
+states are smoothed away: `microstates` takes the shortest first, pycrostates goes from left to right and gets 13 ms more on average, so compare lengths only within one program. The filter matters as well. There is no test of which state follows which, and no maps over a group of people.
 
 **Decoding.** It says that the signal differs, not what in the brain does: eye movements, muscles and the time in the recording tell events apart as well. Every person is learned from anew; what was learned from one isn't used for another. There are two events at a time, and
 no maps of what it learned; look at `average` and `effect` for those. The mean of all trials to which `--power` compares each takes in those that are judged, though not their events.

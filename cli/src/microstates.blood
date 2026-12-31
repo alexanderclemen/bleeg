@@ -1,0 +1,178 @@
+namespace bleeg_cli
+
+// Microstates: a table with a row per state, or a picture.
+
+/// Seconds that are read at once, and around them, so that the states at their ends don't depend on where they end.
+const STATES_LOAD: f64 = 60.0
+const STATES_ROOM: f64 = 1.0
+/// So many strong moments are enough for the search; of more, every second one is left out until they fit.
+const STRONG: u64 = 10000
+/// Searches with different starts, of which the best counts.
+const SEARCHES: u64 = 100
+/// A state that holds for less than this is taken for noise.
+const SHORTEST: f64 = 0.03
+
+/// Labels and maps from a table that this command wrote, for these channels.
+priv fn known_states(path: str, names: Vec<str>) -> (Vec<str>, bleeg.Microstates) needs { std.sys.Fs } fails { Wrong } {
+    length(path)?
+    let body = std.sys.Fs.read_text(path) catch { _ => fail Wrong { why: "could not read $path as a table" } }
+    let t = fields(body)
+    if t.len() < 2 || t.any({ row => row.len() != t[0].len() }) { fail Wrong { why: "$path is not a table that microstates wrote" } }
+    let state = where_is(t[0], "state") ?? fail Wrong { why: "$path is not a table that microstates wrote" }
+    let columns: Vec<u64> = []
+    for n in names { columns.push(where_is(t[0], n) ?? fail Wrong { why: "$path has no channel $n; choose those that it has with --channels" }) }
+    let labels: Vec<str> = []
+    let maps: Vec<f64> = []
+    for r in 1..t.len() {
+        if labels.contains(t[r][state]) { continue }
+        labels.push(t[r][state].clone())
+        let one: Vec<f64> = [value_in(t[r][c]) for c in columns]
+        let mean = one.fold(0.0, { a, v => a + v }) / one.len().to_f64()
+        let size = one.fold(0.0, { a, v => a + (v - mean) * (v - mean) }).sqrt()
+        if !size.is_finite() || !(size > 0.0) { fail Wrong { why: "$path has no map for state ${t[r][state]}" } }
+        for v in one { maps.push((v - mean) / size) }
+    }
+    if labels.len() > 8 { fail Wrong { why: "$path has more than 8 states" } }
+    (labels, bleeg.Microstates { lines: names.len(), maps: maps, explained: 0.0 })
+}
+
+fn microstates(path: str, to: str, file: Opened, chosen: bleeg.Montage, given: Options) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let o = given.clone()
+    let r = file.r.clone()
+    let table = std.text.ascii_lower_str(to).ends_with(".csv")
+    let m = chosen.clone()
+    if o.montage.len() > 0 || m.traces.any({ t => t.minus != bleeg.NOTHING }) { fail Wrong { why: "microstates need single electrodes, not differences between two" } }
+    // What isn't on the head, such as the eyes, has no part in a pattern over it.
+    let lost: Vec<str> = []
+    let on_head: Vec<bleeg.Trace> = []
+    let at: Vec<Option<(f64, f64, f64)>> = []
+    let guess = bleeg.places([r.trace_name(t) for t in m.traces])
+    for i in 0..m.traces.len() {
+        let p = r.channels[m.traces[i].plus.to_u64()].place ?? guess[i] ?? {
+            lost.push(r.trace_name(m.traces[i]))
+            continue
+        }
+        at.push(.Some(p))
+        on_head.push(m.traces[i].clone())
+    }
+    if lost.len() > 0 && on_head.len() >= 8 {
+        tell("left out, because it isn't known where on the head: ${lost[0]}${if lost.len() > 1 { " and ${lost.len() - 1} more" } else { "" }}")
+        m.traces = on_head
+    } else if lost.len() > 0 {
+        if !table { fail Wrong { why: "it isn't known where ${lost[0]}${if lost.len() > 1 { " and ${lost.len() - 1} more" } else { "" }} sits on the head, and without that there are no maps; write a table (.csv)" } }
+        at = [.None for _ in m.traces]
+    }
+    let c = m.traces[0].plus.to_u64()
+    let lines = m.traces.len()
+    if lines < 8 { fail Wrong { why: "$lines channels are too few to tell patterns over the head apart; it takes 8, and 20 or more are better" } }
+    for t in m.traces {
+        if r.channels[t.plus.to_u64()].count != r.channels[c].count { fail Wrong { why: "these channels have different sample rates; choose some of one rate with --channels" } }
+    }
+    let unit = shared(r, m)?
+    if m.traces.any({ t => r.trace_kind(t) is .Gradient }) { fail Wrong { why: "the two gradiometers at one place make no pattern that could turn around; choose the magnetometers or the electrodes with --channels" } }
+    let rate = r.rate(c)
+    if o.look.low >= rate / 2.0 { fail Wrong { why: "$rate samples per second show nothing above ${rate / 2.0} Hz" } }
+    if rate < 2.0 * o.look.high { fail Wrong { why: "$rate samples per second are too few for ${o.look.high} Hz; choose a lower --high" } }
+    let names: Vec<str> = [r.trace_name(t) for t in m.traces]
+    let all = parts(path, file, o)?
+    // Every uninterrupted stretch in pieces.
+    let load = std.num.max((STATES_LOAD * rate).to_u64(), 1)
+    let room = (STATES_ROOM * rate).to_u64()
+    let labels: Vec<str> = []
+    let best = bleeg.Microstates { lines: lines, maps: [], explained: 0.0 }
+    if o.maps.len() > 0 {
+        let (l, b): (Vec<str>, bleeg.Microstates) = known_states(o.maps, names)?
+        labels = l.clone()
+        best = b.clone()
+    } else {
+        let strong: Vec<f64> = []
+        let every: u64 = 1
+        let seen: u64 = 0
+        for p in all {
+            for (start, end) in p.spans {
+                for (from, until) in r.split(start, end) {
+                    let a = r.sample_at(c, from)
+                    let stop = r.sample_at(c, until)
+                    while a < stop {
+                        let b = std.num.min(a + load, stop)
+                        let got = bleeg.strong_patterns(values(path, r, m, a.to_f64() / rate, b.to_f64() / rate, o.look)?)
+                        for i in 0..got.len() / lines {
+                            if seen % every == 0 {
+                                for v in got[i * lines..(i + 1) * lines] { strong.push(v) }
+                                if strong.len() / lines >= 2 * STRONG {
+                                    let half: Vec<f64> = Vec.with_capacity(strong.len())
+                                    for k in 0..STRONG {
+                                        for v in strong[2 * k * lines..(2 * k + 1) * lines] { half.push(v) }
+                                    }
+                                    strong = half
+                                    every *= 2
+                                }
+                            }
+                            seen += 1
+                        }
+                        a = b
+                    }
+                }
+            }
+        }
+        if strong.len() / lines < 20 * o.states { fail Wrong { why: "this part is too short, or has no signal: only ${strong.len() / lines} moments with a strong pattern, and it takes at least ${20 * o.states}" } }
+        let tries: Vec<u64> = [o.seed * 1000003 + i for i in 0..SEARCHES]
+        let found = std.tasks.par_map_dynamic(tries, 1, { s => bleeg.microstates(strong, lines, o.states, s) catch { _ => bleeg.Microstates { lines: lines, maps: [], explained: -1.0 } } })
+        best = found[0].clone()
+        for f in found { if f.explained > best.explained { best = f.clone() } }
+        if best.maps.len() == 0 { fail wrong(bleeg.Bad.Flat) }
+        if best.ordered(at) { labels = ["A", "B", "C", "D"] } else { for k in 0..o.states { labels.push("${k + 1}") } }
+    }
+    let count = best.count()
+    let out = std.bytes.Bytes.new()
+    out.push_str("during,from,to,state,time (%),mean length (ms),per second,explained (%)")
+    for n in names { out.push_str(",${cell(n)}") }
+    out.push_str("\n")
+    let did: Vec<(str, bleeg.Stays)> = []
+    let strip = bleeg.Strip { from: 0.0, rate: rate, power: [], states: [] }
+    for p in all {
+        let s = bleeg.no_stays(count)
+        for (start, end) in p.spans {
+            for (from, until) in r.split(start, end) {
+                let first = r.sample_at(c, from)
+                let stop = r.sample_at(c, until)
+                let whole: Vec<u32> = Vec.with_capacity(stop - std.num.min(first, stop))
+                let a = first
+                while a < stop {
+                    let b = std.num.min(a + load, stop)
+                    let before = std.num.min(room, a - first)
+                    let after = std.num.min(room, stop - b)
+                    let x = values(path, r, m, (a - before).to_f64() / rate, (b + after).to_f64() / rate, o.look)?
+                    let got = best.followed(x, (SHORTEST * rate).ceil().to_u64())
+                    if got.len() < before + (b - a) { fail wrong(bleeg.Bad.BadShape) }
+                    s.explain(best, x, got[before..before + (b - a)])
+                    for v in got[before..before + (b - a)] { whole.push(v) }
+                    if strip.states.len() == 0 && !table {
+                        let n = std.num.min((4.0 * rate).to_u64() + 1, b - a)
+                        strip = bleeg.Strip { from: a.to_f64() / rate, rate: rate, power: bleeg.field_power([l[0..n].to_vec() for l in x]), states: got[0..n].to_vec() }
+                    }
+                    a = b
+                }
+                s.count(whole)
+            }
+        }
+        if s.samples.all({ n => n == 0 }) { continue }
+        for k in 0..count {
+            let (share, long, often): (f64, f64, f64) = s.told(k, rate)
+            out.push_str("${cell(p.during)},${p.from},${p.to},${cell(labels[k])},$share,${if long.is_finite() { "$long" } else { "" }},$often,${if s.all > 0.0 { 100.0 * s.squares[k] / s.all } else { 0.0 }}")
+            for v in best.maps[k * lines..(k + 1) * lines] { out.push_str(",$v") }
+            out.push_str("\n")
+        }
+        let title = if p.during.len() > 0 { p.during.clone() } else if o.every > 0.0 { bleeg.clock(p.from) } else { "" }
+        let sum = s.squares.fold(0.0, { a, v => a + v })
+        tell("${if title.len() > 0 { "$title: " } else { "" }}these $count states explain ${bleeg.brief(100.0 * sum / std.f64.max(s.all, 1e-300))} % of the patterns over the head${if sum < 0.5 * s.all { "; that is little, as when muscles or a loose electrode drown the brain, so another --seed can find other maps" } else { "" }}")
+        did.push((title, s))
+    }
+    if did.len() == 0 { fail Wrong { why: "there is nothing in this part" } }
+    if table {
+        save(to, std.bytes.Bytes.into_vec(move out))?
+        return
+    }
+    if did.len() > 40 { fail Wrong { why: "a picture of ${did.len()} parts would be too full; write a table (.csv), or take a longer --every" } }
+    save(to, std.bytes.of_str(bleeg.states_picture(best, labels, names, at, did, rate, unit, strip) catch { e => fail wrong(e) }))?
+}
