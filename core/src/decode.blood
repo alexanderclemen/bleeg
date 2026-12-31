@@ -179,7 +179,7 @@ priv fn answers(u: Vec<f64>, v: Vec<f64>, a: u64, b: u64, wide: u64) -> Vec<f64>
 }
 
 /// A symmetric matrix as a triangle times its transpose (Cholesky): rows of the triangle, and in the upper half its columns.
-priv fn triangle(mut m: Vec<f64>, k: u64) {
+fn triangle(mut m: Vec<f64>, k: u64) {
     for i in 0..k {
         for j in 0..i {
             let y = (m[i * k + j] - dot(m[i * k..i * k + j], m[j * k..j * k + j])) / m[j * k + j]
@@ -192,7 +192,7 @@ priv fn triangle(mut m: Vec<f64>, k: u64) {
     }
 }
 
-priv fn solved(m: Vec<f64>, k: u64, mut x: Vec<f64>) {
+fn solved(m: Vec<f64>, k: u64, mut x: Vec<f64>) {
     for i in 0..k { x[i] = (x[i] - dot(m[i * k..i * k + i], x[0..i])) / m[i * k + i] }
     let i = k
     while i > 0 {

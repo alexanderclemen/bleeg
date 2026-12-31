@@ -1,0 +1,421 @@
+namespace bleeg
+
+// How the brain follows something that goes on, such as the loudness of speech: the response to it at every delay (temporal response
+// function), by a ridge regression of each channel on the shifted signal, and how well that predicts recordings it hasn't seen.
+
+/// How strongly the weights are held back, per sample, from which held-out data choose. Beyond these they only shrink, or ripple from delay to delay.
+const RIDGES: [f64; 5] = [0.001, 0.01, 0.1, 1.0, 10.0]
+const TENTHS: u64 = 10
+
+pub struct Follow {
+    /// Lines × signals × delays: what one standard deviation of the signal adds, in the unit of the line.
+    pub weights: Vec<f64>
+    /// For every line the correlation of the prediction with parts that it wasn't learned from, the mean over these parts.
+    pub fit: Vec<f64>
+    /// How often luck fits any line as well, by turning each part of the recording around in time. NaN without `shuffles`.
+    pub p: Vec<f64>
+    /// The ridge in use.
+    pub ridge: f64
+    pub parts: u64
+}
+
+/// What a part of the recording adds to the sums of the regression.
+struct FollowPart {
+    /// Which tenth is left out together with it.
+    fold: u64
+    from: u64
+    to: u64
+}
+
+/// Cut stretches into parts of about a tenth of the whole, and say which are left out together. Those too short to hold the delays four times are dropped.
+priv fn follow_parts(spans: Vec<(u64, u64)>, least: u64) -> Vec<FollowPart> {
+    let good = spans.filter { s => s.1 >= s.0 + least }
+    let total = good.fold(0u64, { sum, s => sum + s.1 - s.0 })
+    let out: Vec<FollowPart> = []
+    let before: u64 = 0
+    for (a, b) in good {
+        let n = b - a
+        let k = std.num.max(std.num.min((n * TENTHS + total / 2) / total, n / least), 1)
+        for i in 0..k {
+            let from = a + n * i / k
+            let to = a + n * (i + 1) / k
+            out.push(FollowPart { fold: std.num.min((before + (from + to) / 2 - a) * TENTHS / total, TENTHS - 1), from, to })
+        }
+        before += n
+    }
+    out
+}
+
+/// Sums over one fold. The products of the shifted signals are the same for every line.
+struct FollowSums {
+    n: f64
+    square: Vec<f64>
+    sum: Vec<f64>
+}
+
+/// A sample, or 0 where there is none.
+priv fn inside(x: [f64], t: i64) -> f64 { if t < 0 || t >= x.len().to_i64() { 0.0 } else { x[t.to_u64()] } }
+
+/// The products of all shifted signals over one part, outside of which they are 0. Only the first row and column of a block are summed up; the
+/// others follow from their neighbours, because a shift loses one sample at the end and gains one at the start.
+priv fn shifted_squares(x: Vec<Vec<f64>>, p: FollowPart, first: i64, lags: u64, mut to: FollowSums) {
+    let n = (p.to - p.from).to_i64()
+    let k = x.len() * lags
+    for f in 0..x.len() {
+        let a = x[f][p.from..p.to]
+        for l in 0..lags {
+            let d = first + l.to_i64()
+            // Sample t of the shifted signal is number t - d.
+            let u = std.num.max(0 - d, 0)
+            let v = std.num.min(n - d, n)
+            let s = 0.0
+            for t in u..v { s += a[t.to_u64()] }
+            to.sum[f * lags + l] += s
+        }
+        for g in 0..f + 1 {
+            let b = x[g][p.from..p.to]
+            let block: Vec<f64> = Vec.filled(lags * lags, 0.0)
+            for q in 0..2 * lags - 1 {
+                let (i, j) = if q < lags { (0u64, q) } else { (q - lags + 1, 0u64) }
+                let di = first + i.to_i64()
+                let dj = first + j.to_i64()
+                // Sum over t of a[t - di] b[t - dj].
+                let u = std.num.max(std.num.max(di, dj), 0)
+                let v = std.num.min(std.num.min(n + di, n + dj), n)
+                block[i * lags + j] = if v > u { dot(a[(u - di).to_u64()..(v - di).to_u64()], b[(u - dj).to_u64()..(v - dj).to_u64()]) } else { 0.0 }
+            }
+            for i in 1..lags {
+                let di = first + i.to_i64() - 1
+                for j in 1..lags {
+                    let dj = first + j.to_i64() - 1
+                    block[i * lags + j] = block[(i - 1) * lags + j - 1] + inside(a, -1 - di) * inside(b, -1 - dj) - inside(a, n - 1 - di) * inside(b, n - 1 - dj)
+                }
+            }
+            for i in 0..lags {
+                for j in 0..lags {
+                    let r = f * lags + i
+                    let c = g * lags + j
+                    to.square[r * k + c] += block[i * lags + j]
+                    if f != g { to.square[c * k + r] += block[i * lags + j] }
+                }
+            }
+        }
+    }
+    to.n += n.to_f64()
+}
+
+/// The products of the shifted signals with one line over one part.
+priv fn shifted_with(x: Vec<Vec<f64>>, y: [f64], p: FollowPart, first: i64, lags: u64, mut to: [f64]) {
+    let n = (p.to - p.from).to_i64()
+    for f in 0..x.len() {
+        for l in 0..lags {
+            let d = first + l.to_i64()
+            let u = std.num.max(d, 0)
+            let v = std.num.min(n + d, n)
+            to[f * lags + l] += dot(x[f][p.from + (u - d).to_u64()..p.from + (v - d).to_u64()], y[p.from + u.to_u64()..p.from + v.to_u64()])
+        }
+    }
+}
+
+/// The spectrum of a signal over one part, with as much silence behind it.
+priv fn part_spectrum(w: Long, x: [f64]) -> (Vec<f32>, Vec<f32>) {
+    let t = w.clone()
+    for i in 0..t.n {
+        t.re[i] = if i < x.len() { x[i].to_f32() } else { 0.0f32 }
+        t.im[i] = 0.0f32
+    }
+    t.go(false)
+    (t.re, t.im)
+}
+
+/// What stays the same for all lines.
+struct FollowPlan {
+    k: u64
+    lags: u64
+    folds: u64
+    count: Vec<f64>
+    sums: Vec<Vec<f64>>
+    /// For every fold the squares around their means.
+    centred: Vec<Vec<f64>>
+    ridges: Vec<f64>
+    /// The triangles for each ridge and fold left out, and at the end for each ridge with all.
+    solvers: Vec<Vec<f64>>
+}
+
+/// How well a line is predicted in the parts left out, for each ridge: the mean correlation. `b` are its products with the shifted signals for each fold.
+priv fn FollowPlan.fits(q: FollowPlan, b: Vec<f64>, sum: Vec<f64>, square: Vec<f64>, mut row: Vec<f64>) -> Vec<f64> {
+    let k = q.k
+    let all: Vec<f64> = Vec.filled(k, 0.0)
+    for f in 0..q.folds {
+        for i in 0..k { all[i] += b[f * k + i] }
+    }
+    let out: Vec<f64> = []
+    for g in 0..q.ridges.len() {
+        let mean = 0.0
+        for f in 0..q.folds {
+            for i in 0..k { row[i] = all[i] - b[f * k + i] }
+            solved(q.solvers[g * (q.folds + 1) + f], k, mut row)
+            let together = dot(row, b[f * k..(f + 1) * k]) - dot(row, q.sums[f]) * sum[f] / q.count[f]
+            let own = 0.0
+            for i in 0..k { own += row[i] * dot(row, q.centred[f][i * k..(i + 1) * k]) }
+            let line = square[f] - sum[f] * sum[f] / q.count[f]
+            if own > 0.0 && line > 0.0 { mean += together / (own * line).sqrt() }
+        }
+        out.push(mean / q.folds.to_f64())
+    }
+    out
+}
+
+struct Followed {
+    /// For each ridge, first as measured and then for every shuffle.
+    fits: Vec<f64>
+    /// The products over all parts.
+    all: Vec<f64>
+}
+
+/// Which ridge predicts best in shuffle `s`, the mean over all lines.
+priv fn best_ridge(got: Vec<Followed>, many: u64, s: u64) -> u64 {
+    let means: Vec<f64> = [got.fold(0.0, { sum, one => sum + one.fits[s * many + g] / got.len().to_f64() }) for g in 0..many]
+    let top: u64 = 0
+    for g in 1..many {
+        if means[g] > means[top] { top = g }
+    }
+    top
+}
+
+/// Learn how lines × samples `y` follow signals × samples `x`, both at the same rate, over delays that start at `first` samples (below 0 the line goes
+/// before the signal). `spans` are the stretches that count. A `ridge` of 0 or less lets held-out parts choose one for all lines.
+pub fn follow(x: [f64], signals: u64, y: [f64], lines: u64, spans: Vec<(u64, u64)>, first: i64, lags: u64, ridge: f64, shuffles: u64, seed: u64) -> Follow needs { std.tasks.Tasks } fails { Bad } {
+    if signals == 0 || lines == 0 || lags == 0 || x.len() % signals != 0 || y.len() % lines != 0 || shuffles > 100000 { fail .BadShape }
+    let n = x.len() / signals
+    let k = signals * lags
+    let far = std.num.max(first.abs(), (first + lags.to_i64()).abs()).to_u64()
+    if y.len() / lines != n || lags > n || k > 4000 || far > n || !(ridge < 1e12) { fail .BadShape }
+    let end: u64 = 0
+    for (a, b) in spans {
+        if a < end || b < a || b > n { fail .BadShape }
+        end = b
+    }
+    let parts = follow_parts(spans, 4 * far + 8)
+    let used: Vec<bool> = Vec.filled(TENTHS, false)
+    for p in parts { used[p.fold] = true }
+    let names: Vec<u64> = [f for f in 0..TENTHS if used[f]]
+    let folds = names.len()
+    let total = parts.fold(0u64, { sum, p => sum + p.to - p.from })
+    if folds < 3 || total < 2 * k { fail .TooFew }
+    for p in mut parts {
+        let i: u64 = 0
+        while names[i] != p.fold { i += 1 }
+        p.fold = i
+    }
+
+    // The signals count in their standard deviations, so that one ridge fits all.
+    let own: Vec<Vec<f64>> = []
+    for s in 0..signals {
+        let v: Vec<f64> = x[s * n..(s + 1) * n].to_vec()
+        let mean = 0.0
+        for p in parts { for t in p.from..p.to { mean += v[t] / total.to_f64() } }
+        let square = 0.0
+        for p in parts { for t in p.from..p.to { square += (v[t] - mean) * (v[t] - mean) / total.to_f64() } }
+        if !square.is_finite() || square <= 0.000000000001 * mean * mean { fail .Flat }
+        let size = square.sqrt()
+        for t in 0..n { v[t] = (v[t] - mean) / size }
+        own.push(v)
+    }
+    let sums = std.tasks.par_map_dynamic([f for f in 0..folds], 1, { f =>
+        let s = FollowSums { n: 0.0, square: Vec.filled(k * k, 0.0), sum: Vec.filled(k, 0.0) }
+        for p in parts {
+            if p.fold == f { shifted_squares(own, p, first, lags, mut s) }
+        }
+        s
+    })
+    let whole: Vec<f64> = Vec.filled(k * k, 0.0)
+    for s in sums { for i in 0..k * k { whole[i] += s.square[i] } }
+    let ridges: Vec<f64> = if ridge > 0.0 { [ridge] } else { RIDGES.to_vec() }
+    let jobs: Vec<(u64, u64)> = []
+    for g in 0..ridges.len() { for f in 0..folds + 1 { jobs.push((g, f)) } }
+    let solvers = std.tasks.par_map_dynamic(jobs, 1, { j =>
+        let m = whole.clone()
+        let count = total.to_f64()
+        if j.1 < folds {
+            count -= sums[j.1].n
+            for i in 0..k * k { m[i] -= sums[j.1].square[i] }
+        }
+        for i in 0..k { m[i * k + i] += ridges[j.0] * count }
+        triangle(mut m, k)
+        m
+    })
+    let centred: Vec<Vec<f64>> = []
+    for s in sums {
+        let m = s.square.clone()
+        for i in 0..k { for j in 0..k { m[i * k + j] -= s.sum[i] * s.sum[j] / s.n } }
+        centred.push(m)
+    }
+    let plan = FollowPlan { k, lags, folds, count: [s.n for s in sums], sums: [s.sum.clone() for s in sums], centred, ridges: ridges.clone(), solvers }
+
+    // Where each part is turned to for every shuffle, the same for all lines, and at least twice the delays away.
+    let turns: Vec<u64> = []
+    let state = seed
+    for _ in 0..shuffles {
+        for p in parts {
+            let long = p.to - p.from
+            turns.push(2 * far + 1 + ((long - 4 * far - 2).to_f64() * random_unit(mut state)).to_u64())
+        }
+    }
+    let waves: Vec<Long> = []
+    let ahead: Vec<Vec<(Vec<f32>, Vec<f32>)>> = []
+    if shuffles > 0 {
+        for p in parts {
+            let size: u64 = 16
+            while size < 2 * (p.to - p.from) { size *= 2 }
+            let w = long_transform(size)
+            ahead.push([part_spectrum(w, v[p.from..p.to]) for v in own])
+            waves.push(w)
+        }
+    }
+    let got = std.tasks.par_map_dynamic([l for l in 0..lines], 1, { l => followed_line(plan, own, y[l * n..(l + 1) * n], parts, first, turns, waves, ahead) })
+    let out = Follow { weights: Vec.with_capacity(lines * k), fit: [], p: [], ridge: ridges[0], parts: folds }
+    for g in got {
+        for v in g.fits { if !v.is_finite() { fail .Flat } }
+    }
+    // One ridge for all lines, the one with the best mean. A shuffle chooses its own in the same way.
+    let g: u64 = 0
+    let tops: Vec<f64> = []
+    for s in 0..shuffles + 1 {
+        let at = best_ridge(got, ridges.len(), s)
+        let some: Vec<f64> = [one.fits[s * ridges.len() + at] for one in got]
+        if s == 0 {
+            g = at
+            out.fit = some
+        } else { tops.push(some.fold(-1.0, { a, b => std.f64.max(a, b) })) }
+    }
+    out.ridge = ridges[g]
+    for v in out.fit { out.p.push(if shuffles == 0 { std.f64.NAN } else { (1 + tops.filter({ t => t >= v }).len()).to_f64() / (1 + shuffles).to_f64() }) }
+    for one in got {
+        let w = one.all.clone()
+        solved(plan.solvers[g * (folds + 1) + folds], k, mut w)
+        for v in w { out.weights.push(v) }
+    }
+    out
+}
+
+priv fn followed_line(q: FollowPlan, x: Vec<Vec<f64>>, y: [f64], parts: Vec<FollowPart>, first: i64, turns: Vec<u64>, waves: Vec<Long>, ahead: Vec<Vec<(Vec<f32>, Vec<f32>)>>) -> Followed {
+    let k = q.k
+    let total = 0.0
+    let mean = 0.0
+    for p in parts {
+        for t in p.from..p.to { mean += y[t] }
+        total += (p.to - p.from).to_f64()
+    }
+    mean /= total
+    let line: Vec<f64> = [v - mean for v in y]
+    let b: Vec<f64> = Vec.filled(q.folds * k, 0.0)
+    let sum: Vec<f64> = Vec.filled(q.folds, 0.0)
+    let square = sum.clone()
+    for p in parts {
+        shifted_with(x, line, p, first, q.lags, mut b.items.slice_mut(p.fold * k, (p.fold + 1) * k))
+        for t in p.from..p.to { sum[p.fold] += line[t] }
+        square[p.fold] += dot(line[p.from..p.to], line[p.from..p.to])
+    }
+    let row: Vec<f64> = Vec.filled(k, 0.0)
+    let out = Followed { fits: q.fits(b, sum, square, mut row), all: Vec.filled(k, 0.0) }
+    for f in 0..q.folds {
+        for i in 0..k { out.all[i] += b[f * k + i] }
+    }
+    if turns.len() == 0 { return out }
+
+    // The products with the line turned around by any distance, all at once. The few samples that a delay moves past the end of a part come in again at its start.
+    let circles: Vec<Vec<f32>> = []
+    for i in 0..parts.len() {
+        let n = parts[i].to - parts[i].from
+        let (re, im) = part_spectrum(waves[i], line[parts[i].from..parts[i].to])
+        for s in 0..x.len() {
+            let w = waves[i].clone()
+            let (a, c): (Vec<f32>, Vec<f32>) = ahead[i][s].clone()
+            for j in 0..w.n {
+                w.re[j] = a[j] * re[j] + c[j] * im[j]
+                w.im[j] = a[j] * im[j] - c[j] * re[j]
+            }
+            w.go(true)
+            let all: Vec<f32> = Vec.with_capacity(n)
+            for d in 0..n { all.push((w.re[d] + (if d == 0 { 0.0f32 } else { w.re[w.n - n + d] })) / w.n.to_f32()) }
+            circles.push(all)
+        }
+    }
+    for s in 0..turns.len() / parts.len() {
+        for v in mut b { v = 0.0 }
+        for i in 0..parts.len() {
+            let n = (parts[i].to - parts[i].from).to_i64()
+            let turn = turns[s * parts.len() + i].to_i64() + first
+            for f in 0..x.len() {
+                for l in 0..q.lags {
+                    b[parts[i].fold * k + f * q.lags + l] += circles[i * x.len() + f][((turn + l.to_i64() + n) % n).to_u64()].to_f64()
+                }
+            }
+        }
+        for v in q.fits(b, sum, square, mut row) { out.fits.push(v) }
+    }
+    out
+}
+
+/// The response of every line at each delay, a panel for each signal, with the best fitted lines in colour; and a map of the fit when the places are known.
+pub fn Follow.page(f: Follow, signals: Vec<str>, names: Vec<str>, unit: str, at: Vec<Option<(f64, f64, f64)>>, first: i64, rate: f64, note: str) -> str fails { Bad } {
+    let lines = names.len()
+    if lines == 0 || signals.len() == 0 || f.fit.len() != lines || at.len() != lines { fail .BadShape }
+    let lags = f.weights.len() / lines / signals.len()
+    if lags < 2 { fail .BadShape }
+    let wide = 440.0
+    let tall = 290.0
+    let mapped = at.filter({ p => p.is_some() }).len() >= 3
+    let panels = signals.len() + (if mapped { 1u64 } else { 0u64 })
+    let across = std.num.min(panels, 3)
+    let rows = (panels + across - 1) / across
+    let order: Vec<u64> = [l for l in 0..lines]
+    order.sort_by { a, b => if f.fit[a] > f.fit[b] { .Less } else if f.fit[a] < f.fit[b] { .Greater } else { .Equal } }
+    let colours: [str; 3] = ["#c2132d", "#1f5fa8", "#1d7f4f"]
+    let o = std.bytes.Bytes.with_capacity(65536)
+    o.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"${px(std.f64.max(wide * across.to_f64() + 10.0, 600.0))}\" height=\"${px(tall * rows.to_f64() + 46.0)}\" font-family=\"sans-serif\" font-size=\"12\" fill=\"#1b1e23\"><rect width=\"100%\" height=\"100%\" fill=\"#fff\"/>\n")
+    let from = first.to_f64() / rate
+    let long = (lags - 1).to_f64() / rate
+    for s in 0..signals.len() {
+        let left = (s % across).to_f64() * wide + 58.0
+        let head = (s / across).to_f64() * tall + 34.0
+        let w = wide - 78.0
+        let h = tall - 74.0
+        let most = 0.0
+        for l in 0..lines {
+            for i in 0..lags { most = std.f64.max(most, f.weights[(l * signals.len() + s) * lags + i].abs()) }
+        }
+        if !(most > 0.0) { most = 1.0 }
+        o.push_str("<text x=\"${px(left)}\" y=\"${px(head - 12.0)}\" font-size=\"14\">Response to ${escaped(signals[s])}</text>")
+        for v in [-1.0f64, 0.0, 1.0] {
+            let y = px(head + (1.0 - v) / 2.0 * h)
+            o.push_str("<path d=\"M${px(left)} ${y}h${px(w)}\" stroke=\"${if v == 0.0 { "#8a909a" } else { "#e6e6e1" }}\"/><text x=\"${px(left - 6.0)}\" y=\"${y}\" dy=\"4\" text-anchor=\"end\">${brief(v * most)}</text>")
+        }
+        let every = if long > 2.0 { 0.5 } else if long > 0.8 { 0.2 } else { 0.1 }
+        let t = (from / every - 0.000001).ceil()
+        while t * every <= from + long + 0.000001 {
+            let x = px(left + (t * every - from) / long * w)
+            o.push_str("<path d=\"M${x} ${px(head)}v${px(h)}\" stroke=\"${if t == 0.0 { "#8a909a" } else { "#e6e6e1" }}\"/><text x=\"${x}\" y=\"${px(head + h + 16.0)}\" text-anchor=\"middle\">${(t * every * 1000.0).round().to_i64()}</text>")
+            t += 1.0
+        }
+        o.push_str("\n")
+        // The best ones last, so that they lie on top.
+        for k in 0..lines {
+            let q = lines - 1 - k
+            let l = order[q]
+            let path = std.bytes.Bytes.new()
+            for i in 0..lags { path.push_str("${if i == 0 { "M" } else { "L" }}${px(left + i.to_f64() / (lags - 1).to_f64() * w)} ${px(head + (1.0 - f.weights[(l * signals.len() + s) * lags + i] / most) / 2.0 * h)}") }
+            o.push_str("<path d=\"${path.to_str() ?? ""}\" fill=\"none\" stroke=\"${if q < 3 { colours[q].clone() } else { "#b9bec6" }}\" stroke-width=\"${if q < 3 { "1.8" } else { "0.8" }}\" stroke-linejoin=\"round\"><title>${escaped(short_name(names[l]))}</title></path>\n")
+        }
+        for q in 0..std.num.min(3, lines) { o.push_str("<text x=\"${px(left + w - 4.0)}\" y=\"${px(head + 14.0 + 15.0 * q.to_f64())}\" text-anchor=\"end\" fill=\"${colours[q]}\">${escaped(short_name(names[order[q]]))}, r = ${brief((f.fit[order[q]] * 1000.0).round() / 1000.0)}</text>") }
+        o.push_str("\n")
+    }
+    if mapped {
+        let s = signals.len()
+        let picture = sensor_topography(f.fit, names, at, false, Map { title: "How well it is predicted", unit: "r", size: 250 })?
+        o.push_str(picture.replace("<svg xmlns=\"http://www.w3.org/2000/svg\"", "<svg x=\"${px((s % across).to_f64() * wide + 90.0)}\" y=\"${px((s / across).to_f64() * tall + 6.0)}\""))
+    }
+    o.push_str("<text x=\"58\" y=\"${px(tall * rows.to_f64() + 14.0)}\" fill=\"#5d636d\">ms after the sound across, ${escaped(unit)} for one standard deviation upwards.</text><text x=\"58\" y=\"${px(tall * rows.to_f64() + 31.0)}\" fill=\"#5d636d\">${escaped(note)}</text>\n</svg>\n")
+    o.to_str() ?? ""
+}

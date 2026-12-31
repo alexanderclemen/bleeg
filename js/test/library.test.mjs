@@ -1,7 +1,7 @@
 // The packed library in Node: node --test js/test/library.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { open, openSample, EegError, BANDS, place, neighbours, bandPower, topography, tTest, fdr, clusterTest, effectSize, anova, anovaClusterTest } from '../dist/index.js';
+import { open, openSample, EegError, BANDS, place, neighbours, bandPower, topography, tTest, fdr, clusterTest, effectSize, anova, anovaClusterTest, follow, loudness, smooth } from '../dist/index.js';
 import { made, INSIDE } from './made.mjs';
 
 const bytes = async blob => new Uint8Array(await blob.arrayBuffer());
@@ -358,4 +358,20 @@ test('several notches at once are the notches one by one', async () => {
   assert.deepEqual(await of([50]), await of(50));
   assert.notDeepEqual(await of([50, 100]), await of(50));
   await assert.rejects(of(Array(9).fill(50)), { code: 'bad-band' });
+});
+
+test('following a sound', async () => {
+  const rate = 100, n = 6000, beat = Float64Array.from({ length: n }, (_, i) => (Math.sin(Math.floor(i / 25) * 12.9898) * 43758.5453 % 1) > 0 && i % 25 < 12 ? 1 : 0);
+  const wav = new DataView(new ArrayBuffer(44 + 2 * 80 * n)), put = (at, s) => [...s].forEach((c, i) => wav.setUint8(at + i, c.charCodeAt(0)));
+  put(0, 'RIFF'); put(8, 'WAVEfmt '); wav.setUint32(16, 16, true); wav.setUint16(20, 1, true); wav.setUint16(22, 1, true); wav.setUint32(24, 8000, true); wav.setUint32(28, 16000, true); wav.setUint16(32, 2, true); wav.setUint16(34, 16, true);
+  put(36, 'data'); wav.setUint32(40, 160 * n, true);
+  for (let i = 0; i < 80 * n; i++) wav.setInt16(44 + 2 * i, 16384 * beat[Math.floor(i / 80)] * (i % 4 < 2 ? 1 : -1), true);
+  const loud = await loudness(new Blob([wav]), { rate });
+  assert.equal(loud.length, n);
+  loud.forEach((v, i) => { if (beat[i] === beat[i - 1]) assert.ok(Math.abs(v - beat[i] * 0.5 ** 0.6) < 1e-6, `${i}: ${v}`); });
+  const x = await smooth(loud, { rate, low: 1, high: 15 }), line = await smooth(x.map((_, i) => 5 * (x[i - 20] ?? 0) + Math.sin(i * i)), { rate, low: 1, high: 15 }), f = await follow(x, [line, line.map((_, i) => Math.sin(i * i * 1.7))], { rate, permutations: 99 });
+  assert.equal(f.times[f.weights[0][0].indexOf(Math.max(...f.weights[0][0]))], 0.2);
+  assert.ok(f.fit[0] > 0.5 && f.p[0] === 0.01 && f.p[1] > 0.05);
+  await assert.rejects(follow(x, [line.slice(1)], { rate }), { code: 'bad-shape' });
+  await assert.rejects(loudness(new Blob(['no sound']), { rate }), { code: 'not-sound' });
 });

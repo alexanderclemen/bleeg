@@ -16,6 +16,7 @@ each function are the reference.
 | `pauses.blood` | interrupted recordings: `Recording.settle`, `Recording.elapsed` |
 | `brainvision.blood` | BrainVision headers and markers: `is_brainvision`, `brainvision_files`, `Recording.markers` |
 | `keep.blood` | any recording as BrainVision: `Kept.header`, `Recording.kept_markers`, `frames` |
+| `follow.blood`, `sound.blood` | how the brain follows what goes on: `follow`, `Follow.page`; the loudness of a WAV file: `sound`, `Sound.loudness` |
 | `marks.blood` | stretches marked as bad: `bad_spans`, `unspoiled`, `spoiled` |
 | `eeglab.blood`, `matlab.blood`, `hdf.blood`, `known.blood` | EEGLAB: `eeglab` finds the samples, channels and events in a MATLAB 5 or 7.3 (HDF5) file and asks for the parts of the file that it needs |
 | `fif.blood`, `ctf.blood`, `meg.blood` | MEG: headers and places of the samples in FIF files and CTF folders, trigger codes, projections |
@@ -188,6 +189,15 @@ bleeg connect task.edf net.svg --events T1,T2 --before 0 --after 2            # 
 Every source in the brain reaches many electrodes at once, so neighbours always look alike. The usual measure here, the weighted phase lag index, therefore counts only what arrives with a delay. It is squared and freed of its bias, so
 unconnected pairs lie around 0 and may fall below. A pair is drawn when it goes together beyond luck: pieces of the signal are turned around in time at random, 1000 times, and the pair has to be stronger than the strongest of all pairs
 and bands in 95 % of these. `--measure coh` shows the ordinary coherence, which knows no such test. It takes a few minutes of recording to find much, and a line says neither who leads nor that there is a nerve between the two.
+
+`follow FILE OUT --sound story.wav --at 12.5` asks how the brain follows a sound that goes on, such as a story: the response to loudness at every delay (temporal response function). `--at` is when the sound starts, or `--events` names the annotation
+at its start; when a channel recorded the sound, name that channel instead of a file. `--words words.csv` adds words: a table with the column `onset` in seconds from the start of the sound, and any columns of numbers, such as how rare or how surprising each word is.
+Every one gets a response of its own, freed of what the others explain.
+
+    bleeg follow story.vhdr response.svg --sound story.wav --at 0 --words words.csv --reference average
+
+Each tenth of the time is predicted from the other nine, and the correlation of these predictions with the recording tells how good they are. Turning the recording around in time, 200 times, shows what luck does. `--fit` writes a table with both for every channel. The table of
+responses has the form that `average` writes, so `group` tests it over people: `bleeg group result.csv anna.csv ben.csv cleo.csv --events loudness --clusters`.
 
 `repair FILE OUT.csv` tells which electrodes on the head look broken, and `repair FILE OUT.edf` writes a copy in which these are made up from the others, or those named with `--bad A,B`. All else in
 the copy stays as it is. Look at the table and at the traces before you trust it with your data.

@@ -1,0 +1,290 @@
+namespace bleeg_cli
+
+// How the brain follows something heard: the loudness of a sound, and words with their numbers.
+
+/// What was heard, at every sample of the recording, and when any of it was.
+struct Heard {
+    names: Vec<str>
+    signals: Vec<Vec<f64>>
+    spans: Vec<(f64, f64)>
+}
+
+/// When each file starts to play: at --at, or at every annotation with its text.
+priv fn beginnings(path: str, file: Opened, files: u64, o: Options) -> Vec<Vec<f64>> needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+    if o.events.len() == 0 {
+        if files > 1 { fail Wrong { why: "with several files, say with --events which annotation starts each: --events A,B" } }
+        if !o.at.is_finite() { fail Wrong { why: "say when the sound starts: with --at in seconds, or with --events and the text of the annotation at its start" } }
+        return [[o.at]]
+    }
+    if o.at.is_finite() { fail Wrong { why: "choose either --at or --events" } }
+    let (notes, texts, _): (Vec<bleeg.Note>, Vec<str>, Vec<(f64, f64)>) = events_in(path, file, o)?
+    if texts.len() != files { fail Wrong { why: "there are $files files and ${texts.len()} annotations; each file needs the text of the annotation at its start" } }
+    [[n.at for n in notes if n.text == t] for t in texts]
+}
+
+/// The loudness of a sound file into the samples of the recording from where it starts.
+priv fn play(name: str, at: Vec<f64>, rate: f64, mut into: Vec<f64>, mut spans: Vec<(f64, f64)>) needs { std.sys.Fs } fails { Wrong } {
+    let size = length(name)?
+    let head = piece(name, 0, std.num.min(size, 1u64 << 20))?
+    let w = bleeg.sound(head, size) catch { e => fail Wrong { why: "$name: ${e.message()}" } }
+    let step = std.num.max((30.0 * rate).to_u64(), 1)
+    for t in at {
+        let k = std.f64.max((t * rate).ceil(), 0.0).to_u64()
+        let end = std.num.min(std.f64.max(((t + w.seconds()) * rate).floor(), 0.0).to_u64(), into.len())
+        while k < end {
+            let n = std.num.min(step, end - k)
+            let from = k.to_f64() / rate - t
+            let first = w.around(from, rate).0
+            let last = w.around(from + (n - 1).to_f64() / rate, rate).1
+            let part = w.loudness(piece(name, w.at + first * w.frame, (last - first) * w.frame)?, first, from, rate, n)
+            for i in 0..n { into[k + i] = part[i] }
+            k += n
+        }
+        spans.push((t, t + w.seconds()))
+    }
+}
+
+/// A table of words: when each began, and the columns that hold nothing but numbers. NaN where a cell is empty.
+priv fn word_table(name: str) -> (Vec<f64>, Vec<str>, Vec<Vec<f64>>) needs { std.sys.Fs } fails { Wrong } {
+    let text = std.sys.Fs.read_text(name) catch { _ => fail Wrong { why: "could not read $name as text" } }
+    let t = if is_table(name) { [[c.trim().clone() for c in l.split("\t")] for l in text.replace("\r", "").split("\n") if l.trim().len() > 0] } else { fields(text) }
+    if t.len() < 2 { fail Wrong { why: "$name holds no words" } }
+    let heads: Vec<str> = [std.text.ascii_lower_str(c.trim()) for c in t[0]]
+    let on = where_is(heads, "onset") ?? fail Wrong { why: "$name needs a column called onset, in seconds from the start of the sound" }
+    let at: Vec<f64> = []
+    let rows: Vec<Vec<str>> = []
+    for i in 1..t.len() {
+        if on >= t[i].len() { continue }
+        let x = std.num.parse_f64(t[i][on].trim()) ?? fail Wrong { why: "$name, line ${i + 1}: ${t[i][on]} is not a time" }
+        at.push(x)
+        rows.push(t[i].clone())
+    }
+    let names: Vec<str> = []
+    let columns: Vec<Vec<f64>> = []
+    for c in 0..heads.len() {
+        if c == on || heads[c] == "offset" || heads[c] == "duration" || heads[c].len() == 0 { continue }
+        let v: Vec<f64> = []
+        let fine = true
+        let some = false
+        for r in rows {
+            let s = if c < r.len() { std.text.ascii_lower_str(r[c].trim()) } else { "" }
+            if s == "" || s == "n/a" || s == "na" || s == "nan" {
+                v.push(std.f64.NAN)
+                continue
+            }
+            let x = std.num.parse_f64(s) ?? std.f64.NAN
+            if !x.is_finite() { fine = false }
+            some = true
+            v.push(x)
+        }
+        if fine && some {
+            names.push(t[0][c].trim().clone())
+            columns.push(v)
+        }
+    }
+    (at, names, columns)
+}
+
+priv fn heard(path: str, file: Opened, c: u64, o: Options) -> Heard needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+    let r = file.r.clone()
+    let rate = r.rate(c)
+    let long = r.channels[c].count * r.records
+    let out = Heard { names: [], signals: [], spans: [] }
+    let inside: Option<u64> = if o.sound.len() > 0 { r.find(o.sound) } else { .None }
+    let sounds: Vec<str> = if inside is .Some(_) || o.sound.len() == 0 { [] } else { [s.trim().clone() for s in o.sound.split(",")] }
+    let tables: Vec<str> = if o.words.len() == 0 { [] } else { [s.trim().clone() for s in o.words.split(",")] }
+    if sounds.len() > 0 && tables.len() > 0 && sounds.len() != tables.len() { fail Wrong { why: "there are ${sounds.len()} sounds and ${tables.len()} tables of words; each sound needs its own" } }
+    let files = std.num.max(sounds.len(), tables.len())
+    // Without a file that starts to play, times count from the start of the recording.
+    let starts: Vec<Vec<f64>> = if files == 0 || sounds.len() == 0 && !o.at.is_finite() && o.events.len() == 0 { Vec.filled(std.num.max(files, 1), [0.0]) } else { beginnings(path, file, files, o)? }
+    if inside is .Some(s) {
+        if r.channels[s].count != r.channels[c].count { fail Wrong { why: "${o.sound} has another sample rate than the other channels" } }
+        let x = values(path, r, bleeg.plain([s.to_u32()]), 0.0, r.seconds(), bleeg.Look {})?
+        out.names.push("loudness")
+        out.signals.push(bleeg.loudness_of(x[0], rate))
+        out.spans.push((0.0, r.seconds()))
+    }
+    if sounds.len() > 0 {
+        let v: Vec<f64> = Vec.filled(long, 0.0)
+        for i in 0..sounds.len() { play(sounds[i], starts[i], rate, mut v, mut out.spans)? }
+        out.names.push("loudness")
+        out.signals.push(v)
+    }
+    if tables.len() == 0 { return out }
+    let names: Vec<str> = []
+    let all: Vec<(Vec<f64>, Vec<Vec<f64>>)> = []
+    for i in 0..tables.len() {
+        let (at, own, columns): (Vec<f64>, Vec<str>, Vec<Vec<f64>>) = word_table(tables[i])?
+        if i > 0 && own != names { fail Wrong { why: "${tables[i]} has other columns of numbers than ${tables[0]}" } }
+        names = own
+        if out.signals.len() == 0 {
+            // Without a sound the words tell when there was something to hear.
+            let first = at.fold(std.f64.INFINITY, { a, b => std.f64.min(a, b) })
+            let last = at.fold(std.f64.NEG_INFINITY, { a, b => std.f64.max(a, b) })
+            for t in starts[i] { out.spans.push((t + first - o.before, t + last + o.after)) }
+        }
+        all.push((at, columns))
+    }
+    out.names.push("word")
+    for n in names { out.names.push(n.clone()) }
+    for q in 0..names.len() + 1 {
+        // A number counts by how far it is from that of the mean word, so that "word" stays the response to a mean one.
+        let sum: f64 = 0.0
+        let n: f64 = 0.0
+        if q > 0 {
+            for (_, columns) in all {
+                for x in columns[q - 1] {
+                    if x.is_finite() {
+                        sum += x
+                        n += 1.0
+                    }
+                }
+            }
+        }
+        let v: Vec<f64> = Vec.filled(long, 0.0)
+        for i in 0..all.len() {
+            for t in starts[i] {
+                for j in 0..all[i].0.len() {
+                    let at = ((t + all[i].0[j]) * rate).round()
+                    if !(at >= 0.0) || at >= long.to_f64() { continue }
+                    let x = if q == 0 { 1.0 } else { all[i].1[q - 1][j] - sum / n }
+                    if x.is_finite() { v[at.to_u64()] += x }
+                }
+            }
+        }
+        out.signals.push(v)
+    }
+    out
+}
+
+fn follow(path: str, to: str, file: Opened, given: bleeg.Montage, o: Options) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let r = file.r.clone()
+    let table = std.text.ascii_lower_str(to).ends_with(".csv")
+    if o.sound.len() == 0 && o.words.len() == 0 { fail Wrong { why: "say what was heard: --sound with a WAV file or a channel, or --words with a table of when each word began" } }
+    if o.fit && !table { fail Wrong { why: "--fit writes a table, so the name has to end in .csv" } }
+    let m = given.clone()
+    if o.sound.len() > 0 && r.find(o.sound) is .Some(s) { m.traces = given.traces.filter { t => t.plus.to_u64() != s && t.minus.to_u64() != s } }
+    if m.traces.len() == 0 { fail Wrong { why: "there is no channel but that of the sound" } }
+    let c = m.traces[0].plus.to_u64()
+    for t in m.traces {
+        if r.channels[t.plus.to_u64()].count != r.channels[c].count { fail Wrong { why: "these channels have different sample rates; choose some of one rate with --channels" } }
+    }
+    let rate = r.rate(c)
+    // After the filter fewer samples tell the same.
+    let step = if o.look.high > 0.0 { std.num.max((rate / std.f64.max(100.0, 4.0 * o.look.high)).to_u64(), 1) } else { 1 }
+    let slow = rate / step.to_f64()
+    let first = (0.0 - (o.before * slow + 0.000001).floor()).to_i64()
+    let lags = ((o.after * slow + 0.000001).floor().to_i64() - first + 1).to_u64()
+    if lags < 2 { fail Wrong { why: "--before and --after leave no delays" } }
+
+    let h = heard(path, file, c, o)?
+    let bad: Vec<(f64, f64)> = if o.keep_bad { [] } else { bleeg.bad_spans(annotations(path, file, o.notes)?, []) }
+    let part_end = if o.seconds > 0.0 { o.from + o.seconds } else { r.seconds() }
+    let when = h.spans.clone()
+    when.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
+    let runs = r.runs(c)
+    let spans: Vec<(u64, u64)> = []
+    let done: u64 = 0
+    for (a, b) in when {
+        for (u, v) in runs {
+            let s = std.f64.max(std.f64.max(a, u.to_f64() / rate), o.from)
+            let e = std.f64.min(std.f64.min(b, v.to_f64() / rate), part_end)
+            if !(e > s) { continue }
+            for (x, y) in bleeg.unspoiled([(s, e)], bad) {
+                let from = std.num.max((x * slow - 0.000001).ceil().to_u64(), done)
+                let end = (y * slow - 0.000001).ceil().to_u64()
+                if end > from {
+                    spans.push((from, end))
+                    done = end
+                }
+            }
+        }
+    }
+    if spans.len() == 0 { fail Wrong { why: "nothing was heard during this recording, or all of it is marked as bad" } }
+
+    // Both sides go through the same filters, which then change nothing about how one follows the other.
+    let whole: Vec<(u64, u64)> = [(a.to_u64(), b.to_u64()) for (a, b) in runs]
+    let count = (r.channels[c].count * r.records + step - 1) / step
+    let x: Vec<f64> = Vec.with_capacity(count * h.names.len())
+    for s in h.signals {
+        let v = bleeg.smoothed(s, whole, rate, bleeg.Look { low: o.look.low, high: o.look.high, hum: o.look.hum, hums: o.look.hums })
+        for i in 0..count { x.push(v[i * step]) }
+    }
+    let lines = m.traces.len()
+    let y: Vec<f64> = Vec.filled(count * lines, 0.0)
+    let pieces: Vec<(u64, u64)> = []
+    for (a, b) in spans {
+        let k = a
+        let most = std.num.max((60.0 * slow).to_u64(), 1)
+        while k < b {
+            pieces.push((k, std.num.min(k + most, b)))
+            k += most
+        }
+    }
+    let times: Vec<(f64, f64)> = [((a * step).to_f64() / rate, ((b - 1) * step + 1).to_f64() / rate) for (a, b) in pieces]
+    let at: u64 = 0
+    while at < times.len() {
+        let some = loads(path, r, o.look, times, at)?
+        let got = std.tasks.par_map_dynamic(some, 1, { l => try l.values(r, m, o.look, times) })
+        for g in 0..got.len() {
+            let (a, b): (u64, u64) = pieces[at + g]
+            match got[g] {
+                .Err(e) => fail wrong(e),
+                .Ok(v) => {
+                    for l in 0..lines {
+                        for i in a..b { y[l * count + i] = v[l][(i - a) * step] }
+                    }
+                },
+            }
+        }
+        at += some.len()
+    }
+    let f = bleeg.follow(x, h.names.len(), y, lines, spans, first, lags, o.ridge, o.permutations.to_u64(), o.seed) catch { e => fail match e {
+        .TooFew => Wrong { why: "this is too little to learn from; it takes a minute or more, in stretches without a break of several times --before and --after" },
+        .Flat => Wrong { why: "a channel, or what was heard, doesn't change during this time" },
+        _ => wrong(e),
+    } }
+
+    let best: u64 = 0
+    let mean = 0.0
+    for l in 0..lines {
+        if f.fit[l] > f.fit[best] { best = l }
+        mean += f.fit[l] / lines.to_f64()
+    }
+    let long = spans.fold(0u64, { sum, s => sum + s.1 - s.0 }).to_f64() / slow
+    let sure = f.p.filter({ p => p < 0.05 }).len()
+    let names: Vec<str> = [r.trace_name(t) for t in m.traces]
+    let note = "${bleeg.clock(long)} of ${list_of(h.names)}, in ${f.parts} parts, each predicted from the others: mean r = ${bleeg.brief((mean * 1000.0).round() / 1000.0)}, best ${bleeg.short_name(names[best])} with ${bleeg.brief((f.fit[best] * 1000.0).round() / 1000.0)}"
+    let luck = if o.permutations > 0.0 { if sure == 0 { "No channel is predicted better than by luck (p = ${bleeg.brief(f.p[best])})" } else { "$sure of $lines ${if lines == 1 { "channel is" } else { "channels are" }} predicted better than by luck (p < 0.05, over all channels)" } } else { "" }
+    tell(note)
+    if luck.len() > 0 { tell(luck) }
+    if !table {
+        let known = [t.minus == bleeg.NOTHING for t in m.traces].all({ b => b })
+        let places: Vec<Option<(f64, f64, f64)>> = if known { bleeg.places(names) } else { Vec.filled(lines, .None) }
+        save(to, std.bytes.of_str(f.page(h.names, names, unit(r, m.traces[0], o.look), places, first, slow, luck) catch { e => fail wrong(e) }))?
+        return
+    }
+    let b = std.bytes.Bytes.new()
+    if o.fit {
+        b.push_str("channel,r,p\n")
+        for l in 0..lines { b.push_str("${cell(names[l])},${f.fit[l]},${if f.p[l].is_finite() { "${f.p[l]}" } else { "" }}\n") }
+    } else {
+        b.push_str("event,seconds")
+        for t in m.traces { b.push_str(",${cell("${r.trace_name(t)} (${unit(r, t, o.look)})")}") }
+        b.push_str("\n")
+        for s in 0..h.names.len() {
+            for i in 0..lags {
+                b.push_str("${cell(h.names[s])},${(first + i.to_i64()).to_f64() / slow}")
+                for l in 0..lines { b.push_str(",${f.weights[(l * h.names.len() + s) * lags + i]}") }
+                b.push_str("\n")
+            }
+        }
+    }
+    save(to, std.bytes.Bytes.into_vec(move b))?
+}
+
+priv fn list_of(names: Vec<str>) -> str {
+    let out = names[0].clone()
+    for i in 1..names.len() { out = "$out${if i + 1 == names.len() { " and " } else { ", " }}${names[i]}" }
+    out
+}

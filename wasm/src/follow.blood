@@ -1,0 +1,52 @@
+namespace bleeg_wasm
+
+/// See `bleeg.follow`. `spans` are pairs of first and last sample, the last one not included; `v` holds the first delay, their number, the ridge, the
+/// shuffles and the seed. `out` takes the ridge in use, the number of parts, then for every line the fit and the p, and then the weights.
+@export("eeg_follow") pub fn eeg_follow(x: [f64], signals: u32, y: [f64], lines: u32, spans: [u32], v: [f64], mut out: [f64]) -> i32 {
+    if v.len() < 5 || spans.len() % 2 != 0 || !(v[0].abs() < 2147483648.0) || !(v[1] >= 1.0 && v[1] < 4294967296.0) || !(v[3] >= 0.0 && v[3] <= 100000.0) || !(v[4] >= 0.0 && v[4] <= 9007199254740991.0) { return -7 }
+    let own: Vec<(u64, u64)> = [(spans[2 * i].to_u64(), spans[2 * i + 1].to_u64()) for i in 0..spans.len() / 2]
+    let f = provide { std.tasks.PoolTasks } { bleeg.follow(x, signals.to_u64(), y, lines.to_u64(), own, v[0].to_i64(), v[1].to_u64(), v[2], v[3].to_u64(), v[4].to_u64()) catch { e => return code(e) } }
+    if out.len() < 2 + 2 * f.fit.len() + f.weights.len() { return -7 }
+    out[0] = f.ridge
+    out[1] = f.parts.to_f64()
+    let at: u64 = 2
+    for part in [f.fit, f.p, f.weights] {
+        for w in part {
+            out[at] = w
+            at += 1
+        }
+    }
+    0
+}
+
+/// What the header of a WAV file says: bytes before the samples, bytes of a frame, frames, channels, and frames per second. `size` is the length of the file.
+@export("eeg_sound") pub fn eeg_sound(d: [u8], size: f64, mut out: [f64]) -> i32 {
+    if out.len() < 5 || !(size >= 0.0 && size < 9007199254740992.0) { return -7 }
+    let w = bleeg.sound(d, size.to_u64()) catch { e => return code(e) }
+    out[0] = w.at.to_f64()
+    out[1] = w.frame.to_f64()
+    out[2] = w.frames.to_f64()
+    out[3] = w.channels.to_f64()
+    out[4] = w.rate
+    0
+}
+
+/// The loudness at every moment of `out`, the first at `from` seconds of the sound and `rate` in a second. `head` is the beginning of the file and `d` its frames from number `first` on.
+@export("eeg_loudness") pub fn eeg_loudness(head: [u8], size: f64, d: [u8], first: f64, from: f64, rate: f64, mut out: [f64]) -> i32 {
+    if !(size >= 0.0 && size < 9007199254740992.0) || !(first >= 0.0 && first < 9007199254740992.0) || !(rate > 0.0) || !from.is_finite() { return -7 }
+    let w = bleeg.sound(head, size.to_u64()) catch { e => return code(e) }
+    let v = w.loudness(d, first.to_u64(), from, rate, out.len())
+    for i in 0..v.len() { out[i] = v[i] }
+    0
+}
+
+/// Filter one signal in place, as those of a recording are filtered. `v` are the filters as everywhere.
+@export("eeg_smooth") pub fn eeg_smooth(rate: f64, v: [f64], mut x: [f64]) -> i32 {
+    if !(rate > 0.0) || v.len() < 13 || !(v[0] >= 0.0) || !(v[1] >= 0.0) { return -7 }
+    let l = look(v)
+    l.power_from = 0.0
+    l.power_to = 0.0
+    let got = bleeg.smoothed(x.to_vec(), [(0, x.len())], rate, l)
+    for i in 0..got.len() { x[i] = got[i] }
+    0
+}

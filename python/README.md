@@ -65,6 +65,19 @@ bleeg.topography(values, mags), bleeg.neighbours(mags)                # the chan
 
 `projections` takes out the outside noise that the file describes. `rec.shielded` says that MaxShield was on: then run a Maxwell filter first.
 
+## Following a story
+
+How the brain follows the loudness of a sound, at every delay (a temporal response function):
+
+```python
+loud = bleeg.smooth(bleeg.loudness("story.wav", 256), 256, low=1, high=15)     # at the recording's 256 samples per second
+brain = rec.samples(start=12.5, stop=12.5 + len(loud) / 256, low=1, high=15, reference="average").data
+f = bleeg.follow(loud[::2], brain[:, ::2], 128)                                # 100 samples per second are enough
+f.times, f.weights, f.fit, f.p                                                 # delays, responses, and how well they predict
+```
+
+Give several signals, such as one with a peak at the start of each word, and each gets a response of its own. `bleeg follow` on the command line does all this from the files.
+
 ## Days of recording
 
 `measures` goes through a recording piece by piece and tells for each what every line does and how lines go together. It is made for searching hundreds of

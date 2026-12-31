@@ -29,7 +29,7 @@ from ._errors import EegError
 NAMES = ["not-edf", "cut-short", "bad-header", "interrupted", "no-data", "bad-window", "too-small", "mixed-rates",
          "bad-epoch", "no-places", "bad-map", "too-few", "bad-shape", "overlap", "flat",
          "not-signals", "odd-layout", "averages", "wrong-length", "not-markers", "only-edf", "bad-band",
-         "no-raw", "odd-fif", "not-ctf", "odd-matlab", "not-eeglab", "not-events", "late-events"]
+         "no-raw", "odd-fif", "not-ctf", "odd-matlab", "not-eeglab", "not-events", "late-events", "not-sound"]
 
 # WebAssembly gives memory back only when a whole instance goes, so one that has grown beyond this isn't kept.
 KEEP = 128 << 20

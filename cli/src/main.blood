@@ -50,6 +50,10 @@ Tables are written as CSV and pictures as SVG. Every table has a line of names o
   connect FILE OUT [options]   which channels go together in each band, beyond luck and beyond what spreads through the head:
                                a picture (.svg) or a table with a row for every pair (.csv)
   decode FILE OUT [options]    can single trials tell two events apart, and when: a picture (.svg) or a table (.csv)
+  follow FILE OUT --sound STORY.wav --at S [options]
+                               how the brain follows what goes on, such as the loudness of speech or its words: the response at
+                               every delay (temporal response function), and how well it predicts parts it wasn't learned
+                               from; a picture (.svg) or a table (.csv)
   sleep FILE OUT [options]     stages of sleep for every half minute of a night: a table (.csv), a picture (.svg) or
                                annotations (.edf) that --notes takes. No replacement for an expert
   measures FILE OUT [options]  what a long recording does over time: 58 measures of each channel and 57 of all together, for
@@ -136,6 +140,15 @@ Options for decode, which also takes --events A,B, --before, --after, --baseline
   --every S                    from one moment to the next (0.02, with --power 0.25)
   --segment S                  with --power, length of the window at each moment (1)
   --permutations N, --seed N   how often to shuffle the events to see what luck does (1000)
+Options for follow, which keeps --low 1 and --high 15 unless told otherwise and also takes --notes and --seed from above:
+  --sound FILE.wav,FILE.wav    what was heard, as WAV files or as the channel that recorded it
+  --words TABLE,TABLE          when words began: tables with a column onset in seconds from the start of the sound. Every other
+                               column of numbers, such as how rare a word is, gets a response of its own
+  --at S, or --events A,B      when the sound starts, or the annotation at the start of each sound
+  --before S, --after S        from how long before the sound to how long after it to look (0.1 and 0.5)
+  --ridge X                    how strongly to hold the response back (chosen by what predicts best)
+  --fit                        table of how well each channel is predicted, in place of the responses
+  --permutations N             how often to turn the recording around in time to see what luck does (200), or 0
 Options for sleep, which picks its channels by their names unless --channels names those of the head:
   --eog A,B, --emg A           channels of the eyes and the chin, or none
 Options for trials and effect:
@@ -179,7 +192,7 @@ Options for map:
 
 priv fn known(cmd: str) -> bool {
     match cmd {
-        "info" | "notes" | "csv" | "save" | "svg" | "clean" | "spectrum" | "bands" | "rhythms" | "microstates" | "average" | "epochs" | "map" | "compare" | "trials" | "effect" | "ica" | "sample" | "measures" | "foretell" | "score" | "group" | "alike" | "repair" | "timefreq" | "connect" | "decode" | "sleep" => true,
+        "info" | "notes" | "csv" | "save" | "svg" | "clean" | "spectrum" | "bands" | "rhythms" | "microstates" | "average" | "epochs" | "map" | "compare" | "trials" | "effect" | "ica" | "sample" | "measures" | "foretell" | "score" | "group" | "alike" | "repair" | "timefreq" | "connect" | "decode" | "follow" | "sleep" => true,
         _ => false,
     }
 }
@@ -312,6 +325,11 @@ struct Options {
     states: u64 = 4
     maps: str = ""
     keep_bad: bool = false
+    sound: str = ""
+    words: str = ""
+    at: f64 = std.f64.NAN
+    ridge: f64 = 0.0
+    fit: bool = false
 }
 
 fn number(a: Vec<str>, i: u64) -> f64 fails { Wrong } {
@@ -398,6 +416,14 @@ priv fn options(cmd: str, a: Vec<str>, from: u64) -> Options fails { Wrong } {
         o.before = -1.0
         o.after = -1.0
     }
+    let follows = cmd == "follow"
+    if follows {
+        o.look.low = 1.0
+        o.look.high = 15.0
+        o.before = 0.1
+        o.after = 0.5
+        o.permutations = 200.0
+    }
     if links { o.segment = 0.0 }
     if tells { o.segment = 1.0 }
     while i < a.len() {
@@ -422,8 +448,10 @@ priv fn options(cmd: str, a: Vec<str>, from: u64) -> Options fails { Wrong } {
             o.mean = true
         } else if cmd == "sleep" && k == "--numbers" {
             o.numbers = true
-        } else if (cuts || power || links || maps || ica) && k == "--keep-bad" {
+        } else if (cuts || power || links || maps || ica || follows) && k == "--keep-bad" {
             o.keep_bad = true
+        } else if follows && k == "--fit" {
+            o.fit = true
         } else if ica && k == "--heartbeat" {
             o.heartbeat = true
         } else {
@@ -465,9 +493,9 @@ priv fn options(cmd: str, a: Vec<str>, from: u64) -> Options fails { Wrong } {
                 o.segment = above(a, i)?
             } else if (bands || states || long || maps || tells) && k == "--every" {
                 o.every = above(a, i)?
-            } else if (cuts || maps || links) && k == "--before" {
+            } else if (cuts || maps || links || follows) && k == "--before" {
                 o.before = number(a, i)?
-            } else if (cuts || maps || links) && k == "--after" {
+            } else if (cuts || maps || links || follows) && k == "--after" {
                 o.after = number(a, i)?
             } else if (windowed || tells) && k == "--window" {
                 o.windows = word(a, i)?
@@ -477,6 +505,20 @@ priv fn options(cmd: str, a: Vec<str>, from: u64) -> Options fails { Wrong } {
                 o.permutations = whole(a, i, 100, 100000)?.to_f64()
             } else if links && k == "--events" {
                 o.events = word(a, i)?
+            } else if follows && (k == "--sound" || k == "--words" || k == "--events" || k == "--notes") {
+                if k == "--sound" {
+                    o.sound = word(a, i)?
+                } else if k == "--words" {
+                    o.words = word(a, i)?
+                } else if k == "--events" {
+                    o.events = word(a, i)?
+                } else { o.notes = word(a, i)? }
+            } else if follows && k == "--at" {
+                o.at = number(a, i)?
+            } else if follows && k == "--ridge" {
+                o.ridge = above(a, i)?
+            } else if follows && k == "--permutations" {
+                o.permutations = whole(a, i, 0, 100000)?.to_f64()
             } else if cmd == "compare" && k == "--permutations" {
                 o.permutations = number(a, i)?
             } else if cmd == "compare" && k == "--threshold" {
@@ -495,7 +537,7 @@ priv fn options(cmd: str, a: Vec<str>, from: u64) -> Options fails { Wrong } {
                 o.maps = word(a, i)?
             } else if ica && k == "--components" {
                 o.components = whole(a, i, 1, 1000000)?
-            } else if (ica || states || cmd == "compare" || links || tells) && k == "--seed" {
+            } else if (ica || states || cmd == "compare" || links || tells || follows) && k == "--seed" {
                 let seed = number(a, i)?
                 if seed > 9007199254740991.0 || seed != seed.floor() { fail Wrong { why: "--seed has to be a whole number" } }
                 o.seed = seed.to_u64()
@@ -746,14 +788,14 @@ priv fn run(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fa
     let power = cmd == "spectrum" || cmd == "bands" || cmd == "rhythms"
     let windowed = cmd == "trials" || cmd == "effect"
     let cuts = cmd == "average" || cmd == "epochs" || cmd == "compare" || windowed
-    let writes = cmd == "measures" || cmd == "csv" || cmd == "save" || cmd == "svg" || cmd == "clean" || cmd == "ica" || cmd == "repair" || cmd == "timefreq" || cmd == "rhythms" || cmd == "microstates" || cmd == "connect" || cmd == "decode" || cmd == "sleep" || power || cuts
+    let writes = cmd == "measures" || cmd == "csv" || cmd == "save" || cmd == "svg" || cmd == "clean" || cmd == "ica" || cmd == "repair" || cmd == "timefreq" || cmd == "rhythms" || cmd == "microstates" || cmd == "connect" || cmd == "follow" || cmd == "decode" || cmd == "sleep" || power || cuts
     if !writes && cmd != "info" && cmd != "notes" { fail Wrong { why: "no command called $cmd" } }
     if a[1].starts_with("--") { fail Wrong { why: "the recording comes first: bleeg $cmd FILE${if writes { " OUT [options]" } else { "" }}" } }
     if writes && (a.len() < 3 || a[2].starts_with("--")) { fail Wrong { why: "$cmd needs a name for the result, right after the recording" } }
     if !writes && a.len() > 2 { fail Wrong { why: "$cmd doesn't know ${a[2]}" } }
     if writes && a[1] == a[2] { fail Wrong { why: "the result can't replace the recording itself" } }
-    if writes { fitting(a[2], cmd == "svg" || cmd == "timefreq" || cmd == "rhythms" || cmd == "microstates" || cmd == "connect" || cmd == "decode" || cmd == "sleep")? }
-    if (cmd == "timefreq" || cmd == "rhythms" || cmd == "microstates" || cmd == "connect" || cmd == "decode") && !std.text.ascii_lower_str(a[2]).ends_with(".svg") && !std.text.ascii_lower_str(a[2]).ends_with(".csv") { fail Wrong { why: "the name of the result has to end in .svg for a picture or in .csv for a table" } }
+    if writes { fitting(a[2], cmd == "svg" || cmd == "timefreq" || cmd == "rhythms" || cmd == "microstates" || cmd == "connect" || cmd == "follow" || cmd == "decode" || cmd == "sleep")? }
+    if (cmd == "timefreq" || cmd == "rhythms" || cmd == "microstates" || cmd == "connect" || cmd == "follow" || cmd == "decode") && !std.text.ascii_lower_str(a[2]).ends_with(".svg") && !std.text.ascii_lower_str(a[2]).ends_with(".csv") { fail Wrong { why: "the name of the result has to end in .svg for a picture or in .csv for a table" } }
     if cmd == "save" && !is_header(a[2]) { fail Wrong { why: "the copy is written as BrainVision, so its name has to end in .vhdr" } }
     if cmd == "sleep" && !([".svg", ".csv", ".edf"].any({ e => std.text.ascii_lower_str(a[2]).ends_with(e) })) { fail Wrong { why: "the name of the result has to end in .csv for a table, in .svg for a picture or in .edf for annotations" } }
     // Cleaning needs no times, so it also works when they make no sense.
@@ -781,6 +823,7 @@ priv fn run(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fa
             for p in parts_of(o.notes, opened(o.notes)?) { read.push(p.clone()) }
         }
     }
+    for p in "${o.sound},${o.words}".split(",") { read.push(p.trim().clone()) }
     for p in made { spare(p, read)? }
     if cmd == "clean" && is_header(a[2]) {
         file = settled(a[1])?
@@ -804,7 +847,7 @@ priv fn run(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fa
         save(a[2], move d)?
         return
     }
-    let m = montage(r, o, power || cuts || cmd == "ica" || cmd == "timefreq" || cmd == "rhythms" || cmd == "microstates" || cmd == "connect" || cmd == "decode" || cmd == "sleep" || cmd == "measures", cmd == "measures")?
+    let m = montage(r, o, power || cuts || cmd == "ica" || cmd == "timefreq" || cmd == "rhythms" || cmd == "microstates" || cmd == "connect" || cmd == "follow" || cmd == "decode" || cmd == "sleep" || cmd == "measures", cmd == "measures")?
     if m.traces.len() == 0 { fail Wrong { why: if r.channels.any({ c => !(c.kind is .Notes) }) { "no channel of this file says that it is a voltage; choose some with --channels" } else { "this file has no signals" } } }
     // A high pass at or above half the sample rate would do nothing, although nothing should be left.
     let slow = m.traces.filter { t => o.look.low > 0.0 && o.look.low >= r.rate(t.plus.to_u64()) / 2.0 }
@@ -821,6 +864,10 @@ priv fn run(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fa
     }
     if cmd == "connect" {
         connect(a[1], a[2], file, m, o)?
+        return
+    }
+    if cmd == "follow" {
+        follow(a[1], a[2], file, m, o)?
         return
     }
     if cmd == "decode" {

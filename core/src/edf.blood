@@ -38,6 +38,7 @@ pub enum Bad {
     NotEeglab
     NotEvents
     LateEvents
+    NotSound
 }
 
 pub fn Bad.message(b: Bad) -> str {
@@ -74,6 +75,7 @@ pub fn Bad.message(b: Bad) -> str {
         .NotEeglab => "This MATLAB file holds no EEGLAB recording with its samples.",
         .NotEvents => "This is not a table of events: it needs tabs between its columns and one called onset.",
         .LateEvents => "Most events of this table lie after the end of the recording. The column onset has to be in seconds.",
+        .NotSound => "This is not a sound file that bleeg can read. It has to be a WAV file with whole numbers or 32-bit floats.",
     }
 }
 

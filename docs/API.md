@@ -50,6 +50,8 @@ These work on arrays and need no recording:
 |---|---|
 | `tTest(a, b?, { paired })` | t, two-sided p and degrees of freedom: against 0, two groups (Welch) or pairs |
 | `bandPower(spectrum, low, high)` | the power of one line of `spectrum` in a band of your own, in µV² |
+| `follow(signals, lines, { rate, before, after, spans, ridge, permutations, seed })` | how lines of samples follow signals that go on, such as the loudness of speech: the response at every delay, and how well it predicts |
+| `loudness(sound, { rate, from, seconds })`, `smooth(samples, { rate, low, high, notch })` | the loudness of a WAV file, and the filters of a recording for any samples |
 | `fdr(p)` | p adjusted after Benjamini and Hochberg |
 | `clusterTest(a, b?, { lines, neighbours, threshold, permutations, seed, paired })` | the cluster permutation test |
 | `effectSize(a, b?, { paired, level })` | the difference, Cohen's d and Hedges' g, with 95 % intervals |

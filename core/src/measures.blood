@@ -139,7 +139,7 @@ struct Long {
 }
 
 @overflow(wrap)
-priv fn long_transform(n: u64) -> Long {
+fn long_transform(n: u64) -> Long {
     let rows = n.to_f64().sqrt().to_u64()
     while n % rows != 0 { rows -= 1 }
     let columns = n / rows

@@ -38,6 +38,9 @@ The scripts are in [`tests`](../tests); each fails when the tools disagree.
 | Clusters of F | MNE | the same clusters, p within chance |
 | Copies as BrainVision, of EDF, EEGLAB and BrainVision with pauses | MNE | 1e-7 of the value, from 32-bit floats |
 | Epochs kept around stretches marked as bad | MNE | the same |
+| Responses to loudness, words and their length during a public audiobook, 128 channels | MNE (`ReceptiveField`) | 1e-13 |
+| Their predictions of parts left out | NumPy, step by step | 1e-16 |
+| 200 made-up signals followed, at p < 0.05 | | 12 |
 | Bad electrodes made up from the others (at the same places) | MNE | half a step of the file, from rounding |
 | Electrode places | MNE | 0.05 mm, from rounding |
 
@@ -153,7 +156,8 @@ Repeat it with [`bench/compare.py`](../bench/compare.py). EDFbrowser and EEGLAB 
 | Find bad channels | on the head | yes, EEG and MEG in other ways | no | no |
 | t-tests, analysis of variance, cluster permutation test | yes | yes | no | no |
 | Effect sizes with intervals; a table of trials for R | yes | the table | no | no |
-| Regression, threshold-free clusters (TFCE) | no | yes | no | no |
+| Following speech or another signal that goes on (temporal response functions) | yes, from the sound file and a table of words | yes, from arrays | no | no |
+| Threshold-free clusters (TFCE) | no | yes | no | no |
 | Maps of the head | yes | yes | no | no |
 | Connections between electrodes | yes, three measures with a test | yes, many more, in MNE-Connectivity | no | no |
 | Rhythms apart from the background | yes | in specparam | no | no |
@@ -206,6 +210,10 @@ noise to be symmetric. In 1000 maps of noise it gave 4.6 % false alarms, three g
 
 **Connections.** They are between electrodes and not between places in the brain. A muscle or a loose electrode with a rhythm of its own can make many of them, above all beyond 20 Hz, so clean first. The reference matters: a
 single electrode as reference is part of every channel. Two sources with a steady delay that both reach many electrodes give many lines, not one. Around events the response itself is part of what channels share.
+
+**Following a sound.** The response is that of a linear model: what the brain does with one loud moment is taken to add up over all of them. Good predictions are small numbers; with speech a correlation of 0.05 to 0.1 is usual, and three minutes of one listener
+are often too little to be sure. Of three people who heard the same three minutes, one was predicted better than by luck, so measure for ten minutes or more, or test over people with `group`. Signals that go together, such as loudness and the start of
+words, share what they explain; compare the fit with and without one to see what it adds. Loudness is that of the whole sound and not of single pitches. One recording is learned from at a time.
 
 **Rhythms and background.** The background is a straight line; one that bends (a knee), as often inside the skull or over a range beyond 40 Hz, isn't fitted, so look at the picture. Where hills overlap, several ways to
 take them apart fit about as well: of 960 channels, the same rhythms came out as in specparam but for 28 of 2651, with middles that differ by more than 1.6 Hz in 1 % of them. Muscles make the line flatter. Rhythms aren't followed over time.

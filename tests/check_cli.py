@@ -340,4 +340,37 @@ edf("marked.edf", [("Fz", "uV", 100)], 20, [(3, 0, "go"), (8, 0, "go"), (12, 0, 
 says("", "epochs", "marked.edf", "e.csv", "--events", "go", code=0)
 says("", "epochs", "marked.edf", "f.csv", "--events", "go", "--keep-bad", code=0)
 check("an epoch in a bad stretch is dropped, unless told otherwise", 2 * (len(table("f.csv")) - 1) == 3 * (len(table("e.csv")) - 1) > 0, [len(table("e.csv")), len(table("f.csv"))])
+# Following a sound that one channel answers after 0.2 seconds, with the words of a table on top.
+import random, struct
+random.seed(1); rate, seconds = 100, 120
+beat = [0.0] * (rate * seconds)
+for k in range(0, len(beat), 25):
+    if random.random() < 0.5: beat[k:k + 12] = [1.0] * len(beat[k:k + 12])
+def recorded(name, lines):
+    width = 100
+    f = lambda v, n: str(v).encode().ljust(n)
+    head = f(0, 8) + f("X X X X", 80) + f("Startdate X X X X", 80) + b"01.01.2600.00.00" + f(256 * (1 + len(lines)), 8) + f("", 44) + f(seconds, 8) + f(1, 8) + f(len(lines), 4)
+    for n, column in ((16, lambda c: c), (80, lambda c: ""), (8, lambda c: "uV"), (8, lambda c: -32768), (8, lambda c: 32767), (8, lambda c: -32768), (8, lambda c: 32767), (80, lambda c: ""), (8, lambda c: rate), (32, lambda c: "")):
+        head += b"".join(f(column(c), n) for c in lines)
+    with open(name, "wb") as out:
+        out.write(head)
+        for k in range(seconds):
+            for x in lines.values(): out.write(struct.pack(f"<{rate}h", *(round(v) for v in x[k * rate:(k + 1) * rate])))
+recorded("heard.edf", {"Cz": [300 * (beat[i - 20] if i >= 20 else 0) + random.gauss(0, 100) for i in range(len(beat))], "Pz": [random.gauss(0, 100) for _ in beat], "Sound": [1000 * b * random.choice((-1, 1)) for b in beat]})
+tone = b"".join(struct.pack("<h", round(20000 * b * (-1) ** (j // 4))) for b in beat for j in range(80))
+with open("beat.wav", "wb") as f: f.write(b"RIFF" + struct.pack("<I", 36 + len(tone)) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, 8000, 16000, 2, 16) + b"data" + struct.pack("<I", len(tone)) + tone)
+for how in (("--sound", "beat.wav", "--at", 0), ("--sound", "Sound", "--channels", "Cz,Pz")):
+    says("of loudness, in 10 parts", "follow", "heard.edf", "f.csv", *how, code=0)
+    g = [[float(x) for x in r[1:]] for r in table("f.csv")[1:]]
+    check("the response is where it belongs", abs(max(g, key=lambda r: r[1])[0] - 0.2) < 0.015 and max(abs(r[2]) for r in g) < 0.3 * max(r[1] for r in g))
+says("1 of 2 channels", "follow", "heard.edf", "f.csv", "--sound", "beat.wav", "--at", 0, "--fit", "--channels", "Cz,Pz", code=0)
+g = table("f.csv")
+check("how well each channel is predicted", g[0] == ["channel", "r", "p"] and float(g[1][1]) > 0.5 and float(g[1][2]) < 0.01 < 0.05 < float(g[2][2]), g)
+with open("words.csv", "w") as f: f.write("onset,word,rare\n" + "".join(f"{k / rate},w,{random.random()}\n" for k in range(0, len(beat), 25) if beat[k]))
+says("of loudness, word and rare", "follow", "heard.edf", "f.svg", "--sound", "beat.wav", "--at", 0, "--words", "words.csv", code=0)
+says("of word and rare", "follow", "heard.edf", "f.csv", "--words", "words.csv", code=0)
+for want, *a in (("say what was heard", "o.csv"), ("say when the sound starts", "o.csv", "--sound", "beat.wav"), ("not a sound file", "o.csv", "--sound", "heard.edf", "--at", 0), ("could not", "o.csv", "--sound", "none.wav", "--at", 0), ("has to end in .csv", "o.svg", "--sound", "beat.wav", "--at", 0, "--fit"),
+                 ("too little", "o.csv", "--sound", "beat.wav", "--at", 0, "--seconds", 5), ("can't replace", "words.csv", "--words", "words.csv"), ("column called onset", "o.csv", "--words", "f.csv"), ("which annotation starts each", "o.csv", "--sound", "beat.wav,beat.wav", "--at", 0),
+                 ("nothing was heard", "o.csv", "--sound", "beat.wav", "--at", 500), ("follow doesn't know --cycles", "o.csv", "--cycles", 3)):
+    says(want, "follow", "heard.edf", *a)
 sys.exit(bad > 0)

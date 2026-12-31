@@ -30,6 +30,7 @@ from ._recording import (
     open_sample,
 )
 from ._spectrum import BANDS, Spectrum, spectrum
+from ._follow import Follow, follow, loudness, smooth
 from ._stats import (
     Anova,
     AnovaClusterTest,
@@ -77,6 +78,10 @@ __all__ = [
     "cluster_test",
     "effect_size",
     "fdr",
+    "follow",
+    "Follow",
+    "loudness",
+    "smooth",
     "foretell_seizures",
     "measures",
     "neighbours",

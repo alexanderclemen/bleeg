@@ -1,6 +1,6 @@
 // Types for the library. Kept by hand; checked with `tsc` against js/test/types.ts.
 
-export type ErrorCode = 'not-edf' | 'cut-short' | 'bad-header' | 'interrupted' | 'no-data' | 'bad-window' | 'too-small' | 'mixed-rates' | 'bad-epoch' | 'no-places' | 'bad-map' | 'too-few' | 'bad-shape' | 'overlap' | 'flat' | 'not-signals' | 'odd-layout' | 'averages' | 'wrong-length' | 'not-markers' | 'only-edf' | 'bad-band' | 'no-raw' | 'odd-fif' | 'not-ctf' | 'odd-matlab' | 'not-eeglab' | 'no-projections' | 'missing-file' | 'no-such-component' | 'too-short' | 'no-such-channel' | 'no-signals' | 'not-found' | 'no-memory' | 'engine';
+export type ErrorCode = 'not-edf' | 'cut-short' | 'bad-header' | 'interrupted' | 'no-data' | 'bad-window' | 'too-small' | 'mixed-rates' | 'bad-epoch' | 'no-places' | 'bad-map' | 'too-few' | 'bad-shape' | 'overlap' | 'flat' | 'not-signals' | 'odd-layout' | 'averages' | 'wrong-length' | 'not-markers' | 'only-edf' | 'bad-band' | 'no-raw' | 'odd-fif' | 'not-ctf' | 'odd-matlab' | 'not-eeglab' | 'not-events' | 'late-events' | 'not-sound' | 'no-projections' | 'missing-file' | 'no-such-component' | 'too-short' | 'no-such-channel' | 'no-signals' | 'not-found' | 'no-memory' | 'engine';
 /** The only error that the library throws for a file it can't handle. `message` is fit to show to a person. */
 export class EegError extends Error { readonly code: ErrorCode; }
 
@@ -191,6 +191,24 @@ export interface Table { data: ArrayLike<number>; count: number; size: number; }
 export interface Tests { t: Float64Array; /** Two-sided. */ p: Float64Array; /** Degrees of freedom. */ df: Float64Array; }
 /** t-tests: `a` against 0, `a` and `b` as two groups after Welch, or as pairs. */
 export function tTest(a: Table, b?: Table | null, how?: { paired?: boolean }): Promise<Tests>;
+/** What `follow` finds. */
+export interface Follow {
+  /** For each line and each signal the response at every delay: what one standard deviation of the signal adds, in the unit of the line. */ weights: Float64Array[][];
+  /** The delays in seconds. */ times: Float64Array;
+  /** For every line the correlation of the prediction with parts that it wasn't learned from. */ fit: Float64Array;
+  /** How often luck predicts any of the lines as well; NaN without permutations. */ p: Float64Array;
+  /** How strongly the weights were held back, per sample. */ ridge: number; parts: number;
+}
+/**
+ * How lines of samples follow signals such as the `loudness` of a story (temporal response functions): a ridge regression on the signals at every delay from
+ * `before` (0.1) seconds ahead of them to `after` (0.5) behind. Each tenth of the time is predicted from the others, which also chooses the ridge. `spans` are
+ * the stretches to use, as first sample and the one after the last. Filter both sides alike with `smooth`.
+ */
+export function follow(signals: ArrayLike<number> | readonly ArrayLike<number>[], lines: ArrayLike<number> | readonly ArrayLike<number>[], how: { rate: number; before?: number; after?: number; spans?: readonly (readonly [number, number])[]; ridge?: number; permutations?: number; seed?: number }): Promise<Follow>;
+/** How loud a WAV file is, `rate` times in a second: the root mean square over 10 ms to the power of 0.6. */
+export function loudness(sound: Blob | BufferSource, how: { rate: number; from?: number; seconds?: number }): Promise<Float64Array>;
+/** Filter samples as those of a recording are filtered. */
+export function smooth(samples: ArrayLike<number>, how: { rate: number; low?: number; high?: number; notch?: number }): Promise<Float64Array>;
 /** p-values adjusted after Benjamini and Hochberg: compare them with the share of false alarms to allow. NaN doesn't count. */
 export function fdr(p: ArrayLike<number>): Promise<Float64Array>;
 /** Each with the interval that holds the true value with the probability `level`. NaN where the values never vary. */

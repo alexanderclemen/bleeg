@@ -1,0 +1,52 @@
+namespace bleeg
+
+/// Two smooth signals, and three lines of which the first two answer after 3 and 5 samples.
+priv fn heard(n: u64, loud: f64) -> (Vec<f64>, Vec<f64>) {
+    let state = 7u64
+    let x: Vec<f64> = []
+    for _ in 0..2 {
+        let v: f64 = 0.0
+        for _ in 0..n {
+            v = 0.8 * v + random_unit(mut state) - 0.5
+            x.push(v + 3.0)
+        }
+    }
+    let y: Vec<f64> = []
+    for l in 0..3 {
+        for t in 0..n {
+            let a = if t >= 3 { x[t - 3] } else { 3.0 }
+            let b = if t >= 5 { x[n + t - 5] } else { 3.0 }
+            y.push((if l == 0 { 2.0 * a } else if l == 1 { 2.0 * a - b } else { 0.0 }) + loud * (random_unit(mut state) - 0.5))
+        }
+    }
+    (x, y)
+}
+
+test "a response is found at its delay" {
+    provide { std.tasks.PoolTasks } {
+        let (x, y): (Vec<f64>, Vec<f64>) = heard(3000, 0.5)
+        let f = follow(x, 2, y, 3, [(0, 1400), (1500, 3000)], -2, 12, 0.0, 99, 1) catch { _ => {
+            assert false
+            return
+        } }
+        // The size counts in standard deviations of the signal: of these about 0.48.
+        for i in 0..24 {
+            assert (f.weights[i] - (if i == 5 { 0.96 } else { 0.0 })).abs() < 0.05
+            assert (f.weights[24 + i] - (if i == 5 { 0.96 } else if i == 19 { -0.48 } else { 0.0 })).abs() < 0.05
+        }
+        assert f.fit[0] > 0.95 && f.fit[1] > 0.95 && f.fit[2].abs() < 0.2
+        assert f.p[0] == 0.01 && f.p[1] == 0.01 && f.p[2] > 0.05
+    }
+}
+
+test "what does not fit is refused" {
+    provide { std.tasks.PoolTasks } {
+        let (x, y): (Vec<f64>, Vec<f64>) = heard(300, 0.5)
+        assert (try follow(x, 2, y, 3, [(0, 40)], 0, 4, 0.0, 0, 1)) is .Err(.TooFew)
+        assert (try follow(x, 2, y, 3, [(0, 301)], 0, 4, 0.0, 0, 1)) is .Err(.BadShape)
+        assert (try follow(x, 2, y, 7, [(0, 300)], 0, 4, 0.0, 0, 1)) is .Err(.BadShape)
+        assert (try follow(x, 2, y, 3, [(0, 300)], 0, 400, 0.0, 0, 1)) is .Err(.BadShape)
+        let still: Vec<f64> = Vec.filled(600, 2.0)
+        assert (try follow(still, 2, y, 3, [(0, 300)], 0, 4, 0.0, 0, 1)) is .Err(.Flat)
+    }
+}
