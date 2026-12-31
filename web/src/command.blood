@@ -1,0 +1,85 @@
+namespace bleeg_web
+
+// The whole command line inside a web page. The files are those that somebody opened there; the page hands out their bytes and
+// takes what is written, so nothing touches a disk.
+
+shareable extern service Page {
+    /// The number of a file, or -1 when there is none and -2 for a folder.
+    fn find(path: [u8]) -> i32 = "page_find"
+    fn size(file: i32) -> f64 = "page_size"
+    /// Fill `out` from this byte on; how many there were.
+    fn read(file: i32, at: f64, mut out: [u8]) -> i32 = "page_read"
+    /// The names in a folder, each on its own line; how long they are, even when `out` is shorter.
+    fn names(path: [u8], mut out: [u8]) -> i32 = "page_names"
+    fn write(path: [u8], bytes: [u8]) = "page_write"
+    fn say(bytes: [u8]) = "page_say"
+}
+
+/// What `std.sys.SimFs` asks of a disk, answered by the page. The commands offered there only read whole files or parts, and write whole ones.
+layer Shelf: std.sim.Disk needs { Page } {
+    fn run(op: std.sim.SimOp) -> std.sim.SimOut fails { std.sys.IoError } {
+        match op {
+            .Stat { path } => {
+                let k = Page.find(std.bytes.of_str(path))
+                if k == -1 { fail std.sys.IoError { kind: .NotFound, path: path.clone() } }
+                .Meta { stat: std.sys.Stat { kind: if k == -2 { .Dir } else { .File }, len: if k < 0 { 0 } else { Page.size(k).to_u64() }, modified: std.time.Timestamp { ns: 0 }, inode: (k + 3).to_u64() } }
+            },
+            .Exists { path } => .Flag { yes: Page.find(std.bytes.of_str(path)) != -1 },
+            .Resolve { path } => .Text { text: path.clone() },
+            .Open { path, how: _ } => {
+                let k = Page.find(std.bytes.of_str(path))
+                if k < 0 { fail std.sys.IoError { kind: .NotFound, path: path.clone() } }
+                .Fd { raw: k }
+            },
+            .Close { fd: _ } => .Done,
+            .StatFd { fd } => .Meta { stat: std.sys.Stat { kind: .File, len: Page.size(fd).to_u64(), modified: std.time.Timestamp { ns: 0 }, inode: (fd + 3).to_u64() } },
+            .ReadAt { fd, at, len } => .Bytes { bytes: part(fd, at, len) },
+            .Read { path } => {
+                let k = Page.find(std.bytes.of_str(path))
+                if k < 0 { fail std.sys.IoError { kind: .NotFound, path: path.clone() } }
+                .Bytes { bytes: part(k, 0, Page.size(k).to_u64()) }
+            },
+            .List { path } => {
+                let folder = std.bytes.of_str(path)
+                let room: Vec<u8> = []
+                let long = Page.names(folder, mut room)
+                room = Vec.filled(std.num.max(long, 0).to_u64(), 0)
+                let _ = Page.names(folder, mut room)
+                let text = std.text.from_utf8_slice(room) ?? ""
+                .Entries { entries: [std.sys.DirEntry { name: n.clone(), kind: .File } for n in text.split("\n") if n.len() > 0] }
+            },
+            .Write { path, bytes } => {
+                Page.write(std.bytes.of_str(path), bytes)
+                .Done
+            },
+            _ => fail std.sys.IoError { kind: .Invalid, path: "" },
+        }
+    }
+    fn crash(_seed: u64) {}
+    fn crash_from(mut _t: std.Tape) {}
+    fn faults(_f: std.sim.SimFsFaults) {}
+    fn faults_from(mut _t: std.Tape, _max_eio_op: u64, _max_space: u64) {}
+}
+
+/// At most `long` bytes of a file.
+priv fn part(file: i32, at: u64, long: u64) -> Vec<u8> needs { Page } {
+    let size = Page.size(file).to_u64()
+    let out: Vec<u8> = Vec.filled(if at < size { std.num.min(long, size - at) } else { 0 }, 0)
+    let _ = Page.read(file, at.to_f64(), mut out)
+    out
+}
+
+layer Voice: std.sys.Stdio needs { Page } {
+    fn read_in(mut _into: std.bytes.Bytes) -> u64 { 0 }
+    fn write_out(bytes: [u8]) { Page.say(bytes) }
+    fn write_err_bytes(bytes: [u8]) { Page.say(bytes) }
+    fn eprintln(s: str) { Page.say(std.bytes.of_str("$s\n")) }
+    fn is_tty(_fd: i32) -> bool { false }
+}
+
+/// A command with its words, each on its own line, as it would stand after `bleeg` in a terminal.
+@export("eeg_command") pub fn eeg_command(words: [u8]) -> i32 {
+    let text = std.text.from_utf8_slice(words) ?? ""
+    let a: Vec<str> = [w.clone() for w in text.split("\n")]
+    provide { Page, Shelf, std.sys.SimFs, Voice, std.tasks.PoolTasks } { bleeg_cli.command(a).to_i32() }
+}

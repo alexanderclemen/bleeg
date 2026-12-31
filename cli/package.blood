@@ -1,6 +1,5 @@
 Package {
     name: "bleeg_cli"
     version: "0.1.0"
-    entry: "bleeg_cli.main"
     deps: [Dep { name: "bleeg", source: .Path { path: "../core" }, caps: [] }]
 }

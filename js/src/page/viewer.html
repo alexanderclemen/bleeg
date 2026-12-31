@@ -37,7 +37,7 @@
 <dialog id="lab" aria-labelledby="labname">
   <div class="labhead">
     <h1 id="labname">Analyse</h1>
-    <fieldset class="views"><legend>What to analyse</legend><label><input type="radio" name="view" value="spectrum" checked><span>Spectrum</span></label><label><input type="radio" name="view" value="average"><span>Average</span></label><label><input type="radio" name="view" value="ica"><span>ICA</span></label></fieldset>
+    <fieldset class="views"><legend>What to analyse</legend><label><input type="radio" name="view" value="spectrum" checked><span>Spectrum</span></label><label><input type="radio" name="view" value="average"><span>Average</span></label><label><input type="radio" name="view" value="ica"><span>ICA</span></label><label><input type="radio" name="view" value="more"><span>More</span></label></fieldset>
     <button id="shut">Close</button>
   </div>
   <div class="ask" id="sensorbox" hidden><label>Sensors<select id="sensors"></select></label></div>
@@ -52,7 +52,18 @@
     <button id="test" hidden>Test the difference</button>
   </div>
   <div class="ask" data-view="ica" hidden><button id="find">Find components</button><span id="spent" aria-hidden="true"></span><button id="cut" hidden>Remove from the traces</button><button id="uncut" hidden>Put back</button></div>
+  <div class="ask" data-view="more" hidden>
+    <label>Analysis<select id="task"><option value="rhythms">Rhythms and background<option value="timefreq">Time and frequency<option value="connect">Connections<option value="decode">Decoding<option value="sleep">Sleep stages<option value="repair">Broken electrodes</select></label>
+    <label data-field="around">Around<select id="around"></select></label>
+    <label data-field="versus">Against<select id="against"></select></label>
+    <label data-field="span">Over<select id="span"></select></label>
+    <label data-field="band">Learn from<select id="rhythm"><option value="">Voltage<option value="8:30">Rhythms, 8 to 30 Hz<option value="4:8">Theta, 4 to 8 Hz<option value="8:13">Alpha, 8 to 13 Hz<option value="13:30">Beta, 13 to 30 Hz</select></label>
+    <label data-field="epoch">Seconds before<input id="early" type="number" min="0" max="60" step="0.1" value="0.5"></label>
+    <label data-field="epoch">Seconds after<input id="late" type="number" min="0" max="60" step="0.1" value="1.5"></label>
+    <button id="go" class="main">Start</button><button id="savepicture" hidden>Save picture</button><button data-save="csv" hidden></button><button data-save="edf" hidden></button><button data-save="copy" hidden></button>
+  </div>
   <div id="graph" data-view="spectrum average"><div class="labplot"><canvas id="plot" tabindex="0" role="slider"></canvas></div><div id="maps"></div></div>
   <div class="labnote"><span id="legend"></span><span id="point"></span><span id="labsay" role="status"></span></div>
+  <div id="result" data-view="more" hidden></div>
   <div class="labtable"><table id="table"></table></div>
 </dialog>

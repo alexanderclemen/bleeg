@@ -470,3 +470,57 @@ test('a CTF recording opens from its files, also when its folder is dropped', as
   await named(p, 'made');
   assert.deepEqual(p.faults, []);
 });
+
+/** The command line in the page: choose one, start it and give back what it says. */
+async function command(p, task, choices = {}) {
+  if (!await p.locator('#lab').isVisible()) await p.click('#analyse');
+  await p.getByText('More', { exact: true }).click(); await p.selectOption('#task', task);
+  for (const [id, v] of Object.entries(choices)) if (/^(early|late)$/.test(id)) { await p.fill(`#${id}`, v); await p.locator(`#${id}`).blur(); } else await p.selectOption(`#${id}`, v);
+  await p.waitForFunction(() => !/still being read/.test(document.querySelector('eeg-viewer').shadowRoot.getElementById('labsay').textContent));
+  await p.click('#go'); await settled(p);
+  return inner(p, 'labsay');
+}
+const drawn = p => p.waitForFunction(() => document.querySelector('eeg-viewer').shadowRoot.querySelector('#result img')?.naturalWidth > 100);
+
+test('more analyses run in the page and can be saved', async () => {
+  const p = await analyse('More');
+  assert.match(await inner(p, 'labsay'), /background/);
+  assert.match(await command(p, 'decode', { around: 'at a', against: 'at b', early: '0.2', late: '0.8' }), /single trials tell a from b|Single trials tell a from b/);
+  await drawn(p);
+  const [table] = await Promise.all([p.waitForEvent('download'), p.click('[data-save=csv]')]);
+  assert.equal(table.suggestedFilename(), 'decode.csv');
+  assert.match(await readFile(await table.path(), 'utf8'), /^seconds,right,p\n/);
+  const [picture] = await Promise.all([p.waitForEvent('download'), p.click('#savepicture')]);
+  assert.match(await readFile(await picture.path(), 'utf8'), /^<svg .*<\/svg>\n$/s);
+  // Another choice takes the old result away.
+  await p.selectOption('#rhythm', '8:30');
+  assert.equal(await p.locator('#result img').count(), 0);
+  assert.ok(await p.locator('#savepicture').isHidden());
+  await command(p, 'rhythms', { span: 'page' }); await drawn(p);
+  await command(p, 'timefreq', { around: 'at a' }); await drawn(p);
+  await command(p, 'connect', { around: '', span: 'all' }); await drawn(p);
+  await command(p, 'repair');
+  assert.equal(await p.locator('#table tbody tr').count(), HEADS.length);
+  assert.match(await command(p, 'sleep'), /\w/);
+  await p.setViewportSize({ width: 360, height: 640 });
+  await command(p, 'rhythms'); await drawn(p);
+  assert.ok(await p.evaluate(() => { const b = document.querySelector('eeg-viewer').shadowRoot.getElementById('lab'); return b.scrollWidth <= b.clientWidth; }));
+  assert.deepEqual(p.faults, []);
+});
+
+test('more analyses work without workers, as an element, and on recordings of several files', async () => {
+  const one = async (address, files) => {
+    const p = await page(address);
+    await p.locator('#pick').waitFor({ state: 'attached' }); await p.setInputFiles('#pick', files);
+    await p.locator('#analyse').waitFor(); await p.waitForTimeout(200);
+    return p;
+  };
+  const mine = { name: 'made.edf', mimeType: '', buffer: made() }, disk = new URL('eeg-viewer.html', dist).href, at = name => fileURLToPath(new URL(`../../tests/eeglab/${name}`, import.meta.url));
+  for (const [address, files] of [[`${base}/strict`, mine], [`${base}/element`, mine], [disk, [at('beside.fdt'), at('beside.set')]], [disk, await taken(night())], [disk, (await taken([fif()]))], [disk, await taken(ctf())]]) {
+    const p = await one(address, files), said = await command(p, 'timefreq');
+    assert.doesNotMatch(said, /could not read|unexpectedly|isn't beside|too much/, JSON.stringify(files).slice(0, 60));
+    if (!/too short|longer|no stretch/i.test(said)) await drawn(p).catch(() => assert.fail(said));
+    assert.deepEqual(p.faults, []);
+    await p.close();
+  }
+});

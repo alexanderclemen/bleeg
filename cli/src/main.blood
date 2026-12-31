@@ -172,26 +172,24 @@ priv fn known(cmd: str) -> bool {
 /// Why a command stopped: a sentence for the person who typed it.
 struct Wrong { why: str }
 
-pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
-        let a = std.os.args()
-        if a.len() == 0 || a[0] == "help" || a.contains("--help") || a.contains("-h") {
-            say(HELP)
-            return 0
-        }
-        if a.len() < 2 {
-            say(HELP)
-            std.sys.Stdio.eprintln(if known(a[0]) { "${a[0]} needs the name of a file" } else { "no command called ${a[0]}" })
-            return 2
-        }
-        run(a) catch {
-            e => {
-                tell("${a[1]}: ${e.why}")
-                return 1
-            },
-        }
-        0
+/// Do what these words ask for, and say how it ended: 0 when all went well. `terminal` calls it with the machine's files, and `web` with those opened in the viewer.
+pub fn command(a: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    if a.len() == 0 || a[0] == "help" || a.contains("--help") || a.contains("-h") {
+        say(HELP)
+        return 0
     }
+    if a.len() < 2 {
+        say(HELP)
+        std.sys.Stdio.eprintln(if known(a[0]) { "${a[0]} needs the name of a file" } else { "no command called ${a[0]}" })
+        return 2
+    }
+    run(a) catch {
+        e => {
+            tell("${a[1]}: ${e.why}")
+            return 1
+        },
+    }
+    0
 }
 
 /// Texts of a file without what a terminal would obey: colours, titles, a cursor that wipes what stands there.

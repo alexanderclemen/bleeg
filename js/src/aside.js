@@ -1,12 +1,14 @@
 import { open } from './index.js';
 import { clusterTest } from './stats.js';
 import { neighbours } from './places.js';
+import { perform } from './command.js';
 
 // The library a second time in a worker, so that the page keeps answering while an analysis runs, and so that it can be stopped.
 
 /** What the window asks for. It uses nothing from around it, because the worker gets it as text. */
-function answers(EEG) {
+function answers(EEG, perform) {
   return async ({ kind, source, options }, tell) => {
+    if (kind === 'command') return perform({ source, ...options });
     const r = await EEG.open(source);
     if (kind === 'spectrum') return r.spectrum(options);
     if (kind === 'average') { const got = []; for (const events of options.events) got.push(await r.average({ ...options, events })); return got; }
@@ -34,7 +36,7 @@ function aside() {
   function start() {
     // LIBRARY_FOR_WORKER is written by the packer: the code that makes `EEG` in the worker, and which kind of script that is.
     address ??= URL.createObjectURL(new Blob([`${LIBRARY_FOR_WORKER.code}
-      const answer = (${answers})(EEG);
+      const answer = (${answers})(EEG, ${perform});
       onmessage = async ({ data }) => { try { postMessage({ got: await answer(data, step => postMessage({ step })) }); } catch (e) { postMessage({ wrong: e.message }); } };
       postMessage({});`], { type: 'text/javascript' }));
     const w = new Worker(address, { type: LIBRARY_FOR_WORKER.type });
@@ -58,7 +60,7 @@ function aside() {
     return w;
   }
   /** Some pages forbid workers. Then the work is done here, and the page stands still meanwhile. */
-  const here = ({ question, tell, done, fail }) => { setTimeout(() => answers({ open, clusterTest, neighbours })(question, tell).then(done, fail), 50); };
+  const here = ({ question, tell, done, fail }) => { setTimeout(() => answers({ open, clusterTest, neighbours }, perform)(question, tell).then(done, fail), 50); };
 
   /** Ask one thing; a question that is still being worked on is dropped, and its answer is then undefined. */
   function ask(question, tell = () => {}) {

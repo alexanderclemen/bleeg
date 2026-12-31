@@ -133,7 +133,7 @@ Repeat it with [`bench/compare.py`](../bench/compare.py). EDFbrowser and EEGLAB 
 | Read other formats | BrainVision, EEGLAB, FIF, CTF | about 30 readers | no | no |
 | Band-pass, notch | yes | yes | no | no |
 | Average, ear or any other reference; bipolar montages | yes | yes | no | no |
-| Look at traces | in a browser, one 500 KB file | window from Python | no | no |
+| Look at traces | in a browser, one file of 1.5 MB | window from Python | no | no |
 | Remove the patient | yes | yes | by hand | yes |
 | Use it without Python | in a browser, Node, command line | no | no | no |
 | Power spectrum, frequency bands | yes | yes | no | no |
@@ -172,7 +172,7 @@ below 0.5 in five, so don't draw conclusions from a repaired electrode alone. Th
 **Power of a band over time** varies as slowly as the parts of 10 Hz are wide, so a sudden start looks spread over about 50 ms to both sides. Remove the mains hum inside the band with several notches.
 
 **Time-frequency maps.** Slow waves are blurred in time and fast ones in frequency: with five cycles, a wave of 10 Hz spreads over about 80 ms to both sides and one of 2 Hz over about 400 ms. What follows an event at once therefore also leaks a little into the time before it. End the baseline earlier, such as `--baseline -0.5:-0.1`, when that matters.
-There is no test over people for whole maps, and they are only in the command line, not in the viewer, JavaScript or Python.
+There is no test over people for whole maps, and they are in the command line and the viewer, not in JavaScript or Python.
 
 **No source localisation.** The calculation works in Blood and agrees with MNE's, but it isn't part of bleeg. With an assumed head shape
 instead of the person's MRI, a single source was found 10 to 15 mm off (median), and in one case of ten it was off by more than 18 to 28 mm. When two places were active at once, as in

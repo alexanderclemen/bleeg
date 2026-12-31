@@ -1,0 +1,6 @@
+Package {
+    name: "bleeg_web"
+    version: "0.1.0"
+    deps: [Dep { name: "bleeg_cli", source: .Path { path: "../cli" }, caps: [] }]
+    ffi: Ffi { symbols: ["eeg_*", "page_*"], common: Link { ld_flags: ["--allow-undefined"] } }
+}

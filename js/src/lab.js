@@ -3,8 +3,9 @@ import { canvas, nice } from './viewer.js';
 import { aside } from './aside.js';
 import { averageView } from './average.js';
 import { icaView } from './components.js';
+import { commandView } from './command.js';
 
-// The window for analyses: a choice of three, each with a table to pick the channel that stands out, and one plot that they share.
+// The window for analyses: a choice of four, each with a table to pick the channel that stands out, and one plot that they share.
 
 const HEIGHT = 280, LEFT = 46, RIGHT = 12, TOP = 26, BOTTOM = 26;
 /** What says where on the head a line was measured: its name, or the channel when the recording knows places. A difference of two electrodes has none. */
@@ -119,7 +120,7 @@ function lab(host, root, now, remove) {
   }
 
   const shared = { $, root, now, say, run, halt, clear, table, texts, offer, lines, sortOf, remove, plot: p => { plot = p; }, at: () => at, move, paint };
-  const views = { spectrum, average: averageView(shared), ica: icaView(shared) };
+  const views = { spectrum, average: averageView(shared), ica: icaView(shared), more: commandView(shared) };
 
   function choose(name) {
     halt(); view = name; at = null;

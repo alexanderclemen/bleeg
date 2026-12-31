@@ -33,7 +33,7 @@ each function are the reference.
 | `clean.blood` | taking the person out: `Recording.clean_header`, `Recording.clean_notes` |
 | `sample.blood` | the made-up example |
 
-`wasm/` is the door to JavaScript, `cli/` the command line, `python/` the Python package around the same engine, `tools/` puts `js/dist` together, `bench/` times the library.
+`wasm/` is the door to JavaScript, `cli/` the commands, `terminal/` makes the program of them and `web/` the part of the viewer, `python/` the Python package around the same engine, `tools/` puts `js/dist` together, `bench/` times the library.
 
 What isn't Blood: `js/src` loads pieces of the file, paints on a canvas and handles buttons and keys.
 

@@ -20,13 +20,13 @@ pub fn main() -> u8 {
             }
             return 0
         }
-        if a.len() != 3 || a[0] != "pack" {
-            std.sys.Stdio.eprintln("pack JS_FOLDER ENGINE.wasm    put the browser and Node package together in JS_FOLDER/dist")
+        if a.len() != 4 || a[0] != "pack" {
+            std.sys.Stdio.eprintln("pack JS_FOLDER ENGINE.wasm COMMAND.wasm    put the browser and Node package together in JS_FOLDER/dist")
             std.sys.Stdio.eprintln("learn NIGHTS OUT.blood       teach the network that stages sleep")
             std.sys.Stdio.eprintln("judge NIGHTS                 how well it agrees with experts")
             return 2
         }
-        pack(a[1], a[2]) catch {
+        pack(a[1], a[2], a[3]) catch {
             e => {
                 std.sys.Stdio.eprintln(e.why)
                 return 1
@@ -59,12 +59,14 @@ priv fn inner(s: str) -> str {
 /// Text as a JavaScript string that may also stand inside a <script> element.
 priv fn quoted(s: str) -> str { std.json.encode(s).replace("</", "<\\/") }
 
-priv fn pack(js: str, engine: str) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+priv fn pack(js: str, engine: str, command: str) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
     let wasm = std.sys.Fs.read(engine) catch { _ => fail Wrong { why: "could not read $engine" } }
     let packed = std.enc.base64_str(std.compress.deflate.deflate_level(wasm, 9), .Standard)
+    let program = std.sys.Fs.read(command) catch { _ => fail Wrong { why: "could not read $command" } }
+    let packed2 = std.enc.base64_str(std.compress.deflate.deflate_level(program, 9), .Standard)
     let page = quoted("<style>${read("$js/src/page/viewer.css")?}</style>${read("$js/src/page/viewer.html")?}")
     let library = "const ENGINE = '$packed';\n${inner(read("$js/src/engine.js")?)}${inner(read("$js/src/index.js")?)}${inner(read("$js/src/brainvision.js")?)}${inner(read("$js/src/meg.js")?)}${inner(read("$js/src/eeglab.js")?)}${inner(read("$js/src/epochs.js")?)}${inner(read("$js/src/places.js")?)}${inner(read("$js/src/stats.js")?)}${inner(read("$js/src/ica.js")?)}"
-    let viewer = "const PAGE = $page;\n${inner(read("$js/src/viewer.js")?)}${inner(read("$js/src/lab.js")?)}${inner(read("$js/src/average.js")?)}${inner(read("$js/src/components.js")?)}${inner(read("$js/src/aside.js")?)}"
+    let viewer = "const PAGE = $page;\nconst COMMAND = '$packed2';\n${inner(read("$js/src/viewer.js")?)}${inner(read("$js/src/lab.js")?)}${inner(read("$js/src/average.js")?)}${inner(read("$js/src/components.js")?)}${inner(read("$js/src/command.js")?)}${inner(read("$js/src/aside.js")?)}"
     let out = "$js/dist"
     std.sys.Fs.make_dir_all(out) catch { _ => fail Wrong { why: "could not make $out" } }
     write("$out/index.js", "$NOTICE${library}export { $LIBRARY };\n")?

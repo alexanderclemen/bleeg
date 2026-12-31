@@ -1,0 +1,6 @@
+Package {
+    name: "bleeg_terminal"
+    version: "0.1.0"
+    entry: "bleeg_terminal.main"
+    deps: [Dep { name: "bleeg_cli", source: .Path { path: "../cli" }, caps: [] }]
+}

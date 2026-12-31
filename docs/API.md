@@ -83,10 +83,13 @@ Everything that can go wrong with a file throws an `EegError` with a `code` and 
 - `eeg-open` fires with the recording as `detail`, `eeg-error` with the error.
 - It follows the light or dark setting of the system.
 
-**Analyse** has three views. Average uses the filters, montage and ticked channels of the viewer; "Test the difference" compares two annotations with 1000 shuffles.
+**Analyse** has four views. Average uses the filters, montage and ticked channels of the viewer; "Test the difference" compares two annotations with 1000 shuffles.
 A long file has to be read to its end once before its annotations can be averaged.
 Spectrum uses no filters. ICA takes the ticked head electrodes of the whole recording, and the components that you remove are gone from traces,
 spectrum and average until you put them back. The file itself never changes.
+
+**More** holds rhythms and their background, time and frequency, connections, decoding, sleep stages and broken electrodes. These are the commands of the [command line](BLOOD.md#the-command-line), which the page carries in itself, so both write the same tables and pictures. They use the ticked channels and the montage,
+but not the filters, except decoding from voltages; components that were removed stay in. Sleep stages and broken electrodes always look at the whole recording as it is. For very long recordings with many channels take a part, or use the command line, which is two to four times as fast.
 
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="ica-dark.png">
