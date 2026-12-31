@@ -3,7 +3,7 @@ namespace bleeg_wasm
 // The door to JavaScript. Every call gets the header again and remembers nothing, so a damaged file can't leave
 // anything behind. Results below 0 are errors.
 
-const ALL_BAD: [bleeg.Bad; 22] = [.NotEdf, .Truncated, .BadHeader, .Interrupted, .NoData, .BadWindow, .BufferTooSmall, .MixedRates, .BadEpoch, .NoPlaces, .BadMap, .TooFew, .BadShape, .Overlap, .Flat, .NotWaves, .OddLayout, .Averages, .WrongLength, .NotMarkers, .OnlyEdf, .BadBand]
+const ALL_BAD: [bleeg.Bad; 25] = [.NotEdf, .Truncated, .BadHeader, .Interrupted, .NoData, .BadWindow, .BufferTooSmall, .MixedRates, .BadEpoch, .NoPlaces, .BadMap, .TooFew, .BadShape, .Overlap, .Flat, .NotWaves, .OddLayout, .Averages, .WrongLength, .NotMarkers, .OnlyEdf, .BadBand, .NoRaw, .OddFif, .NotCtf]
 
 fn code(b: bleeg.Bad) -> i32 {
     for i in 0..ALL_BAD.len() {
@@ -36,6 +36,17 @@ struct ChannelFacts {
     /// The electrode that a contact belongs to; empty for any other channel.
     shaft: str
     rate: f64
+    /// The file itself calls it bad.
+    bad: bool
+    /// Where the sensor is, when the file tells: right, front and up in metres; else empty.
+    place: Vec<f64>
+}
+
+@derive(std.Json)
+struct ProjectionFacts {
+    name: str
+    channels: Vec<u32>
+    done: bool
 }
 
 @derive(std.Json)
@@ -49,6 +60,18 @@ struct Facts {
     interrupted: bool
     /// One channel after the other over the whole file.
     across: bool
+    /// First record and first byte of every block, one pair after the other; see `bleeg.Block`.
+    blocks: Vec<u64>
+    stretch: u64
+    /// What stands in the header already, for files that have it there.
+    told: Vec<NoteFacts>
+    begun: f64
+    stops: Vec<Vec<Option<f64>>>
+    projections: Vec<ProjectionFacts>
+    trigger: Option<u32>
+    /// The channel with the clock of a CTF scanner, see `eeg_ctf_clock`.
+    clock: Option<u64>
+    shielded: bool
     date: str
     time: str
     channels: Vec<ChannelFacts>
@@ -62,6 +85,8 @@ priv fn kind_name(k: bleeg.Kind) -> str {
     match k {
         .Scalp => "scalp",
         .Contact => "contact",
+        .Magnet => "mag",
+        .Gradient => "grad",
         .Bipolar => "bipolar",
         .Volts => "volts",
         .Other => "other",
@@ -70,6 +95,18 @@ priv fn kind_name(k: bleeg.Kind) -> str {
 }
 
 priv fn pairs(list: Vec<bleeg.Trace>) -> Vec<Vec<u32>> { [[t.plus, t.minus] for t in list] }
+
+priv fn blocks_of(r: bleeg.Recording) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity(2 * r.blocks.len())
+    for b in r.blocks {
+        out.push(b.from)
+        out.push(b.at)
+    }
+    out
+}
+
+/// Record, lasts (null when unknown) and start of every pause; see `bleeg.Pause`.
+fn stops(r: bleeg.Recording) -> Vec<Vec<Option<f64>>> { [[.Some(p.record.to_f64()), if p.lasts.is_finite() { .Some(p.lasts) } else { .None }, .Some(p.start)] for p in r.pauses] }
 
 /// The header as JSON.
 @export("eeg_open") pub fn eeg_open(d: [u8], size: f64, mut out: [u8]) -> i32 {
@@ -85,13 +122,19 @@ priv fn pairs(list: Vec<bleeg.Trace>) -> Vec<Vec<u32>> { [[t.plus, t.minus] for 
             kind: kind_name(r.channels[i].kind)
             shaft: if r.channels[i].kind is .Contact && bleeg.contact_of(r.channels[i].label) is .Some(c) { c.shaft } else { "" }
             rate: r.rate(i)
+            bad: r.channels[i].bad
+            place: if r.channels[i].place is .Some((x, y, z)) { [x, y, z] } else { [] }
         })
     }
-    let f = Facts { format: r.format_name(), header: r.header, records: r.records, span: r.span, size: r.size, short: r.short, interrupted: r.unsettled, across: r.layout is .Rows, date: r.date.clone(), time: r.time.clone(), channels: move list, longitudinal: pairs(r.longitudinal()), transverse: pairs(r.transverse()), shafts: pairs(r.shafts()), ears: r.ears() }
+    let f = Facts { format: r.format_name(), header: r.header, records: r.records, span: r.span, size: r.size, short: r.short, interrupted: r.unsettled, across: r.layout is .Rows, blocks: blocks_of(r), stretch: r.stretch, told: [NoteFacts { at: n.at, lasts: n.lasts, text: n.text.clone() } for n in r.told], begun: r.begin, stops: stops(r), projections: [ProjectionFacts { name: p.name.clone(), channels: p.channels.clone(), done: p.done } for p in r.projections], trigger: r.trigger, clock: r.ctf_clock(), shielded: r.shielded, date: r.date.clone(), time: r.time.clone(), channels: move list, longitudinal: pairs(r.longitudinal()), transverse: pairs(r.transverse()), shafts: pairs(r.shafts()), ears: r.ears() }
     give(std.json.encode(f), mut out)
 }
 
-/// Numbers in a look: low, high, hum, average, seven more frequencies like hum, and from where to where to take the power.
+/// The number for the reference: 1 for the average, 2 for taking out the projections, 3 for both.
+fn averages(v: f64) -> bool { v == 1.0 || v == 3.0 }
+fn projects(v: f64) -> bool { v == 2.0 || v == 3.0 }
+
+/// Numbers in a look: low, high, hum, reference, seven more frequencies like hum, and from where to where to take the power.
 /// Components to take out may follow.
 const LOOK: u64 = 13
 
@@ -100,11 +143,11 @@ fn look(v: [f64]) -> bleeg.Look {
 }
 
 /// `lines` holds two channels per line, the second 0xffffffff when there is none; `refs` what to measure against, or with
-/// v[3] not 0 what to leave out of the average.
+/// v[3] of 1 or 3 what to leave out of the average.
 priv fn montage(lines: [u32], refs: [u32], v: [f64]) -> bleeg.Montage {
     let list: Vec<bleeg.Trace> = []
     for i in 0..lines.len() / 2 { list.push(bleeg.Trace { plus: lines[2 * i], minus: lines[2 * i + 1] }) }
-    bleeg.Montage { traces: move list, average: v[3] != 0.0, refs: refs.to_vec(), cut: if v.len() > LOOK { .Some(cut(v[LOOK..v.len()])) } else { .None } }
+    bleeg.Montage { traces: move list, average: averages(v[3]), project: projects(v[3]), refs: refs.to_vec(), cut: if v.len() > LOOK { .Some(cut(v[LOOK..v.len()])) } else { .None } }
 }
 
 /// A line by name into out[0] and out[1]; 0 when there is none.

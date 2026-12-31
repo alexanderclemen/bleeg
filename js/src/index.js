@@ -1,17 +1,18 @@
 import { boot, EegError, lookOf, unitOf } from './engine.js';
 import { gather, across } from './brainvision.js';
+import { fromBlocks, rowOf } from './meg.js';
 import { cutEpochs, averageEpochs, windowsOfTrials } from './epochs.js';
 import { takeApart } from './ica.js';
 
 /** Start the engine. `open` does this by itself. */
 export async function load() { await boot(); }
 
-/** Open a recording from a File, a Blob or bytes, or from a list with the files of a BrainVision recording. Only the parts that are needed are read. */
+/** Open a recording from a File, a Blob or bytes, or from a list with the files of a BrainVision, CTF or divided FIF recording. Only the parts that are needed are read. */
 export async function open(source) {
   const engine = await boot(), { blob, start, facts: more } = await gather(engine, source);
   const facts = { ...JSON.parse(engine.text('eeg_open', start, blob.size)), ...more }, head = more ? start : start.slice(0, facts.header);
-  const clock = facts.interrupted ? await clockOf(engine, blob, head, facts) : facts.pauses ? Float64Array.from([facts.begin, ...facts.pauses.flat()], v => v ?? NaN) : null;
-  const recording = new Recording(engine, blob, clock ? await bytesOf(new Blob(more ? [head, '\0bleeg pauses\0', clock] : [head, clock])) : head, facts, clock);
+  const clock = facts.interrupted ? await clockOf(engine, blob, head, facts) : facts.pauses ? Float64Array.from([facts.begin, ...facts.pauses.flat()], v => v ?? NaN) : facts.blocks.length ? Float64Array.from([facts.begun, ...facts.stops.flat()], v => v ?? NaN) : null;
+  const recording = new Recording(engine, blob, clock && !facts.blocks.length ? await bytesOf(new Blob(more ? [head, '\0bleeg pauses\0', clock] : [head, clock])) : head, facts, clock);
   /** What was opened, to open it once more somewhere else, such as in a worker. */
   recording.source = source;
   return recording;
@@ -46,6 +47,8 @@ async function* piecesOf(blob, { header, size, records }) {
   for (let a = 0; a < records; a += step) yield await bytesOf(blob, header + a * size, header + Math.min(a + step, records) * size);
 }
 const NOTHING = 0xffffffff;
+/** fT/cm as (fT/cm)². */
+const squared = unit => unit.includes('/') ? `(${unit})²` : `${unit}²`;
 const json = v => new TextEncoder().encode(JSON.stringify(v));
 /** The usual bands with their edges in Hz. A band holds its lower edge and not its upper one. */
 export const BANDS = { delta: [1, 4], theta: [4, 8], alpha: [8, 13], beta: [13, 30], gamma: [30, 45] };
@@ -62,12 +65,22 @@ const pairs = list => Array.from({ length: list.length / 2 }, (_, i) => [list[2 
 function flat(list) { const n = list[0].length, out = new Float64Array(n * list.length); list.forEach((v, i) => out.set(v, i * n)); return out; }
 
 export class Recording {
-  #engine; #blob; #head; #facts; #held = null; #base = null; #jumps = [];
+  #engine; #blob; #head; #facts; #held = null; #base = null; #codes = null; #jumps = [];
   constructor(engine, blob, head, facts, clock) {
     this.#engine = engine; this.#blob = blob; this.#facts = facts; this.#head = head;
     this.format = facts.format; this.date = facts.date; this.time = facts.time; this.cutShort = facts.short; this.missing = facts.missing;
+    /** Of a divided FIF recording the next file, when it wasn't given: then this is only the part before it. */
+    this.continues = facts.continues;
+    /** The names of the files that make up a FIF recording, in their order. */
+    this.files = facts.files;
+    /** Recorded with MaxShield, which distorts the signals until MaxFilter or the like has been at them. */
+    this.shielded = facts.shielded;
+    /** Patterns of outside noise that a MEG recording describes, to take out with `projections: true`; `done` when the file is without them already. */
+    this.projections = facts.projections;
     this.seconds = facts.records * facts.span;
-    this.channels = facts.channels.map((c, index) => ({ index, ...c }));
+    this.channels = facts.channels.map((c, index) => ({ index, ...c, place: c.place.length ? { x: c.place[0], y: c.place[1], z: c.place[2] } : null }));
+    /** The channel whose codes mark the events of a MEG recording. */
+    this.trigger = facts.trigger === null ? undefined : this.channels[facts.trigger];
     /** The channels that hold signals and not annotations. */
     this.signals = this.channels.filter(c => c.kind !== 'notes');
     const lines = pairs => pairs.map(([a, b]) => this.#difference(a, b));
@@ -94,7 +107,7 @@ export class Recording {
   /** Seconds that had really passed at a recorded time since the start time in the header; at a pause, after it. */
   elapsed(t) { const j = this.#jumps.findLast(j => j.at <= t) ?? this.#jumps[0]; return j.start + (t - j.at); }
 
-  #records(first, count) { const { header, size } = this.#facts; if (this.#facts.across) return bytesOf(across(this.#blob, this.#facts, first, count)); return bytesOf(this.#blob, header + first * size, header + (first + count) * size); }
+  #records(first, count) { const { header, size } = this.#facts; if (this.#facts.blocks.length) return fromBlocks(this.#blob, this.#facts, first, count); if (this.#facts.across) return bytesOf(across(this.#blob, this.#facts, first, count)); return bytesOf(this.#blob, header + first * size, header + (first + count) * size); }
   #difference(a, b) { const plus = this.channels[a], minus = this.channels[b]; return { label: `${plus.name}-${minus.name}`, name: `${plus.name}-${minus.name}`, unit: plus.unit, kind: 'bipolar', rate: plus.rate, plus, minus }; }
   /** A line from what the caller names: a channel or a difference, its index, or its name. */
   #line(which) {
@@ -105,14 +118,25 @@ export class Recording {
     }
     return this.channels[which];
   }
+  /** Names as the caller gives them, where "mag", "grad" and "eeg" stand for all good channels of a kind. */
+  #named(channels) {
+    return channels.flatMap(c => {
+      const kind = { mag: 'mag', grad: 'grad', eeg: 'scalp' }[c];
+      if (!kind || this.#line(c)) return [c];
+      const all = this.signals.filter(s => s.kind === kind && !s.bad);
+      if (!all.length) throw new EegError('no-such-channel', `This recording has no good channels of the kind ${c}.`);
+      return all;
+    });
+  }
   /** The lines to compute, for the caller and for the engine. */
-  #montage({ channels, reference, bad = [] }) {
+  #montage({ channels, reference, bad = [], projections }) {
     const known = c => { const l = this.#line(c); if (!l || l.kind === 'notes') throw new EegError('no-such-channel', `There is no signal called ${c?.label ?? c}.`); return l; };
     const gone = [bad].flat().map(known);
-    const lines = channels?.map(known) ?? this.signals.filter(c => !gone.includes(c));
+    const lines = (channels && this.#named([channels].flat()).map(known)) ?? this.signals.filter(c => !c.bad && !gone.includes(c));
+    if (projections && !this.projections.some(p => !p.done)) throw new EegError('no-projections', 'This recording holds no projections to take out.');
     const against = reference === 'ears' ? this.ears : reference === 'average' ? gone : !reference ? [] : [reference].flat().map(known);
     // Without them nothing would be subtracted, and nobody would notice.
-    if (reference === 'average' && !['scalp', 'contact'].some(k => this.signals.filter(c => c.kind === k && !gone.includes(c)).length > 1)) throw new EegError('no-such-channel', "An average reference needs two or more electrodes, and no such names are recognised in this recording. Name the electrodes instead.");
+    if (reference === 'average' && !['scalp', 'contact'].some(k => this.signals.filter(c => c.kind === k && !c.bad && !gone.includes(c)).length > 1)) throw new EegError('no-such-channel', "An average reference needs two or more electrodes, and no such names are recognised in this recording. Name the electrodes instead.");
     if (reference === 'ears' && !against.length) throw new EegError('no-such-channel', 'This recording has no pair of ear electrodes.');
     if (against.some(c => c.plus)) throw new EegError('no-such-channel', 'A reference has to be single electrodes.');
     return [lines, new Uint32Array(lines.flatMap(l => l.plus ? [l.plus.index, l.minus.index] : [l.index, NOTHING])), new Uint32Array(against.map(c => c.index))];
@@ -128,7 +152,7 @@ export class Recording {
     const [, , refs] = this.#montage({ channels: ica.channels, reference: ica.reference, bad: ica.bad }), gone = [...new Set(components)];
     for (const k of gone) if (!(Number.isInteger(k) && k >= 0 && k < ica.components)) throw new EegError('no-such-component', `There is no component ${k}. They are numbered 0 to ${ica.components - 1}.`);
     return Float64Array.from([
-      ...look, n, refs.length, gone.length, ica.reference === 'average' ? 1 : 0, ...ica.channels, ...refs, ...ica.mean,
+      ...look, n, refs.length, gone.length, (ica.reference === 'average' ? 1 : 0) + (ica.projections ? 2 : 0), ...ica.channels, ...refs, ...ica.mean,
       ...gone.flatMap(k => [...ica.unmixing.subarray(k * n, (k + 1) * n)]), ...ica.channels.flatMap((_, i) => gone.map(k => ica.mixing[i * ica.components + k])),
     ]);
   }
@@ -167,12 +191,29 @@ export class Recording {
     return { electrodes, lines: lines.map((channel, k) => { const o = out.subarray(k * stride, (k + 1) * stride); return { channel, pairs: o[0] === 2, start: o[2], step: o[3], values: o.subarray(4, 4 + o[1]) }; }) };
   }
 
+  /** What a MEG recording says itself, and the events on its trigger channel, for which all of it is read once. */
+  #coded() {
+    return this.#codes ??= (async () => {
+      const { told, markers = [], size, records } = this.#facts, out = [...told, ...markers], c = this.trigger;
+      if (c) {
+        const x = new Float64Array(records), step = Math.max(1, Math.floor((8 << 20) / size)), one = new Uint32Array([c.index, NOTHING]), look = lookOf(), none = new Uint32Array(0);
+        if (this.#facts.across) this.#engine.call('eeg_row', this.#head, this.#blob.size, c.index, await bytesOf(rowOf(this.#blob, this.#facts, c.index)), { out: x });
+        else for (let a = 0; a < records; a += step) {
+          const n = Math.min(step, records - a), got = this.#engine.sized(Float64Array, n + 8, 'eeg_values', this.#head, this.#blob.size, await this.#records(a, n), a, one, none, a / c.rate, (a + n) / c.rate, look);
+          x.set(got.subarray(1), a);
+        }
+        out.push(...JSON.parse(this.#engine.text('eeg_triggers', x, c.rate)));
+      }
+      return out.sort((a, b) => a.at - b.at);
+    })().catch(e => { this.#codes = null; throw e; });
+  }
   #notes(part, clocks) { return JSON.parse(this.#engine.text('eeg_notes', this.#head, this.#blob.size, part, clocks ? 1 : 0)); }
 
   /** All annotations: { at, lasts, text }, in recorded seconds from the first sample. `found` hears of them piece by piece. */
   async notes(found) {
     let all = [];
     // BrainVision markers were read when the recording was opened.
+    if (this.#facts.blocks.length) { all = await this.#coded(); if (all.length) found?.(all); return all; }
     if (this.#facts.notes) { all = this.#facts.notes.map(n => ({ ...n })).sort((a, b) => a.at - b.at); if (all.length) found?.(all); return all; }
     if (this.signals.length === this.channels.length) return all;
     // The first record may start a fraction of a second after the time in the header.
@@ -221,7 +262,7 @@ export class Recording {
       const hz = Float64Array.from({ length: bins }, (_, k) => k * rate / n);
       same.forEach((l, i) => {
         const all = sum.slice(i * each, (i + 1) * each).map(v => v / segments);
-        lines.forEach((m, k) => { if (m === l) out[k] = { label: l.label, unit: `${l.unit}²/Hz`, rate, segments, hz, power: all.subarray(0, bins), bands: Object.fromEntries(Object.entries(BANDS).map(([b, [low]], j) => [b, low < rate / 2 ? all[bins + j] : NaN])) }; });
+        lines.forEach((m, k) => { if (m === l) out[k] = { label: l.label, unit: `${squared(l.unit)}/Hz`, rate, segments, hz, power: all.subarray(0, bins), bands: Object.fromEntries(Object.entries(BANDS).map(([b, [low]], j) => [b, low < rate / 2 ? all[bins + j] : NaN])) }; });
       });
     }
     return out;
@@ -229,7 +270,7 @@ export class Recording {
 
   /** What `epochs` and `average` work on: by default every voltage. */
   #voltages(how) { return this.#montage({ ...how, channels: how.channels ?? this.#volts(how) })[0]; }
-  #volts({ bad = [] }) { const gone = [bad].flat().map(c => this.#line(c)); return this.signals.filter(c => c.kind !== 'other' && !gone.includes(c)); }
+  #volts({ bad = [] }) { const gone = [bad].flat().map(c => this.#line(c)); return this.signals.filter(c => c.kind !== 'other' && !c.bad && !gone.includes(c)); }
   /** The time around every annotation with one of these texts, as epochs × lines × samples. `reject` is the largest peak to peak in µV. */
   async epochs(how = {}) { return cutEpochs(this.#engine, this, this.#voltages(how), how); }
   /** The mean of those epochs and its standard error, as lines × samples; not a number where there is none. */
@@ -238,7 +279,7 @@ export class Recording {
   async trials(how = {}) { return windowsOfTrials(this.#engine, this, this.#voltages(how), how); }
   /** Take the recording apart into components (ICA). Give blinks or heartbeats among them as `without` to leave them out. */
   async ica(how = {}) {
-    const all = this.#volts(how), some = (...kinds) => all.filter(c => kinds.includes(c.kind)), heads = [some('scalp', 'bipolar'), some('contact'), some('volts')].find(l => l.length) ?? [], lines = channels => channels && this.#montage({ channels: [channels].flat() })[0];
+    const all = this.#volts(how), some = (...kinds) => all.filter(c => kinds.includes(c.kind)), heads = [some('mag'), some('grad'), some('scalp', 'bipolar'), some('contact'), some('volts')].find(l => l.length) ?? [], lines = channels => channels && this.#montage({ channels: [channels].flat() })[0];
     return takeApart(this, lines(how.channels) ?? heads, { ...how, eog: lines(how.eog), ecg: lines(how.ecg) });
   }
 

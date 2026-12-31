@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import json
 import os
+import struct
 import threading
 import warnings
+from collections.abc import Sequence
 from typing import Any, BinaryIO
 
 import numpy as np
@@ -14,6 +16,8 @@ from ._errors import EegError
 
 # The largest header that the engine accepts, with 8192 channels, and the longest marker file.
 MOST_HEADER, MOST_MARKERS = 256 * 8193, 1 << 26
+# The longest contents of a FIF tag that are read, which the engine relies on, and the longest header of a CTF recording.
+MOST_KEPT, MOST_RES4 = 1 << 20, 1 << 27
 
 
 class Source:
@@ -65,19 +69,151 @@ class Source:
         return np.frombuffer(got, np.uint8)
 
 
-def gather(what: Any) -> tuple[Source, np.ndarray, dict[str, Any]]:
+class Joined:
+    """Several files as if they were one."""
+
+    path = None
+
+    def __init__(self, parts: list[Source]) -> None:
+        self._parts = parts
+        self.size = sum(p.size for p in parts)
+
+    def is_at(self, path: str | os.PathLike[str]) -> bool:
+        return any(p.is_at(path) for p in self._parts)
+
+    def read(self, at: int, size: int) -> np.ndarray:
+        out, end = [], min(at + max(0, size), self.size)
+        for p in self._parts:
+            if at < p.size and end > 0:
+                out.append(p.read(max(at, 0), end - max(at, 0)))
+            at, end = at - p.size, end - p.size
+        return out[0] if len(out) == 1 else np.concatenate(out) if out else np.zeros(0, np.uint8)
+
+
+def _chain(source: Source, before: int) -> bytes:
+    """The tags of one FIF file without the samples, each with the place of its contents; see core/src/fif.blood."""
+    at, held, begin, long, out = 0, b"", 0, 1 << 16, bytearray()
+    while at + 16 <= source.size:
+        if at < begin or at + 16 > begin + len(held):
+            held, begin = source.read(at, long).tobytes(), at
+        i = at - begin
+        kind, _, size, follows = struct.unpack_from(">4I", held, i)
+        body, keep = at + 16, kind != 300 and size <= MOST_KEPT
+        # A copy that broke off.
+        if keep and body + size > source.size:
+            break
+        out += held[i : i + 16] + struct.pack(">Q", before + body)
+        if keep:
+            out += held[i + 16 : i + 16 + size] if i + 16 + size <= len(held) else source.read(body, size).tobytes()
+        # After samples come more of them, and only their tag is of interest.
+        long = 16 if kind == 300 else 1 << 16
+        if follows == 0:
+            at = body + size
+        elif at < follows < 1 << 31:
+            at = follows
+        else:
+            break
+    return bytes(out)
+
+
+def _gather_fif(source: Source) -> tuple[Joined, np.ndarray, dict[str, Any]]:
+    """A FIF recording, and the files beside it in which it goes on."""
+    engine, parts, head, facts, used = boot(), [], b"BLEEGFIF", {}, set()
+    now: Source | None = source
+    while now is not None:
+        own = _chain(now, sum(p.size for p in parts))
+        parts.append(now)
+        used.add(now.path)
+        head += own
+        name = engine.text("eeg_fif_next", b"BLEEGFIF" + own)
+        if not name:
+            break
+        path = os.path.join(os.path.dirname(now.path), name) if now.path and os.path.basename(name) == name else None
+        if path in used:
+            break
+        now = Source(path) if path and os.path.isfile(path) else None
+        if now is None:
+            facts["continues"] = "another file" if name == "?" else name
+            warnings.warn(f"This is only a part: the recording goes on in {facts['continues']}, which isn't beside it.", stacklevel=5)
+    joined, start = Joined(parts), np.frombuffer(head, np.uint8)
+    return joined, start, json.loads(engine.text("eeg_open", start, joined.size)) | facts
+
+
+def _gather_ctf(folder: str, header: str | None = None) -> tuple[Joined, np.ndarray, dict[str, Any]]:
+    """A CTF recording from its folder."""
+    engine, names = boot(), os.listdir(folder)
+    heads = [header] if header else sorted(n for n in names if n.lower().endswith(".res4"))
+    if not heads:
+        raise EegError("missing-file", "This folder holds no CTF recording: there is no .res4 file in it.")
+    if len(heads) > 1:
+        raise EegError("missing-file", "This folder holds several CTF recordings. Give the path of one .res4 file.")
+    stem, data = heads[0][:-5], []
+    while (name := f"{stem}.{f'{len(data)}_' if data else ''}meg4") in names:
+        data.append(Source(os.path.join(folder, name)))
+    if not data:
+        raise EegError("missing-file", f"{stem}.meg4 with the samples isn't in this folder.")
+
+    def whole(name: str, most: int) -> np.ndarray:
+        if name not in names:
+            return np.zeros(0, np.uint8)
+        file = Source(os.path.join(folder, name))
+        if file.size > most:
+            raise EegError("bad-header", f"{name} is too long.")
+        return file.read(0, file.size)
+
+    source = Joined(data)
+    head = engine.sized(np.uint8, 1 << 20, "eeg_ctf_head", whole(heads[0], MOST_RES4), np.array([d.size for d in data], np.float64), whole("BadChannels", MOST_KEPT))
+    facts = json.loads(engine.text("eeg_open", head, source.size))
+    if facts["clock"] is not None:
+        clock = np.concatenate(read_blocks(source, facts, 0, facts["records"], [facts["clock"]]))
+        head = engine.sized(np.uint8, len(head) + (1 << 16), "eeg_ctf_clock", head, source.size, clock)
+        facts = json.loads(engine.text("eeg_open", head, source.size))
+    facts["markers"] = json.loads(engine.text("eeg_ctf_markers", head, source.size, whole("MarkerFile.mrk", MOST_MARKERS)))
+    return source, head, facts
+
+
+def read_blocks(source: Any, facts: dict[str, Any], first: int, count: int, chosen: Sequence[int] | None = None) -> list[np.ndarray]:
+    """Records of a file that keeps them in blocks, in pieces. Where a block holds one channel after the other, these are
+    the samples of each channel in turn, or of the ``chosen`` ones."""
+    at, n = np.array(facts["blocks"], np.int64).reshape(-1, 2).T, len(facts["channels"])
+    ends, wide, across = np.append(at[0][1:], facts["records"]), facts["size"] // n, facts["across"]
+    if not across:
+        chosen = [0]
+    elif chosen is None:
+        chosen = range(n)
+    out = []
+    a, b = np.searchsorted(ends, first, "right"), np.searchsorted(at[0], first + count, "left")
+    for c in chosen:
+        for k in range(a, b):
+            low, high = max(int(at[0][k]), first), min(int(ends[k]), first + count)
+            inside, size = low - int(at[0][k]), wide if across else facts["size"]
+            out.append(source.read(int(at[1][k]) + ((c * facts["stretch"] if across else 0) + inside) * size, (high - low) * size))
+    return out
+
+
+def gather(what: Any) -> tuple[Source | Joined, np.ndarray, dict[str, Any]]:
     """Where the samples are, the beginning of the recording's header, and what the header says. The header of a
     BrainVision recording names two more files, which are looked for only in its own folder."""
+    if isinstance(what, (str, os.PathLike)) and os.path.isdir(what):
+        return _gather_ctf(os.fspath(what))
     engine, source = boot(), Source(what)
     head, part = source.read(0, MOST_HEADER), engine.call("eeg_part", source.read(0, 200))
     if part == 2:
         raise EegError("missing-file", "These are the markers of a BrainVision recording. Open its header (.vhdr) instead.")
+    if part == 3:
+        return _gather_fif(source)
+    if part == 4:
+        if source.path is None:
+            raise EegError("missing-file", "This is the header of a CTF recording. Open its folder (.ds) by its path.")
+        return _gather_ctf(*os.path.split(source.path))
     if part == 0:
         try:
             return source, head, json.loads(engine.text("eeg_open", head, source.size))
         except EegError as e:
             if e.code == "not-edf" and (source.path or "").lower().endswith(".eeg"):
                 raise EegError("missing-file", "If this is from a BrainVision recording, open its header (.vhdr) instead.") from e
+            if e.code == "not-edf" and (source.path or "").lower().endswith("meg4"):
+                raise EegError("missing-file", "These are the samples of a CTF recording. Open its folder (.ds) instead.") from e
             raise
     if source.path is None:
         raise EegError("missing-file", "This is the header of a BrainVision recording. Open it by its path, so that the files beside it can be found.")

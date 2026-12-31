@@ -41,6 +41,47 @@ struct Shown {
     values: Vec<f64>
     /// Maps with the same number share their colours.
     scale: u64
+    /// Where the sensors are, when a recording told it; otherwise the names do.
+    at: Vec<Option<(f64, f64, f64)>> = []
+    planar: bool = false
+}
+
+/// Each map once for every kind of sensor that it holds, with the places that the recording knows.
+priv fn placed(list: Vec<Shown>, r: bleeg.Recording) -> Vec<Shown> fails { Wrong } {
+    let kinds: [bleeg.Kind] = [bleeg.Kind.Magnet, .Gradient, .Scalp]
+    let out: Vec<Shown> = []
+    let several = [k for k in kinds if list.any({ m => m.names.any({ n => is_kind(r, n, k) }) })].len() > 1
+    for m in list {
+        for q in 0..kinds.len() {
+            let unit = m.unit.clone()
+            let one = Shown { title: m.title.clone(), unit: "", names: [], values: [], scale: 3 * m.scale + q, planar: kinds[q] is .Gradient }
+            for i in 0..m.names.len() {
+                if !is_kind(r, m.names[i], kinds[q]) { continue }
+                let c = r.find(m.names[i]) ?? continue
+                // The columns of one table can be in different units.
+                if unit.len() > 0 && !unit.ends_with("²") && unit != "%" && unit != "dB" { unit = r.channels[c].unit.clone() }
+                one.names.push(m.names[i].clone())
+                one.values.push(m.values[i])
+                one.at.push(r.channels[c].place)
+            }
+            if one.names.len() < 3 { continue }
+            let what = match q {
+                0 => " magnetometers",
+                1 => " gradiometers",
+                _ => " EEG",
+            }
+            if several { one.title = "${m.title}$what".trim().clone() }
+            one.unit = unit
+            out.push(move one)
+        }
+    }
+    if out.len() == 0 { fail Wrong { why: "this recording knows no places for the channels of the table" } }
+    out
+}
+
+priv fn is_kind(r: bleeg.Recording, name: str, k: bleeg.Kind) -> bool {
+    let .Some(c) = r.find(name) else { return false }
+    r.channels[c].kind == k && r.channels[c].place.is_some()
 }
 
 /// "alpha (%)" as "alpha" and "%".
@@ -75,13 +116,13 @@ priv fn chosen(head: Vec<str>, wanted: str) -> Vec<u64> fails { Wrong } {
         return out
     }
     let powers = false
-    for h in head { powers = powers || h.ends_with(" (µV²)") }
+    for h in head { powers = powers || h.ends_with("²)") }
     for i in 0..head.len() {
         let extra = match head[i] {
             "during" | "from" | "to" | "channel" | "segments" => true,
             _ => false,
         }
-        if !extra && (!powers || head[i].ends_with(" (µV²)")) { out.push(i) }
+        if !extra && (!powers || head[i].ends_with("²)")) { out.push(i) }
     }
     out
 }
@@ -191,6 +232,7 @@ priv fn by_component(t: Vec<Vec<str>>, component: u64) -> Vec<Shown> {
 fn map(a: Vec<str>) needs { std.sys.Fs } fails { Wrong } {
     let column = ""
     let at = ""
+    let from = ""
     let limit = 0.0
     let size = 320.0
     let i: u64 = 3
@@ -199,6 +241,7 @@ fn map(a: Vec<str>) needs { std.sys.Fs } fails { Wrong } {
         match a[i] {
             "--column" => { column = a[i + 1].clone() },
             "--at" => { at = a[i + 1].clone() },
+            "--places" => { from = a[i + 1].clone() },
             "--limit" => {
                 limit = number(a, i + 1)?
                 if limit == 0.0 { fail Wrong { why: "--limit has to be above 0" } }
@@ -233,21 +276,26 @@ fn map(a: Vec<str>) needs { std.sys.Fs } fails { Wrong } {
         list = by_component(t, c)
     } else { fail Wrong { why: "a map needs a table from bands, average or ica" } }
     across = std.num.min(across, 10)
+    if from.len() > 0 {
+        let before = list.len()
+        list = placed(list, opened(from)?.r)?
+        if list.len() % before == 0 { across = std.num.min(across * (list.len() / before), 10) }
+    }
     few(list.len())?
 
     let maps: Vec<str> = []
     for m in list {
         // Powers and shares can't be below 0.
-        let power = m.unit == "µV²" || m.unit == "%"
+        let power = m.unit.ends_with("²") || m.unit == "%" || (m.planar && m.unit != "dB")
         let lo = std.f64.INFINITY
         let hi = std.f64.NEG_INFINITY
         for o in list {
             if o.scale != m.scale { continue }
-            let known = bleeg.places(o.names)
+            let known = if o.at.len() > 0 { o.at.clone() } else { bleeg.places(o.names) }
             for k in 0..known.len() {
                 if known[k] is .None || !o.values[k].is_finite() { continue }
-                lo = std.f64.min(lo, if power { o.values[k] } else { 0.0 - o.values[k].abs() })
-                hi = std.f64.max(hi, if power { o.values[k] } else { o.values[k].abs() })
+                lo = std.f64.min(lo, if power { o.values[k].abs() } else { 0.0 - o.values[k].abs() })
+                hi = std.f64.max(hi, o.values[k].abs())
             }
         }
         if limit > 0.0 {
@@ -258,8 +306,11 @@ fn map(a: Vec<str>) needs { std.sys.Fs } fails { Wrong } {
             lo = 0.0
             hi = 0.0
         }
-        let how = bleeg.Map { title: m.title.clone(), unit: m.unit.clone(), power: power, low: lo, high: hi, size: size.to_u64() }
-        maps.push(bleeg.topography(m.values, m.names, how) catch { e => fail Wrong { why: "${m.title}: ${e.message()}" } })
+        // A share or a power is averaged over the two gradiometers at one place, any other value becomes their root mean square.
+        let squares = m.unit.ends_with("²") || m.unit == "%"
+        let how = bleeg.Map { title: m.title.clone(), unit: m.unit.clone(), power: squares, low: lo, high: hi, size: size.to_u64() }
+        let picture = if m.at.len() > 0 { bleeg.sensor_topography(m.values, m.names, m.at, m.planar, how) catch { e => fail Wrong { why: "${m.title}: ${e.message()}" } } } else { bleeg.topography(m.values, m.names, how) catch { e => fail Wrong { why: "${m.title}: ${e.message()}" } } }
+        maps.push(picture)
     }
     let rows = (maps.len() + across - 1) / across
     let tall = (size * 1.13).ceil()

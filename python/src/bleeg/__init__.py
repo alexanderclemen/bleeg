@@ -1,4 +1,4 @@
-"""Read, filter, analyse, draw and de-identify EEG recordings (EDF, EDF+, BDF, BrainVision). Not for diagnosis.
+"""Read, filter, analyse, draw and de-identify EEG and MEG recordings (EDF, EDF+, BDF, BrainVision, FIF, CTF). Not for diagnosis.
 
     import bleeg
     rec = bleeg.open("night.edf")
@@ -16,6 +16,7 @@ from ._recording import (
     Difference,
     Note,
     Pause,
+    Projection,
     Recording,
     Samples,
     open,
@@ -55,6 +56,7 @@ __all__ = [
     "Likeness",
     "Note",
     "Pause",
+    "Projection",
     "Recording",
     "Samples",
     "Spectrum",

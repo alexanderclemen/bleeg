@@ -5,13 +5,13 @@ import { picture } from './average.js';
 // Independent components: find them, look at them, and take the blinks and the heartbeat out of what the viewer shows.
 
 function icaView(lab) {
-  const { $, now, say, run, halt, clear, remove } = lab;
+  const { $, now, say, run, halt, clear, lines, sortOf, remove } = lab;
   // What was found, the electrodes it was found in, and which components are ticked.
   let found = null, ticks = new Set(), beat = 0, turn = 0;
 
   /** The ticked head electrodes, or without any the contacts inside the skull, whatever the montage: components belong to what was recorded. */
   function heads() {
-    const some = (...kinds) => now().ticked.filter(c => kinds.includes(c.kind)), all = [some('scalp', 'bipolar'), some('contact')].find(l => l.length) ?? [];
+    const sort = lines()[0], some = (...kinds) => now().ticked.filter(c => kinds.includes(c.kind)), all = [sort && sortOf(sort) ? some(sortOf(sort)) : some('scalp', 'bipolar'), some('contact')].find(l => l.length) ?? [];
     return all.filter(c => c.rate === all[0].rate);
   }
   const busy = () => $('lab').hasAttribute('aria-busy');
@@ -28,15 +28,15 @@ function icaView(lab) {
       const { ica } = found, against = [[ica.blinks, 'Blink'], [ica.heartbeats, 'Heartbeat']].map(([b, name]) => b.against.length ? `${name}: compared with ${b.against.map(l => now().r.signals.find(c => c.label === l)?.name ?? l).join(', ')}.` : `${name}: no channel to compare with.`);
       return [ticks.size ? 'The ticked components go with blinks or heartbeat more than the others do. Look at their maps before you remove them.' : 'No component stands out as blinks or heartbeat. You can still tick some.', ...against, ica.settled ? '' : 'The search ended before it had settled, so take the result with care.'].filter(Boolean).join(' ');
     }
-    if (heads().length < 2) return 'This needs at least two head electrodes, ticked in the list of channels.';
-    return `Splits the ${heads().length} head electrodes that are ticked in the viewer into independent sources, so that blinks and heartbeat can be taken out. It uses the whole recording and can take a while.`;
+    if (heads().length < 2) return 'This needs at least two head electrodes or MEG sensors, ticked in the list of channels.';
+    return `Splits the ${heads().length} ${sortOf(heads()[0]) ? 'sensors' : 'head electrodes'} that are ticked in the viewer into independent sources, so that blinks and heartbeat can be taken out. It uses the whole recording and can take a while.`;
   }
 
   function find() {
     if (busy()) { halt(); rest(); return say(`Stopped. ${about()}`); }
     const channels = heads(), mine = ++turn, started = performance.now();
     found = null; ticks = new Set(); clear();
-    run(ask => ask('ica', { channels }), ica => {
+    run(ask => ask('ica', { channels, projections: now().montage.projections }), ica => {
       found = { ica, channels }; ticks = new Set([...ica.blinks.found, ...ica.heartbeats.found]);
       rows(); say(about());
     }).finally(() => { if (mine === turn) rest(); });
@@ -49,7 +49,7 @@ function icaView(lab) {
   async function rows() {
     const { ica, channels } = found, head = element('tr'), body = element('tbody'), top = element('thead'), n = ica.components, slots = [];
     // Differences of two electrodes have no place, and a map needs three.
-    const mapped = placesOf(channels).filter(Boolean).length > 2;
+    const mapped = placesOf(channels).filter(c => c.place !== undefined ? c.place : c).length > 2;
     head.append(...['Component', ...(mapped ? ['Map'] : []), 'Blink', 'Heartbeat'].map(t => element('th', t, { scope: 'col' }))); top.append(head);
     for (let k = 0; k < n; k++) {
       const tr = element('tr'), th = element('th', undefined, { scope: 'row' }), l = element('label'), c = element('input', undefined, { type: 'checkbox', checked: ticks.has(k) }), slot = element('td');

@@ -27,11 +27,14 @@ pub enum Bad {
     NotMarkers
     OnlyEdf
     BadBand
+    NoRaw
+    OddFif
+    NotCtf
 }
 
 pub fn Bad.message(b: Bad) -> str {
     match b {
-        .NotEdf => "This is not an EDF, BDF or BrainVision recording.",
+        .NotEdf => "This is not a recording that bleeg can read: EDF, BDF, BrainVision, FIF or CTF.",
         .Truncated => "The file ends inside its own header.",
         .BadHeader => "The header holds values that make no sense, so the file can't be read safely.",
         .Interrupted => "This is an interrupted recording (EDF+D), but not all of its records say when they start, so its pauses can't be found.",
@@ -53,6 +56,9 @@ pub fn Bad.message(b: Bad) -> str {
         .NotMarkers => "This is not a BrainVision marker file.",
         .OnlyEdf => "Only EDF and BDF recordings can be cleaned so far.",
         .BadBand => "A power band needs a lower end above 0 and an upper one above that, below half the sample rate.",
+        .NoRaw => "This FIF file holds no continuous recording. Averages, epochs and other results of an analysis can't be opened.",
+        .OddFif => "This FIF file stores its samples in a way that isn't supported.",
+        .NotCtf => "These files don't fit together as a CTF recording (.ds).",
     }
 }
 
@@ -62,6 +68,10 @@ pub enum Kind {
     Scalp
     /// A contact of a depth electrode, strip or grid inside the skull, against the recording's own reference.
     Contact
+    /// A sensor outside the head that measures the magnetic field (MEG), in fT. The axial gradiometers of a CTF system count as such.
+    Magnet
+    /// A sensor outside the head that measures how the field changes along a line (planar gradiometer, MEG), in fT/cm.
+    Gradient
     /// The difference of two electrodes, already made by the recorder.
     Bipolar
     /// Another voltage: ECG, EOG, EMG.
@@ -84,6 +94,10 @@ pub struct Channel {
     /// value = stored * gain + offset; microvolts for voltages.
     pub gain: f64
     pub offset: f64
+    /// The file itself calls it a bad channel.
+    pub bad: bool = false
+    /// Where it was measured, as in `place`; only MEG files tell.
+    pub place: Option<(f64, f64, f64)> = .None
 }
 
 /// How one sample is stored, the lowest byte first.
@@ -94,6 +108,27 @@ pub enum Format {
     Int24
     Int32
     Float32
+    /// The highest byte first, as in MEG files.
+    Int16Big
+    Int32Big
+    Float32Big
+    Float64Big
+}
+
+@derive(Copy, Eq)
+pub enum Family {
+    Edf
+    BrainVision
+    Fif
+    Ctf
+}
+
+/// Records that stand together in the file, from record `from` up to the next block.
+@derive(Copy)
+pub struct Block {
+    pub from: u64
+    /// Its first byte.
+    pub at: u64
 }
 
 @derive(Copy, Eq)
@@ -108,6 +143,7 @@ pub enum Layout {
 }
 
 pub struct Recording {
+    pub family: Family = .Edf
     pub format: Format
     pub layout: Layout
     pub header: u64
@@ -127,17 +163,42 @@ pub struct Recording {
     /// When the first record starts, in seconds after the start time in the header: by the standard less than one.
     pub begin: f64 = 0.0
     pub pauses: Vec<Pause> = []
+    /// The files that hold the samples and where each begins when all of them are counted as one. For whoever opened them; the
+    /// library doesn't look at it.
+    pub files: Vec<(str, u64)> = []
+    /// Where the records are, when they don't follow each other from `header` on.
+    pub blocks: Vec<Block> = []
+    /// Samples of one channel that stand together in a block of `Layout.Rows`.
+    pub stretch: u64 = 0
+    /// Seconds in each trial of a CTF recording before the moment that its markers count from.
+    pub lead: f64 = 0.0
+    /// Patterns of outside noise that the file describes, see `Montage.project`.
+    pub projections: Vec<Projection> = []
+    /// Annotations that stand in the header, in recorded time.
+    pub told: Vec<Note> = []
+    /// The channel whose codes mark events, see `triggers`.
+    pub trigger: Option<u32> = .None
+    /// Recorded with MaxShield: the signals are distorted until MaxFilter or the like has been at them.
+    pub shielded: bool = false
 }
 
 pub fn Recording.width(r: Recording) -> u64 {
     match r.format {
-        .Int16 => 2,
+        .Int16 | .Int16Big => 2,
         .Int24 => 3,
-        .Int32 | .Float32 => 4,
+        .Int32 | .Float32 | .Int32Big | .Float32Big => 4,
+        .Float64Big => 8,
     }
 }
 /// The name of the file format.
-pub fn Recording.format_name(r: Recording) -> str { if !(r.layout is .Records) { "BrainVision" } else if r.format is .Int24 { "BDF" } else { "EDF" } }
+pub fn Recording.format_name(r: Recording) -> str {
+    match r.family {
+        .Edf => if r.format is .Int24 { "BDF" } else { "EDF" },
+        .BrainVision => "BrainVision",
+        .Fif => "FIF",
+        .Ctf => "CTF",
+    }
+}
 pub fn Recording.seconds(r: Recording) -> f64 { r.records.to_f64() * r.span }
 /// Samples per second; 0 for the channels of a file that holds only annotations.
 pub fn Recording.rate(r: Recording, c: u64) -> f64 {
@@ -303,6 +364,8 @@ fn Recording.unnamed(mut r: Recording, blank: Vec<u64>) {
 /// `d` is its header file, and `size` the length of its data file.
 pub fn parse(d: [u8], size: u64) -> Recording fails { Bad } {
     if is_brainvision(d) { return parse_brainvision(d, size)? }
+    if gathered_fif(d) { return parse_fif(d, size)? }
+    if gathered_ctf(d) { return parse_ctf(d, size)? }
     if d.len() < 256 { fail .NotEdf }
     let wide = d[0] == 255 && field(d, 1, 7) == "BIOSEMI"
     if !wide && field(d, 0, 8) != "0" { fail .NotEdf }

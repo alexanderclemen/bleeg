@@ -57,7 +57,7 @@ priv fn products(x: [f64], n: u64) -> Vec<f64> {
 }
 
 @overflow(wrap)
-priv fn dot(a: [f64], b: [f64]) -> f64 {
+fn dot(a: [f64], b: [f64]) -> f64 {
     let n = std.num.min(a.len(), b.len())
     let s = std.simd.f64x4.splat(0.0)
     let t = std.simd.f64x4.splat(0.0)
@@ -599,6 +599,7 @@ pub struct Cut {
     /// The fit's lines, which are channels, and what they were measured against.
     pub channels: Vec<u32>
     pub average: bool = false
+    pub project: bool = false
     pub refs: Vec<u32> = []
     pub mean: Vec<f64>
     /// The rows and columns of only the components that go.
@@ -609,7 +610,7 @@ pub struct Cut {
 pub fn Ica.cut(f: Ica, m: Montage, components: Vec<u64>) -> Cut fails { Bad } {
     let lines = f.mean.len()
     if m.traces.len() != lines { fail .BadWindow }
-    let c = Cut { channels: [t.plus for t in m.traces], average: m.average, refs: m.refs.clone(), mean: f.mean.clone(), unmixing: [], mixing: [] }
+    let c = Cut { channels: [t.plus for t in m.traces], average: m.average, project: m.project, refs: m.refs.clone(), mean: f.mean.clone(), unmixing: [], mixing: [] }
     for k in components {
         if k >= f.components { fail .BadWindow }
         for v in f.unmixing[k * lines..(k + 1) * lines] { c.unmixing.push(v) }
@@ -625,7 +626,7 @@ fn Recording.taken(r: Recording, d: [u8], first: u64, cut: Cut) -> Vec<Vec<f64>>
     let lines = cut.channels.len()
     if lines == 0 || cut.mean.len() != lines || cut.unmixing.len() % lines != 0 || cut.mixing.len() != cut.unmixing.len() { fail .BadWindow }
     let count = cut.unmixing.len() / lines
-    let (x, _) = r.compared(d, first, Montage { traces: [Trace { plus: c } for c in cut.channels], average: cut.average, refs: cut.refs.clone() })?
+    let (x, _) = r.compared(d, first, Montage { traces: [Trace { plus: c } for c in cut.channels], average: cut.average, project: cut.project, refs: cut.refs.clone() })?
     let long = x[0].len()
     for l in x {
         if l.len() != long { fail .MixedRates }

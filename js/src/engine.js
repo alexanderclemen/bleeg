@@ -1,18 +1,18 @@
 // Calls into the Blood engine. Everything is copied in and freed again after each call.
 let booting = null, engine = null;
 
-const NAMES = ['not-edf', 'cut-short', 'bad-header', 'interrupted', 'no-data', 'bad-window', 'too-small', 'mixed-rates', 'bad-epoch', 'no-places', 'bad-map', 'too-few', 'bad-shape', 'overlap', 'flat', 'not-signals', 'odd-layout', 'averages', 'wrong-length', 'not-markers', 'only-edf', 'bad-band'];
+const NAMES = ['not-edf', 'cut-short', 'bad-header', 'interrupted', 'no-data', 'bad-window', 'too-small', 'mixed-rates', 'bad-epoch', 'no-places', 'bad-map', 'too-few', 'bad-shape', 'overlap', 'flat', 'not-signals', 'odd-layout', 'averages', 'wrong-length', 'not-markers', 'only-edf', 'bad-band', 'no-raw', 'odd-fif', 'not-ctf'];
 /** The only error that the library throws for a file it can't handle. `message` is fit to show to a person. */
 export class EegError extends Error {
   constructor(code, message, cause) { super(message, cause && { cause }); this.name = 'EegError'; this.code = code; }
 }
 
 /** Filters as the engine takes them. `notch` can be several frequencies, and `power` is the band whose strength is asked for. */
-export function lookOf({ low = 0, high = 0, notch = 0, reference, power } = {}) {
+export function lookOf({ low = 0, high = 0, notch = 0, reference, projections, power } = {}) {
   const hums = [notch].flat(), band = power ?? [0, 0];
   if (hums.length > 8 || !hums.every(hz => hz >= 0)) throw new EegError('bad-band', 'A mains filter takes up to eight frequencies in Hz, such as 50, 100 and 150.');
   if (power && !(band.length === 2 && band[0] > 0 && band[1] > band[0])) throw new EegError('bad-band', 'Give `power` as two frequencies in Hz, the lower one first, such as [70, 150].');
-  return new Float64Array([low, high, hums[0] ?? 0, reference === 'average' ? 1 : 0, ...Array.from({ length: 7 }, (_, i) => hums[i + 1] ?? 0), ...band]);
+  return new Float64Array([low, high, hums[0] ?? 0, (reference === 'average' ? 1 : 0) + (projections ? 2 : 0), ...Array.from({ length: 7 }, (_, i) => hums[i + 1] ?? 0), ...band]);
 }
 /** The unit of a line, which is another once it shows power. */
 export const unitOf = ({ unit, kind }, power) => power && kind !== 'other' ? 'dB' : unit;

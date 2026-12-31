@@ -29,6 +29,8 @@ export async function use(file: File, viewer: EegViewer) {
   (await r.trials({ events: 'a', windows: [.3, .5] })).toCSV('one').at((both?.df[0] ?? 0) + f[0] + dLow[0]);
   const [deep] = await r.samples({ channels: r.montages.shafts, bad: ['LAH1'], notch: [50, 100], power: [70, 150] });
   bandPower((await r.spectrum())[0], 70, 150).toFixed(deep.values.length + r.channels[0].shaft.length);
+  const meg = r.signals.filter(c => c.kind === 'mag' && !c.bad && c.place), m = await r.average({ events: '5', channels: ['mag', 'grad'], projections: r.projections.some(q => !q.done), reject: { mag: 4000, grad: 3000 } });
+  await topography(m.mean.subarray(0, meg.length), meg, { unit: m.lines[0].unit }); (await neighbours(meg)).length.toFixed(r.trigger?.index); r.continues?.trim();
   // @ts-expect-error: the end and the columns are needed here
   await r.lines({ from: 0 });
   return [missing, from, s[0].values.length, lines[0].channel.label, clean.size, (await r.toSVG({ scale: 50 })).length, EegError.name];

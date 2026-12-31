@@ -1,23 +1,25 @@
 // Types for the library. Kept by hand; checked with `tsc` against js/test/types.ts.
 
-export type ErrorCode = 'not-edf' | 'cut-short' | 'bad-header' | 'interrupted' | 'no-data' | 'bad-window' | 'too-small' | 'mixed-rates' | 'bad-epoch' | 'no-places' | 'bad-map' | 'too-few' | 'bad-shape' | 'overlap' | 'flat' | 'not-signals' | 'odd-layout' | 'averages' | 'wrong-length' | 'not-markers' | 'only-edf' | 'bad-band' | 'missing-file' | 'no-such-component' | 'too-short' | 'no-such-channel' | 'no-signals' | 'not-found' | 'no-memory' | 'engine';
+export type ErrorCode = 'not-edf' | 'cut-short' | 'bad-header' | 'interrupted' | 'no-data' | 'bad-window' | 'too-small' | 'mixed-rates' | 'bad-epoch' | 'no-places' | 'bad-map' | 'too-few' | 'bad-shape' | 'overlap' | 'flat' | 'not-signals' | 'odd-layout' | 'averages' | 'wrong-length' | 'not-markers' | 'only-edf' | 'bad-band' | 'no-raw' | 'odd-fif' | 'not-ctf' | 'no-projections' | 'missing-file' | 'no-such-component' | 'too-short' | 'no-such-channel' | 'no-signals' | 'not-found' | 'no-memory' | 'engine';
 /** The only error that the library throws for a file it can't handle. `message` is fit to show to a person. */
 export class EegError extends Error { readonly code: ErrorCode; }
 
 /** Start the engine. `open` does this by itself. */
 export function load(): Promise<void>;
 export type Source = Blob | ArrayBuffer | ArrayBufferView;
-/** Open a recording. Of a File or Blob only the parts that are needed are read. A BrainVision recording is a list of its header (.vhdr), data (.eeg) and markers (.vmrk), in any order. */
+/** Open a recording. Of a File or Blob only the parts that are needed are read. A BrainVision recording is a list of its header (.vhdr), data (.eeg) and markers (.vmrk), in any order; a CTF recording is a list of the files in its folder (.ds), and a FIF recording that goes on in further files a list of these. */
 export function open(source: Source | readonly Source[]): Promise<Recording>;
 /** A made-up recording to try things with. No person was measured. */
 export function openSample(): Promise<Recording>;
 
-/** scalp: head electrode; contact: of a depth electrode, strip or grid inside the skull; bipolar: difference of two, made by the recorder; volts: ECG, EOG, EMG; other: not a voltage. */
-export type Kind = 'scalp' | 'contact' | 'bipolar' | 'volts' | 'other' | 'notes';
-export interface Channel { readonly index: number; readonly label: string; /** The electrode alone: "O1" for "EEG O1-Ref". */ readonly name: string; readonly unit: string; /** What the recorder had filtered. */ readonly filters: string; readonly kind: Kind; /** The electrode that a contact belongs to: "LAH" for LAH3. Empty for any other channel. */ readonly shaft: string; /** Samples per second. */ readonly rate: number; }
+/** scalp: head electrode; contact: of a depth electrode, strip or grid inside the skull; bipolar: difference of two, made by the recorder; volts: ECG, EOG, EMG; mag, grad: magnetometer or gradiometer (MEG); other: not a voltage. */
+export type Kind = 'scalp' | 'contact' | 'bipolar' | 'volts' | 'mag' | 'grad' | 'other' | 'notes';
+/** Metres from the middle of the head: to the right, the front and up. */
+export interface Place { x: number; y: number; z: number; }
+export interface Channel { readonly index: number; readonly label: string; /** The electrode alone: "O1" for "EEG O1-Ref". */ readonly name: string; readonly unit: string; /** What the recorder had filtered. */ readonly filters: string; readonly kind: Kind; /** The electrode that a contact belongs to: "LAH" for LAH3. Empty for any other channel. */ readonly shaft: string; /** Samples per second. */ readonly rate: number; /** The file marks it as bad. Such channels only take part when they are named. */ readonly bad: boolean; /** Where the sensor of a MEG recording is. */ readonly place: Place | null; }
 /** The difference of two electrodes. */
 export interface Difference { readonly label: string; readonly name: string; readonly unit: string; readonly kind: 'bipolar'; readonly rate: number; readonly plus: Channel; readonly minus: Channel; }
-/** A channel, a difference, a channel's index from 0, or a name. "O1" also finds "EEG O1-Ref", and "Fp1-F7" is a difference unless a channel has that name. */
+/** A channel, a difference, a channel's index from 0, or a name. "O1" also finds "EEG O1-Ref", and "Fp1-F7" is a difference unless a channel has that name. In a list "mag", "grad" and "eeg" stand for all good channels of a kind of a MEG recording. */
 export type Which = Channel | Difference | number | string;
 export interface Filters {
   /** Remove what is slower or faster than this, in Hz. 0 is off. */
@@ -28,6 +30,8 @@ export interface Filters {
   bad?: Which | readonly Which[];
   /** Measure the electrodes against the average of all of their kind (on the head, or inside the skull), both ears, or the mean of these electrodes. Differences don't change. */
   reference?: 'average' | 'ears' | string | Channel | readonly (string | number | Channel)[];
+  /** Take out the patterns of outside noise that a MEG recording describes, see `Recording.projections`. */
+  projections?: boolean;
   /** Leave components of an ICA out, before montage and filters: `{ ica, components: ica.blinks.found }`. */
   without?: { ica: Ica; components: readonly number[] };
 }
@@ -43,7 +47,7 @@ export interface Pause { /** Recorded time, like all times here: the seconds of 
 export type Band = 'delta' | 'theta' | 'alpha' | 'beta' | 'gamma';
 /** The edges of the bands in Hz. */
 export const BANDS: Readonly<Record<Band, readonly [number, number]>>;
-export interface Spectrum { label: string; unit: string; rate: number; /** How many segments were averaged. */ segments: number; hz: Float64Array; /** Per frequency, in µV²/Hz. */ power: Float64Array; /** In µV²; NaN for a band above half the sample rate. */ bands: Record<Band, number>; }
+export interface Spectrum { label: string; unit: string; rate: number; /** How many segments were averaged. */ segments: number; hz: Float64Array; /** Per frequency, in µV²/Hz, or for MEG the square of fT or fT/cm; see `unit`. */ power: Float64Array; /** In µV²; NaN for a band above half the sample rate. */ bands: Record<Band, number>; }
 /** The power of a spectrum from one frequency up to, not including, another, in µV²; NaN when it doesn't reach that far. */
 export function bandPower(spectrum: Pick<Spectrum, 'hz' | 'power'>, low: number, high: number): number;
 
@@ -56,8 +60,8 @@ export interface EpochWindow extends Filters, Power {
   before?: number; after?: number;
   /** Its mean is taken away from every line: seconds from the event, both ends included. Default: [-before, 0]. */
   baseline?: readonly [number, number] | null;
-  /** Drop an epoch in which a voltage varies by more than this from peak to peak, in µV. 0 is off. */
-  reject?: number;
+  /** Drop an epoch in which a voltage varies by more than this from peak to peak, in µV. 0 is off. Each kind of MEG sensor needs its own limit, in fT and fT/cm: { mag: 4000, grad: 3000 }. */
+  reject?: number | { eeg?: number; mag?: number; grad?: number };
   /** Annotations from elsewhere, such as a scoring file. */
   notes?: readonly Note[];
 }
@@ -72,7 +76,7 @@ export interface Likeness { /** Labels of these channels; empty when there are n
 /** A recording taken apart. Components are numbered from 0, those with the most power first. */
 export interface Ica {
   /** The channels that took part: indices and labels. */
-  channels: number[]; labels: string[]; reference: Filters['reference']; bad?: Filters['bad'];
+  channels: number[]; labels: string[]; reference: Filters['reference']; bad?: Filters['bad']; projections?: boolean;
   /** How many there are: fewer than channels when some follow from the others, as with an average reference. */
   components: number;
   /** Per channel, without filters. */ mean: Float64Array;
@@ -86,7 +90,7 @@ export interface Ica {
 
 export class Recording {
   private constructor();
-  readonly format: 'EDF' | 'BDF' | 'BrainVision';
+  readonly format: 'EDF' | 'BDF' | 'BrainVision' | 'FIF' | 'CTF';
   /** As written in the file: dd.mm.yy and hh.mm.ss. Empty when a BrainVision recording doesn't tell. */
   readonly date: string; readonly time: string;
   readonly seconds: number;
@@ -96,6 +100,14 @@ export class Recording {
   readonly cutShort: boolean;
   /** The name of a BrainVision recording's marker file when it wasn't given: then there are no annotations and no date. */
   readonly missing?: string;
+  /** The names of the files that make up a FIF recording, and the next one when it wasn't given: then this is only the part before it. */
+  readonly files?: readonly string[]; readonly continues?: string;
+  /** Recorded with MaxShield, which distorts the signals until MaxFilter or the like has been at them. */
+  readonly shielded: boolean;
+  /** Patterns of outside noise that a MEG recording describes, to take out with `projections: true`; `channels` are indices, and with `done` the file is without them already. */
+  readonly projections: readonly { readonly name: string; readonly channels: readonly number[]; readonly done: boolean }[];
+  /** The channel whose codes mark the events of a MEG recording. */
+  readonly trigger?: Channel;
   readonly channels: readonly Channel[];
   /** The channels that hold signals and not annotations. */
   readonly signals: readonly Channel[];
@@ -109,7 +121,7 @@ export class Recording {
   runs(rate?: number): [number, number][];
   /** Seconds that had really passed at this recorded time since the start time in the header, pauses included. After a pause of unknown length it is a guess, as if nothing was missing. */
   elapsed(seconds: number): number;
-  /** Samples from one time up to, not including, another; voltages in microvolts. */
+  /** Samples from one time up to, not including, another; voltages in microvolts, magnetometers in fT, gradiometers in fT/cm. */
   samples(window?: Window & Power): Promise<Samples[]>;
   /** Lines for painting: plain samples, or with `pairs` the lowest and highest value of each column of pixels. */
   lines(window: Window & { from: number; to: number; columns: number }): Promise<{ electrodes: number; lines: Line[] }>;
@@ -126,7 +138,7 @@ export class Recording {
   /** The mean of every line over `windows` of seconds from the event, both ends included, such as [[0.3, 0.5]]: one row per event, for mixed models in R and the like. */
   trials(how: EpochWindow & { windows: readonly [number, number] | readonly (readonly [number, number])[] }): Promise<Trials>;
   /**
-   * Take the recording apart into independent components (FastICA), by default all head electrodes above 1 Hz, or without any the contacts inside the skull.
+   * Take the recording apart into independent components (FastICA), by default all head electrodes above 1 Hz, or without any the contacts inside the skull; of a MEG recording the magnetometers, or without any the gradiometers.
    * `eog` and `ecg` name channels that show the eyes and the heart; without them the names decide.
    */
   ica(how?: Window & { /** At most so many. */ components?: number; seed?: number; eog?: Which | readonly Which[]; ecg?: Which | readonly Which[] }): Promise<Ica>;
@@ -146,9 +158,9 @@ export interface Trials {
 }
 
 /** Where an electrode of the 10-20 or 10-10 system sits, in metres from the middle of the head: to the right, to the front, up. */
-export function place(name: string): Promise<{ x: number; y: number; z: number } | null>;
+export function place(name: string): Promise<Place | null>;
 /** Which electrodes are next to each other, as pairs of indices into `names`. Names without a place are in no pair. */
-export function neighbours(names: readonly string[]): Promise<[number, number][]>;
+export function neighbours(names: readonly (string | Channel | Difference)[]): Promise<[number, number][]>;
 export interface TopographyOptions {
   title?: string; unit?: string;
   /** signed: blue below 0, red above. power: one hue from light to dark. */
@@ -159,7 +171,7 @@ export interface TopographyOptions {
   size?: number;
 }
 /** A map of the head seen from above as SVG, from one value per electrode. NaN leaves an electrode out. */
-export function topography(values: ArrayLike<number>, names: readonly string[], options?: TopographyOptions): Promise<string>;
+export function topography(values: ArrayLike<number>, names: readonly (string | Channel | Difference)[], options?: TopographyOptions): Promise<string>;
 /** `count` measurements (epochs or persons) with `size` values each, one measurement after the other. */
 export interface Table { data: ArrayLike<number>; count: number; size: number; }
 /** One entry per value. NaN where the value is the same in every measurement, so that there is no t. */

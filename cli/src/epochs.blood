@@ -60,7 +60,16 @@ fn cut(path: str, r: bleeg.Recording, m: bleeg.Montage, o: Options, events: Vec<
     let base = baseline(o)?
     let s = bleeg.shape(rate, o.before, o.after, base) catch { e => fail wrong(e) }
     // The limit is in microvolts, so it can't say anything about other units.
-    let limits: Vec<f64> = [if r.trace_kind(t) is .Other { 0.0 } else { o.reject } for t in m.traces]
+    let limits: Vec<f64> = [match r.trace_kind(t) {
+        .Other => 0.0,
+        .Magnet => o.reject_mag,
+        .Gradient => o.reject_grad,
+        _ => o.reject,
+    } for t in m.traces]
+    // A limit for something that isn't there would drop nothing, and nobody would notice.
+    for (limit, there) in [(o.reject, m.traces.any({ t => !(r.trace_kind(t) is .Other | .Magnet | .Gradient) })), (o.reject_mag, m.traces.any({ t => r.trace_kind(t) is .Magnet })), (o.reject_grad, m.traces.any({ t => r.trace_kind(t) is .Gradient }))] {
+        if limit > 0.0 && !there { fail Wrong { why: "--reject has a limit for a kind of channel that isn't among the chosen ones; for MEG say mag=4000 or grad=3000" } }
+    }
     let out = Cut { shape: s, rate: rate, kept: [], mean: bleeg.no_mean(if want is .Mean { lines * s.size } else { 0 }), dropped: [], fates: [], rows: std.bytes.Bytes.new(), data: [] }
     let runs = r.runs(c)
     let gap = (2.0 * bleeg.margin(o.look) * rate).to_i64()
@@ -108,10 +117,11 @@ fn cut(path: str, r: bleeg.Recording, m: bleeg.Montage, o: Options, events: Vec<
 fn seconds_of(s: bleeg.Shape, i: u64, rate: f64) -> f64 { (s.first + i.to_i64()).to_f64() / rate }
 
 /// "T1: 8 epochs kept, 7 dropped (1 past the recording's start or end, 6 with more than 100 µV from peak to peak)"
-fn tally(what: str, c: Cut, limit: f64) needs { std.sys.Stdio } {
+fn tally(what: str, c: Cut, o: Options) needs { std.sys.Stdio } {
     let reasons = ""
+    let limit = o.reject
     let most = if limit == limit.floor() && limit < 1000000000.0 { "${limit.to_u64()}" } else { "$limit" }
-    for (why, text) in [(bleeg.Why.Outside, "past the recording's start or end"), (bleeg.Why.Pause, "across a pause"), (bleeg.Why.TooLarge, "with more than $most µV from peak to peak")] {
+    for (why, text) in [(bleeg.Why.Outside, "past the recording's start or end"), (bleeg.Why.Pause, "across a pause"), (bleeg.Why.TooLarge, if o.reject_mag > 0.0 || o.reject_grad > 0.0 { "too large from peak to peak" } else { "with more than $most µV from peak to peak" })] {
         let n = c.dropped.filter { w => w == why }.len()
         if n > 0 { reasons = "$reasons${if reasons.len() > 0 { ", " } else { "" }}$n $text" }
     }
@@ -150,7 +160,7 @@ fn average_table(path: str, file: Opened, m: bleeg.Montage, o: Options) -> Vec<u
     let any = false
     for t in texts {
         let c = cut(path, r, m, o, if o.together { notes.clone() } else { notes.filter { n => n.text == t } }, .Mean)?
-        tally(t, c, o.reject)
+        tally(t, c, o)
         if c.mean.count == 0 { continue }
         any = true
         let error = c.mean.error()
@@ -174,7 +184,7 @@ fn epochs_table(path: str, file: Opened, m: bleeg.Montage, o: Options) -> Vec<u8
     let r = file.r.clone()
     let (notes, texts): (Vec<bleeg.Note>, Vec<str>) = events_in(path, file, o)?
     let c = cut(path, r, m, o, notes.filter { n => texts.contains(n.text) }, .Rows)?
-    tally(o.events, c, o.reject)
+    tally(o.events, c, o)
     if c.kept.len() == 0 { fail Wrong { why: "no epoch was left" } }
     let out = std.bytes.Bytes.new()
     out.push_str("epoch,event,seconds${names(r, m, o.look, "")}\n")

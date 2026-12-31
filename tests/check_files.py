@@ -62,7 +62,7 @@ with tempfile.TemporaryDirectory() as tmp:
     for path in ("pipe", ".", "/dev/zero"):
         for a in (["info", path], ["map", path, "m.svg"]):
             got = run(*a)
-            check(f"{a[0]} of {path} says that it isn't a file", got.returncode == 1 and b"is not a file" in got.stderr)
+            check(f"{a[0]} of {path} says that it isn't a file", got.returncode == 1 and (b"is not a file" in got.stderr or b"is a folder" in got.stderr))
 
     # Texts of a file can't command the terminal, break a picture or become formulas.
     edf("evil.edf", ["Cz\x1b[31m", "=1+1"], b"+1\x14\x1b]0;x\x07<b>\xc2\x9b31m\x14\0+2\x14a\nb,\"c\"\x14\0+3\x14\t=1+1\x14\0")
@@ -92,5 +92,34 @@ with tempfile.TemporaryDirectory() as tmp:
     check("components of samples that lie ages apart", run("ica", "slow.edf", "slow.csv").returncode in (0, 1))
     with open("many.csv", "w") as f: f.write("event,seconds,Fz (µV),Cz (µV),Pz (µV)\n" + "".join(f"e{i},0.1,1,2,3\n" for i in range(60000)))
     check("a table with too many events for a map", b"60000 maps" in run("map", "many.csv", "m.svg", "--at", "0.1").stderr)
+
+    # A FIF file is a chain, and may point anywhere; it may name any file as the one in which it goes on.
+    def tag(kind, sort, d=b"", after=0): return struct.pack(">4i", kind, sort, len(d), after) + d
+    def fif(path, follows=b"", loop=False, samples=1000):
+        whole = lambda *v: struct.pack(f">{len(v)}i", *v)
+        name = lambda k: whole(k, k, 1) + struct.pack(">2f", 1, 1) + whole(3024) + struct.pack(">12f", 0, 0.1 * k, 0.1, *[0] * 9) + whole(112, 0) + b"MEG 00%d1" % k + bytes(8)
+        d = tag(100, 31, bytes(20)) + tag(104, 3, whole(101)) + tag(200, 3, whole(2)) + tag(201, 4, struct.pack(">f", 100)) + tag(203, 30, name(1)) + tag(203, 30, name(2)) + tag(105, 3, whole(101))
+        d += tag(104, 3, whole(102)) + tag(300, 3, whole(*[k % 7 for k in range(2 * samples)])) + (tag(104, 3, whole(118)) + tag(115, 3, whole(2)) + tag(118, 10, follows) + tag(105, 3, whole(118)) if follows else b"")
+        with open(path, "wb") as f: f.write(d + tag(105, 3, whole(102), after=36 if loop else 0))
+    fif("m.fif")
+    check("a FIF recording opens", b"0:00:10" in run("info", "m.fif").stdout)
+    fif("loop.fif", loop=True)
+    check("a chain that leads back ends", run("info", "loop.fif").returncode in (0, 1))
+    fif("self.fif", follows=b"self.fif")
+    check("a recording that goes on in itself ends", run("info", "self.fif").returncode == 1)
+    fif("one.fif", follows=b"../m.fif"); os.replace("one.fif", "sub/one.fif")
+    check("files are only looked for in the same folder", b"which isn't beside it" in run("info", "sub/one.fif").stderr)
+    fif("two.fif")
+    fif("one.fif", follows=b"two.fif")
+    check("a recording in two files is one", b"0:00:20" in run("info", "one.fif").stdout)
+    check("and neither is written over", b"can't replace" in run("csv", "one.fif", "two.fif").stderr and b"can't replace" in run("csv", "one.fif", "one.fif").stderr)
+    whole = bytes_of("m.fif")
+    good = True
+    for k in range(200):
+        d = bytearray(whole[:600] + whole[-20:]) if k % 2 else bytearray(whole)
+        d[random.randrange(480)] = random.randrange(256)
+        with open("broken.fif", "wb") as f: f.write(d)
+        good = good and run("info", "broken.fif").returncode in (0, 1)
+    check("200 damaged FIF files end in an answer", good)
     os.chdir("/")
 sys.exit(int(bad > 0))

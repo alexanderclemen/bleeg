@@ -1,0 +1,146 @@
+namespace bleeg
+
+// What MEG recordings have and others don't: patterns of outside noise that the file describes, and a channel whose
+// numbers mark the events.
+
+/// A pattern over sensors that comes from outside the head (signal-space projection, SSP), such as a passing tram. It was
+/// found in a recording of the empty room or in the recording itself.
+pub struct Projection {
+    pub name: str
+    /// Its channels and how strong it is in each. The strengths of all together have a length of 1.
+    pub channels: Vec<u32>
+    pub weights: Vec<f64>
+    /// The samples in the file are already without it.
+    pub done: bool
+}
+
+/// Weaker than this after the others are taken out, a pattern says nothing of its own.
+const FAINT: f64 = 0.01
+
+/// The patterns to take out so that these channels become what they should be, at right angles to each other. Bad channels are
+/// no part of any. Empty when none of the patterns touches the wanted channels.
+fn Recording.patterns(r: Recording, wanted: Vec<u32>) -> Vec<Vec<(u32, f64)>> {
+    // Patterns of magnetometers and of gradiometers have nothing to do with each other, so only the needed ones are loaded.
+    let need: Vec<bool> = Vec.filled(r.channels.len(), false)
+    for c in wanted {
+        if c.to_u64() < need.len() { need[c.to_u64()] = true }
+    }
+    let use: Vec<bool> = Vec.filled(r.projections.len(), false)
+    let more = true
+    while more {
+        more = false
+        for k in 0..use.len() {
+            if use[k] || r.projections[k].done { continue }
+            if !r.projections[k].channels.any({ c => need[c.to_u64()] && !r.channels[c.to_u64()].bad }) { continue }
+            use[k] = true
+            more = true
+            for c in r.projections[k].channels { need[c.to_u64()] = true }
+        }
+    }
+    let found: Vec<Vec<f64>> = []
+    for k in 0..use.len() {
+        if !use[k] { continue }
+        let v: Vec<f64> = Vec.filled(r.channels.len(), 0.0)
+        for i in 0..r.projections[k].channels.len() {
+            let c = r.projections[k].channels[i].to_u64()
+            if !r.channels[c].bad { v[c] = r.projections[k].weights[i] }
+        }
+        let size = dot(v, v).sqrt()
+        if !(size > 0.0) { continue }
+        for x in mut v { x /= size }
+        // Twice, because the first round leaves the errors of rounding.
+        for _ in 0..2u64 {
+            for f in found {
+                let s = dot(v, f)
+                for i in 0..v.len() { v[i] -= s * f[i] }
+            }
+        }
+        let left = dot(v, v).sqrt()
+        if left < FAINT { continue }
+        for x in mut v { x /= left }
+        found.push(move v)
+    }
+    let out: Vec<Vec<(u32, f64)>> = []
+    for v in found {
+        let one: Vec<(u32, f64)> = []
+        for i in 0..v.len() {
+            if v[i] != 0.0 { one.push((i.to_u32(), v[i])) }
+        }
+        out.push(move one)
+    }
+    out
+}
+
+/// The samples of one channel from its own bytes, where a file keeps one channel after the other. It saves reading the rest.
+pub fn Recording.row(r: Recording, d: [u8], c: u64) -> Vec<f64> fails { Bad } {
+    let w = r.width()
+    let n = d.len() / w
+    if !(r.layout is .Rows) || c >= r.channels.len() { fail .BadWindow }
+    let out: Vec<f64> = Vec.with_capacity(n)
+    pick(d, w, n, r.format, r.channels[c].gain, r.channels[c].offset, mut out)
+    out
+}
+
+/// The channel whose codes mark events: the one that sums up all inputs where there is one, else the first of its kind.
+fn main_trigger(r: Recording, inputs: Vec<u32>) -> Option<u32> {
+    for want in ["STI101", "STI 014", "STI014", "UPPT001"] {
+        for c in inputs {
+            if r.channels[c.to_u64()].label == want { return .Some(c) }
+        }
+    }
+    if inputs.len() > 0 { .Some(inputs[0]) } else { .None }
+}
+
+/// The events in all samples of a trigger channel. One begins where the number rises, and is named by the number; that is what
+/// `mne.find_events` does. While several inputs switch, the channel can show a wrong number for one sample, which isn't an event.
+pub fn triggers(x: [f64], rate: f64) -> Vec<Note> {
+    let out: Vec<Note> = []
+    if x.len() == 0 { return out }
+    let before = code_of(x[0])
+    let i: u64 = 1
+    while i < x.len() {
+        let v = code_of(x[i])
+        if v == before {
+            i += 1
+            continue
+        }
+        let end = i + 1
+        while end < x.len() && code_of(x[end]) == v { end += 1 }
+        // On the way from one number to another, up or down.
+        let passing = end == i + 1 && end < x.len() && code_of(x[end]) != 0 && v != 0
+        if !passing {
+            if v > before { out.push(Note { at: i.to_f64() / rate, lasts: (end - i).to_f64() / rate, text: "$v" }) }
+            before = v
+        }
+        i = end
+    }
+    out
+}
+
+/// Sixteen inputs of which the last is on come out below 0 on some systems.
+priv fn code_of(v: f64) -> i64 {
+    if !(v.abs() < 1000000000000.0) { return 0 }
+    let k = v.round().to_i64()
+    if k < 0 && k >= -65536 { k + 65536 } else { k }
+}
+
+/// The bytes that hold records `first` to `first + n`, as pairs of start and length. Of a file that keeps one channel
+/// after the other these are the parts of the first channel, then those of the second.
+pub fn Recording.pieces_of(r: Recording, first: u64, n: u64) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let end = first + n
+    let turns = if r.layout is .Rows { r.channels.len() } else { 1 }
+    for c in 0..turns {
+        for k in 0..r.blocks.len() {
+            let to = if k + 1 < r.blocks.len() { r.blocks[k + 1].from } else { r.records }
+            let b = r.blocks[k]
+            let from = std.num.max(b.from, first)
+            let stop = std.num.min(to, end)
+            if from >= stop { continue }
+            if r.layout is .Rows {
+                out.push((b.at + (c * r.stretch + from - b.from) * r.width(), (stop - from) * r.width()))
+            } else { out.push((b.at + (from - b.from) * r.size, (stop - from) * r.size)) }
+        }
+    }
+    out
+}

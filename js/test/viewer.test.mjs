@@ -9,6 +9,7 @@ import { chromium } from 'playwright-core';
 import { openSample } from '../dist/index.js';
 import { made, HEADS, INSIDE } from './made.mjs';
 import { night } from './night.mjs';
+import { fif, ctf } from './meg.mjs';
 
 const dist = new URL('../dist/', import.meta.url);
 const recording = Buffer.from(await (await (await openSample()).deidentify()).arrayBuffer());
@@ -58,7 +59,7 @@ test('a bad file says so and stays said, and a good one still opens after it', a
   await p.setInputFiles('#pick', fileURLToPath(import.meta.url));
   await p.locator('#say:visible').waitFor();
   await p.waitForTimeout(300);
-  assert.match(await p.textContent('#say'), /not an EDF/);
+  assert.match(await p.textContent('#say'), /not a recording that bleeg can read/);
   await p.setInputFiles('#pick', { name: 'good.edf', mimeType: 'application/octet-stream', buffer: recording });
   await p.waitForFunction(() => document.querySelector('eeg-viewer').shadowRoot.getElementById('name').textContent === 'good.edf');
   assert.equal(await p.locator('#say').isVisible(), false);
@@ -334,7 +335,7 @@ test('a bad file opened meanwhile takes no annotations from the recording that s
   await p.setInputFiles('#pick', fileURLToPath(import.meta.url));
   await p.locator('#marks button').nth(799).waitFor({ state: 'attached' });
   assert.equal(await inner(p, 'name'), 'long.edf');
-  assert.match(await inner(p, 'say'), /not an EDF/);
+  assert.match(await inner(p, 'say'), /not a recording that bleeg can read/);
 });
 
 test('missing values in one channel leave the plot, the map and the other channels alone', async () => {
@@ -405,5 +406,58 @@ test('contacts inside the skull: electrodes as a whole, pairs, and the mean of t
   assert.equal(await shown(), all);
   assert.equal(await p.locator('#channels .shaft').count(), 2);
   assert.ok(await ink(p) > 1000);
+  assert.deepEqual(p.faults, []);
+});
+
+/** Made Files as the browser takes them. */
+const taken = files => Promise.all(files.map(async f => ({ name: f.name, mimeType: '', buffer: Buffer.from(await f.arrayBuffer()) })));
+
+test('MEG: one kind of sensor at a time, with the noise of the room taken out', async () => {
+  const p = await page(new URL('eeg-viewer.html', dist).href);
+  await p.setInputFiles('#pick', await taken([fif({ shield: true })]));
+  await named(p, 'made_raw.fif');
+  assert.match(await inner(p, 'say'), /MaxShield/);
+  assert.deepEqual(await p.locator('#channels .shaft').allTextContents(), ['6 Magnetometers', '12 Gradiometers', '1 Electrode', '1 Other channel']);
+  const ticked = () => p.locator('#channels input:checked').count();
+  assert.equal(await ticked(), 6);
+  assert.equal(await p.locator('#sens option:checked').textContent(), '500 fT/mm');
+  assert.ok(await ink(p) > 1000);
+  const drawn = await ink(p);
+  await p.selectOption('#noise', '0'); await p.waitForTimeout(300);
+  assert.notEqual(await ink(p), drawn);
+  await p.selectOption('#noise', '1');
+  // The gradiometers join them without the bad one.
+  await p.locator('#channels .shaft').nth(1).click();
+  assert.equal(await ticked(), 17);
+  await p.click('#analyse'); await settled(p);
+  await p.selectOption('#sensors', 'grad'); await settled(p);
+  assert.equal(await p.locator('#table tbody tr').count(), 11);
+  await p.getByText('Average', { exact: true }).click(); await p.fill('#before', '0.1'); await p.fill('#after', '0.1'); await p.selectOption('#event', 'at 1'); await settled(p);
+  assert.match(await inner(p, 'labsay'), /1: 5 epochs kept/);
+  await p.locator('#maps img').waitFor();
+  assert.match(await inner(p, 'maps'), /fT\/cm, the two gradiometers at each place joined/);
+  await p.fill('#reject', '1'); await p.locator('#reject').blur(); await settled(p);
+  assert.match(await inner(p, 'labsay'), /0 epochs kept, 5 dropped \(5 over the limit\)/);
+  await p.getByText('ICA', { exact: true }).click(); await p.click('#find'); await p.locator('#table tbody tr').first().waitFor();
+  assert.equal(await p.locator('#table tbody tr').count(), 11);
+  assert.deepEqual(p.faults, []);
+});
+
+test('a CTF recording opens from its files, also when its folder is dropped', async () => {
+  const p = await page(new URL('eeg-viewer.html', dist).href), files = await taken(ctf());
+  await p.setInputFiles('#pick', files);
+  await named(p, 'made');
+  await p.waitForFunction(() => document.querySelector('eeg-viewer').shadowRoot.querySelectorAll('#marks button').length === 6);
+  assert.ok(await p.locator('#noisebox').isHidden());
+  assert.equal(await inner(p, 'say'), '');
+  // A folder can't be dropped by a script, so this stands in for what the browser hands over: at most some of its files at a time.
+  await p.reload();
+  await p.evaluate(list => {
+    const all = list.map(({ name, data }) => { const f = new File([Uint8Array.from(atob(data), c => c.charCodeAt(0))], name); return { isFile: true, file: ok => ok(f) }; });
+    const folder = { isDirectory: true, createReader: () => { let k = 0; return { readEntries: ok => ok(all.slice(k, k += 2)) }; } };
+    const e = new Event('drop', { bubbles: true, cancelable: true }); e.dataTransfer = { files: [], items: [{ webkitGetAsEntry: () => folder }] };
+    document.querySelector('eeg-viewer').dispatchEvent(e);
+  }, files.map(f => ({ name: f.name, data: f.buffer.toString('base64') })));
+  await named(p, 'made');
   assert.deepEqual(p.faults, []);
 });

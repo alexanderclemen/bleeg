@@ -28,7 +28,7 @@ priv fn long_date(s: str) -> str {
 /// The header without patient, hospital, staff, equipment and, unless kept, the day. The time of day stays, because
 /// sleep and seizures depend on it. Channel names and filter texts stay too.
 pub fn Recording.clean_header(r: Recording, d: [u8], how: Clean) -> Vec<u8> fails { Bad } {
-    if !(r.layout is .Records) { fail .OnlyEdf }
+    if !(r.family is .Edf) { fail .OnlyEdf }
     if d.len() < r.header { fail .Truncated }
     let out = d[0..r.header].to_vec()
     overwrite(mut out, 8, 80, "X X X X")

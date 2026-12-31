@@ -13,19 +13,25 @@ if TYPE_CHECKING:
     from ._recording import Channel, Difference, Recording, Samples
 
 
+#: MNE's units, tesla and tesla per metre, for one fT and one fT/cm.
+SCALE = {"mag": 1e-15, "grad": 1e-13}
+
+
 def _type(line: Channel | Difference) -> str:
     if line.kind in ("scalp", "bipolar"):
         return "eeg"
     if line.kind == "contact":
         # The names don't tell a depth electrode from a strip or grid, which MNE would call "ecog".
         return "seeg"
+    if line.kind in SCALE:
+        return line.kind
     label = line.label.upper()
     if line.kind == "volts":
         for part, kind in (("EOG", "eog"), ("ECG", "ecg"), ("EKG", "ecg"), ("EMG", "emg")):
             if part in label:
                 return kind
         return "misc"
-    return "stim" if label.startswith(("STATUS", "TRIG")) else "misc"
+    return "stim" if label.startswith(("STATUS", "TRIG", "STI", "UPPT")) else "misc"
 
 
 def _names(lines: Sequence[Channel | Difference]) -> list[str]:
@@ -59,9 +65,10 @@ def to_mne(rec: Recording, lines: Sequence[Channel | Difference], s: Samples) ->
     import mne
 
     types = [_type(l) for l in lines]
-    volts = np.array([1.0 if l.kind == "other" else 1e-6 for l in lines])
+    volts = np.array([1.0 if l.kind == "other" else SCALE.get(l.kind, 1e-6) for l in lines])
     info = mne.create_info(_names(lines), s.rate, types)
     raw = mne.io.RawArray(np.multiply(s.data, volts[:, None], out=s.data), info, verbose="error")
+    raw.info["bads"] = [n for n, l in zip(raw.ch_names, lines, strict=True) if getattr(l, "bad", False)]
     raw.set_meas_date(_date(rec, rec.elapsed(s.start)))
     # Annotations count from the first sample here, and one that began earlier keeps what is left of it.
     end = s.start + s.data.shape[1] / s.rate

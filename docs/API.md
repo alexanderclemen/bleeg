@@ -5,17 +5,18 @@ Two ways in: ES modules (`index.js`, `viewer.js`) or plain script tags (`index.s
 
 ## Library
 
-`open(source)` takes a File, a Blob or bytes and gives a `Recording`. For BrainVision give a list of the three files (.vhdr, .vmrk, .eeg) in any order. Of a
+`open(source)` takes a File, a Blob or bytes and gives a `Recording`. For BrainVision give a list of the three files (.vhdr, .vmrk, .eeg) in any order, for CTF a list of the files in its folder, and for a FIF recording in several files a list of these. Of a
 File only the parts that are needed are read, so long recordings don't have to fit in memory. An EDF+D file is read once when it is opened, to find its pauses. `openSample()` gives a made-up one.
 
 | `Recording` | |
 |---|---|
 | `format`, `date`, `time`, `seconds`, `cutShort` | from the header; `cutShort` when the file holds less than it promises |
-| `channels`, `signals` | all channels, and those that aren't annotations: `label`, `unit`, `filters`, `kind`, `rate`, and for a contact inside the skull `shaft`, its electrode |
+| `channels`, `signals` | all channels, and those that aren't annotations: `label`, `unit`, `filters`, `kind`, `rate`, for a contact inside the skull `shaft`, its electrode, `bad` when the file says so, and for MEG `place`. Bad channels only take part when they are named |
 | `missing` | the name of a BrainVision marker file that wasn't given; then there are no annotations and no date |
+| `projections`, `trigger`, `shielded`, `files`, `continues` | of MEG: patterns of outside noise that the file describes, the channel with the event codes, whether MaxShield distorts the signals, the files that were used, and the next one when it wasn't given |
 | `pauses`, `runs(rate?)`, `elapsed(t)` | where an interrupted recording stood still, its continuous runs, and the seconds that had really passed at a recorded time |
 | `montages`, `ears` | bipolar lines to give as `channels` (`longitudinal`, `transverse`, and `shafts` along each electrode inside the skull), and both ear electrodes; empty when the file lacks them |
-| `samples({ channels, from, to, ...filters })` | the samples of a stretch of time, voltages in µV |
+| `samples({ channels, from, to, ...filters })` | the samples of a stretch of time, voltages in µV, magnetometers in fT, gradiometers in fT/cm |
 | `lines({ channels, from, to, columns, ...filters })` | the same made ready for painting, at most two numbers per column of pixels |
 | `notes(found?)` | the annotations. Reads the whole file, in pieces; `found` hears of each piece and may return `false` to stop |
 | `spectrum({ channels, from, to, during, notes, segment, ...filters })` | power per frequency (Welch) in µV²/Hz, and `bands` in µV² (NaN for a band above half the sample rate); `during` keeps to the time while an annotation holds |
@@ -27,13 +28,16 @@ File only the parts that are needed are read, so long recordings don't have to f
 | `toSVG({ channels, from, to, width, row, scale, negativeUp, ...filters })` | a page of traces |
 | `deidentify({ keepDate, removeNotes })` | a cleaned copy as a Blob, for EDF and BDF |
 
+For MEG, `projections: true` beside the filters takes out the outside noise that the file describes, and in `channels` the names `'mag'`, `'grad'` and `'eeg'` stand for all good channels of a kind.
+The unit of each result tells what it is in.
+
 Filters are `low`, `high` and `notch` in Hz (0 is off); `notch` can be a list such as `[50, 100, 150]`. `reference` is `'average'`, `'ears'`, or one or more electrodes whose mean is subtracted from
 the head electrodes. The average is that of all head electrodes, whichever are chosen, or for contacts inside the skull of all contacts; `bad` names channels to leave out. `without: { ica, components: ica.blinks.found }`
 leaves components of an ICA out of anything that takes filters. Components count from 0 here and from 1 on the command line and in the viewer. A channel is given as the object itself, its index from 0, or its name; `O1` also finds `EEG O1-Ref`, and `Fp1-F7` is the
 difference of the two. Without `channels` you get every signal. `samples` without `to` reads to the end, which can be a lot.
 
 `samples`, `epochs`, `average` and `trials` take `power: [70, 150]` and then give, instead of the voltage, how strong these frequencies are from moment to moment, in dB of 1 µV².
-`reject` looks at voltages and can't be used with it.
+`reject` looks at voltages and can't be used with it. Each kind of MEG sensor needs its own limit: `reject: { mag: 4000, grad: 3000, eeg: 100 }`.
 
 All times are seconds of recorded signal from the first sample, without the pauses. Annotations are moved to match.
 
@@ -48,8 +52,8 @@ These work on arrays and need no recording:
 | `effectSize(a, b?, { paired, level })` | the difference, Cohen's d and Hedges' g, with 95 % intervals |
 | `anova(groups, { within })` | analysis of variance: F, p, partial eta squared, and p after Greenhouse and Geisser, for every effect |
 | `anovaClusterTest(groups, { within, effect, …the options of clusterTest })` | the cluster permutation test of one of these effects |
-| `neighbours(names)`, `place(name)` | which electrodes are next to each other, and where one sits |
-| `topography(values, names, { title, unit, kind, limit, size })` | a map of the head as SVG |
+| `neighbours(names)`, `place(name)` | which electrodes are next to each other, and where one sits; for MEG give `neighbours` the channels in place of names |
+| `topography(values, names, { title, unit, kind, limit, size })` | a map of the head as SVG; for MEG give the channels, all of one kind |
 
 A table for the tests is `{ data, count, size }`, one measurement after the other:
 
@@ -75,7 +79,7 @@ Everything that can go wrong with a file throws an `EegError` with a `code` and 
 
 `<eeg-viewer src="…">` fills the space that you give it. Without `src` it offers to open a file.
 
-- `viewer.open(source, name)` shows a File, bytes, the list of three BrainVision files or a `Recording`; `viewer.goTo(seconds)` moves.
+- `viewer.open(source, name)` shows a File, bytes, the list of the files of a BrainVision or CTF recording or a `Recording`; `viewer.goTo(seconds)` moves.
 - `eeg-open` fires with the recording as `detail`, `eeg-error` with the error.
 - It follows the light or dark setting of the system.
 
@@ -84,7 +88,10 @@ A long file has to be read to its end once before its annotations can be average
 Spectrum uses no filters. ICA takes the ticked head electrodes of the whole recording, and the components that you remove are gone from traces,
 spectrum and average until you put them back. The file itself never changes.
 
-`src` can't load BrainVision, because it is one address and those are three files.
+**MEG** starts with the good magnetometers, and the buttons above each kind of sensor in the list show or hide it. One sensitivity serves all: 1 µV, 50 fT and 20 fT/cm are drawn equally high. When the file describes
+outside noise it is taken out, and "Outside noise" puts it back. An analysis takes one kind of sensor at a time. Of a CTF recording drop the folder, or choose all files in it.
+
+`src` can't load BrainVision or CTF, because it is one address and those are several files.
 
 Keys: left and right move a tenth of the window, Page Up and Page Down a whole one, Home and End jump, up and down change the sensitivity.
 

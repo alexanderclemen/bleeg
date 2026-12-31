@@ -7,8 +7,11 @@ import { icaView } from './components.js';
 // The window for analyses: a choice of three, each with a table to pick the channel that stands out, and one plot that they share.
 
 const HEIGHT = 280, LEFT = 46, RIGHT = 12, TOP = 26, BOTTOM = 26;
-/** The names that say where on the head a line was measured. A difference of two electrodes has no place. */
-const placesOf = channels => channels.map(c => c.kind === 'scalp' ? c.name : '');
+/** What says where on the head a line was measured: its name, or the channel when the recording knows places. A difference of two electrodes has none. */
+const placesOf = channels => channels.some(c => c.place) ? channels : channels.map(c => c.kind === 'scalp' ? c.name : '');
+const SENSORS = [['mag', 'Magnetometers'], ['grad', 'Gradiometers'], ['', 'Electrodes']];
+/** Each kind of MEG sensor has its own unit, so an analysis takes one kind at a time. Everything else belongs to the electrodes. */
+function sortOf(c) { return c.kind === 'mag' || c.kind === 'grad' ? c.kind : ''; }
 const element = (tag, text, more) => Object.assign(document.createElement(tag), text === undefined ? {} : { textContent: text }, more);
 /** Labels to tell lines apart: some files use one label twice. */
 const distinct = labels => labels.map((l, i) => { const n = labels.slice(0, i).filter(q => q === l).length; return n ? `${l} (${n + 1})` : l; });
@@ -39,7 +42,7 @@ function lab(host, root, now, remove) {
   }
   /** What can be analysed: the electrodes on screen, or the other voltages when there are none. */
   function lines() {
-    const { montage } = now(), heads = montage.channels.filter(c => c.kind === 'scalp' || c.kind === 'contact' || c.kind === 'bipolar');
+    const { montage } = now(), heads = montage.channels.filter(c => ['scalp', 'contact', 'bipolar', 'mag', 'grad'].includes(c.kind) && (box.dataset.sorts < 2 || sortOf(c) === $('sensors').value));
     return heads.length ? heads : montage.channels.filter(c => c.kind !== 'other');
   }
 
@@ -92,14 +95,14 @@ function lab(host, root, now, remove) {
       run(ask => ask('spectrum', { ...montage, without, channels, ...(over === 'page' ? { from, to } : over === 'all' ? {} : { during: over.slice(3), notes }) }), got => {
         const labels = distinct(got.map(s => s.label)), inside = channels.some(c => (c.plus ?? c).kind === 'contact'),
           // Inside the skull there is something to see above the usual bands.
-          top = inside ? Math.min(150, got[0].rate / 2) : BANDS.gamma[1], names = Object.keys(BANDS), dB = v => 10 * Math.log10(Math.max(v, 1e-6)), gone = got.filter(s => s.power.some(Number.isNaN)).length;
+          unit = got[0].unit, top = inside ? Math.min(150, got[0].rate / 2) : BANDS.gamma[1], names = Object.keys(BANDS), dB = v => 10 * Math.log10(Math.max(v, 1e-6)), gone = got.filter(s => s.power.some(Number.isNaN)).length;
         plot = {
-          x0: 0, x1: top, unit: 'Hz', what: 'dB (1 µV²/Hz = 0)', name: 'Frequency', marks: Object.entries(BANDS), up: 1, others: true,
+          x0: 0, x1: top, unit: 'Hz', what: `dB (1 ${unit} = 0)`, name: 'Frequency', marks: Object.entries(BANDS), up: 1, others: true,
           lines: got.map((s, i) => { const n = s.hz.findIndex(h => h > top), end = n < 0 ? s.hz.length : n; return { label: labels[i], tone: '--mark', x: s.hz.subarray(1, end), y: Array.from(s.power.subarray(1, end), dB) }; }),
         };
         table('Share of each band in the power from 1 to 45 Hz', [['Share of 1 to 45 Hz', ...names].map(t => [t])], got.map((s, i) => {
           const all = names.reduce((t, b) => t + (s.bands[b] || 0), 0);
-          return [labels[i], names.map(b => { if (!(all > 0) || Number.isNaN(s.bands[b])) return ['–']; const v = s.bands[b] / all; return [`${(100 * v).toFixed(0)} %`, v, `${s.bands[b].toPrecision(3)} µV²`]; })];
+          return [labels[i], names.map(b => { if (!(all > 0) || Number.isNaN(s.bands[b])) return ['–']; const v = s.bands[b] / all; return [`${(100 * v).toFixed(0)} %`, v, `${s.bands[b].toPrecision(3)} ${unit.replace('/Hz', '')}`]; })];
         }));
         say(`Segments averaged: ${got[0].segments} of ${+(1 / got[0].hz[1]).toFixed(2)} s each, without the filters of the viewer${without ? `, ${several(without.components.length, 'component')} removed` : ''}.${gone ? ` ${several(gone, 'channel')} without a spectrum, because values are missing.` : ''} Delta is mostly eye movement and drift when somebody is awake.`);
       }, clear);
@@ -107,7 +110,15 @@ function lab(host, root, now, remove) {
     heard() { if (now().reading) return; spectrum.show(); if ($('over').value.startsWith('at ')) spectrum.run(); },
   };
 
-  const shared = { $, root, now, say, run, halt, clear, table, texts, offer, lines, remove, plot: p => { plot = p; }, at: () => at, move, paint };
+  /** Offer the kinds of sensors that are on screen. */
+  function kinds() {
+    const there = SENSORS.filter(([k]) => now().montage.channels.some(c => ['scalp', 'contact', 'bipolar', 'mag', 'grad'].includes(c.kind) && sortOf(c) === k)), s = $('sensors'), was = s.value;
+    s.replaceChildren(...there.map(([k, t]) => new Option(t, k)));
+    if (there.some(([k]) => k === was)) s.value = was;
+    box.dataset.sorts = there.length; $('sensorbox').hidden = there.length < 2;
+  }
+
+  const shared = { $, root, now, say, run, halt, clear, table, texts, offer, lines, sortOf, remove, plot: p => { plot = p; }, at: () => at, move, paint };
   const views = { spectrum, average: averageView(shared), ica: icaView(shared) };
 
   function choose(name) {
@@ -119,7 +130,7 @@ function lab(host, root, now, remove) {
   function open() {
     const { r } = now();
     if (r !== seen) { seen = r; picked = null; for (const v of Object.values(views)) v.forget?.(); }
-    box.showModal(); choose(view);
+    kinds(); box.showModal(); choose(view);
   }
   /** More annotations were read while the window is open. */
   function heard() { if (box.open) views[view].heard?.(); }
@@ -185,6 +196,7 @@ function lab(host, root, now, remove) {
   };
   for (const i of root.querySelectorAll('input[name=view]')) i.onchange = () => choose(i.value);
   $('over').onchange = () => spectrum.run();
+  $('sensors').onchange = () => { picked = null; choose(view); };
   $('shut').onclick = () => box.close();
   box.onclose = halt;
   new ResizeObserver(() => { if (box.open) paint(); }).observe($('plot').parentElement);

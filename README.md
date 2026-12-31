@@ -11,7 +11,7 @@
 <a href="docs/COMPARED.md">Next to MNE</a>
 </p>
 
-Read, show, filter, analyse, convert and de-identify EEG recordings (EDF, EDF+, BDF and BrainVision) in the browser, in Node, in Python, from the
+Read, show, filter, analyse, convert and de-identify EEG recordings (EDF, EDF+, BDF and BrainVision) and MEG recordings (FIF and CTF, all but de-identifying) in the browser, in Node, in Python, from the
 command line and from Blood. The analyses are power spectra, epochs and averages, t-tests, analysis of variance, cluster tests, effect sizes, head maps and ICA. Recordings from inside the skull (iEEG) have montages along each electrode and high gamma power. The project is
 laid out like [3Bloodicom](https://github.com/threebdev/3Bloodicom), which does this for DICOM.
 
@@ -27,7 +27,7 @@ laid out like [3Bloodicom](https://github.com/threebdev/3Bloodicom), which does 
 ## Use it
 
 **Just look at a recording:** download [`js/dist/eeg-viewer.html`](js/dist/eeg-viewer.html) and open it. Nothing to install, and files stay on
-your computer. Open the three files of a BrainVision recording together. "Analyse" has spectra, averages and ICA.
+your computer. Open the three files of a BrainVision recording together, and drop the folder (.ds) of a CTF recording. "Analyse" has spectra, averages and ICA.
 
 **From the command line** ([build it first](docs/BLOOD.md#building)). Two one-minute recordings of one person, with open and with closed eyes:
 
@@ -95,7 +95,10 @@ All [ten worked examples](examples/gallery/README.md) use public recordings and 
   such a channel is taken to be in µV. `bleeg info` shows what each channel was taken for.
 - **Contacts inside the skull are recognised by name too**, as rows such as LAH1 to LAH10 or B'1 to B'12. They have an average of their own, a montage of
   neighbours along each electrode (`--montage shafts`), and `--power 70:150` gives high gamma over time in dB. [How it is told apart, and when it fails](docs/COMPARED.md#limits).
-- **Interrupted recordings** (EDF+D, breaks in BrainVision) are read with their pauses. All times count recorded signal only. No filter, spectrum
+- **MEG** is read from FIF files (Elekta, MEGIN, and whatever MNE wrote) and CTF folders, in fT and fT/cm. The codes on the trigger channel become annotations named by their number,
+  channels that the file marks as bad stay out unless you name them, and `mag`, `grad` and `eeg` stand for all good channels of a kind. `--projections` takes out the outside noise that a FIF file
+  describes; the viewer does so by itself and says it. [What this can't do](docs/COMPARED.md#limits).
+- **Interrupted recordings** (EDF+D, breaks in BrainVision, FIF and CTF) are read with their pauses. All times count recorded signal only. No filter, spectrum
   segment or epoch runs across a pause.
 - **De-identifying** (EDF and BDF only) clears patient, staff, equipment and date in the header, keeps the time of day, and drops anything behind the last record. Annotations stay unless you remove
   them. Channel names and filter texts always stay, so look at them before you share a file.

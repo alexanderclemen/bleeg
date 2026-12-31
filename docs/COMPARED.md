@@ -17,6 +17,8 @@ The scripts are in [`tests`](../tests); each fails when the tools disagree.
 | Power of a band over time | SciPy, step by step | 2e-7 dB |
 | Interrupted EDF+D | MNE, SciPy run by run | rounding; filters below 1e-10 µV |
 | BrainVision, 19 headers | MNE | rounding |
+| MEG: samples, projections and events of FIF and CTF, two public recordings of 1 GB and made ones | MNE | rounding |
+| MEG: averages with a limit for the epochs | MNE | 1e-12 of the value, the same epochs |
 | t-tests, adjusted p | SciPy | 1e-13 |
 | Clusters and their exact p | MNE, SciPy | the same |
 | Effect sizes and their intervals | SciPy, R (effectsize) | 1e-8 |
@@ -37,6 +39,9 @@ Where they differ:
 - **Annotations after a pause:** bleeg moves them to their samples. MNE leaves them late by the length of the pause.
 - **Lengths of annotations** written with a plus sign, against the standard: bleeg reads them as lengths, MNE takes them for the time of the annotation (ds004279).
 - **Annotations behind the end of the data:** bleeg lists them, MNE leaves them out.
+- **Trigger codes that stand for one sample** between two others: `mne.find_events` takes them for events of their own. bleeg takes them for inputs that didn't switch in the same moment, and leaves them out.
+- **Date of a FIF recording:** MNE gives the time at which the scanner was started, bleeg that of the first sample. Both in UTC, as the file has it.
+- **Neighbours of MEG sensors:** bleeg flattens the helmet as it sat on the head, MNE as it is built, so about one pair of ten is another.
 - **Standard error:** bleeg divides by n - 1 like SciPy, MNE's `standard_error()` by n.
 - **Greenhouse and Geisser:** bleeg's epsilon is that of R. MNE leaves the effect itself in the covariances, so its corrected p is another.
 - **ICA** starts at random and gives other components each time, in MNE too. The blink component matched MNE's with a correlation of 0.98 or more in three
@@ -97,7 +102,7 @@ Repeat it with [`bench/compare.py`](../bench/compare.py). EDFbrowser and EEGLAB 
 |---|---|---|---|---|
 | Read EDF, EDF+ and BDF | yes | yes | yes | yes |
 | Open interrupted recordings (EDF+D) | yes | yes | no | yes |
-| Read other EEG formats | BrainVision | about 30 readers | no | no |
+| Read other formats | BrainVision, FIF, CTF | about 30 readers | no | no |
 | Band-pass, notch | yes | yes | no | no |
 | Average, ear or any other reference; bipolar montages | yes | yes | no | no |
 | Look at traces | in a browser, one 410 KB file | window from Python | no | no |
@@ -144,10 +149,15 @@ noise to be symmetric. In 1000 maps of noise it gave 4.6 % false alarms, three g
 **ICA.** Without an EOG channel, sideways eye movements are mostly missed. Blinks can be split over several components, and then some stay. Look at the
 maps before you remove anything. Only blinks and heartbeats are proposed. The fit uses data above 1 Hz and the removal applies to everything, so slow drifts change too.
 
+**MEG.** Read are raw FIF files, also those that go on in further files, and CTF folders (.ds). Not read are compressed files (.fif.gz), FIF files with epochs or averages, and the formats of KIT, BTi/4D and
+other scanners. Nothing in MEG can be written or de-identified. The projections in the file are the only way here to take out noise from outside. Maxwell filtering (SSS, tSSS) isn't there, and neither is
+moving the head to one place. A recording made with MaxShield can't be trusted without that filter, and bleeg says so: run MaxFilter or `mne.preprocessing.maxwell_filter` first and open what it
+writes. CTF signals keep the noise compensation with which they were stored. In a head map, the two gradiometers at one place become one strength without a sign.
+
 **BrainVision.** Text data, big-endian and UINT_16 samples are refused, and so are frequency data. Electrode positions and impedances aren't read. A break without dates, or with dates that contradict the samples, has an unknown length, and no time of day
 is shown after it. Cleaned or de-identified copies can only be written of EDF and BDF.
 
 **Interrupted recordings.** No public EDF+D file with a real pause was found, so this was checked on made-up files and on a real recording with 30 seconds cut out.
 
-**Events in a separate table** (BIDS `events.tsv`) or in a trigger channel (BioSemi's Status) aren't read by themselves. In Python and JavaScript give them as `notes`;
+**Events in a separate table** (BIDS `events.tsv`) or in the trigger channel of an EEG recording (BioSemi's Status) aren't read by themselves. In Python and JavaScript give them as `notes`;
 the [gallery](../examples/gallery/README.md) shows both.

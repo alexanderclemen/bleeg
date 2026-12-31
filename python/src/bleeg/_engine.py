@@ -28,7 +28,8 @@ from ._errors import EegError
 # In the order of ALL_BAD in wasm/src/exports.blood.
 NAMES = ["not-edf", "cut-short", "bad-header", "interrupted", "no-data", "bad-window", "too-small", "mixed-rates",
          "bad-epoch", "no-places", "bad-map", "too-few", "bad-shape", "overlap", "flat",
-         "not-signals", "odd-layout", "averages", "wrong-length", "not-markers", "only-edf", "bad-band"]
+         "not-signals", "odd-layout", "averages", "wrong-length", "not-markers", "only-edf", "bad-band",
+         "no-raw", "odd-fif", "not-ctf"]
 
 # WebAssembly gives memory back only when a whole instance goes, so one that has grown beyond this isn't kept.
 KEEP = 128 << 20

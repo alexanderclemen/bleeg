@@ -115,7 +115,7 @@ fn ica(path: str, to: str, r: bleeg.Recording, d: Vec<u8>, all: bleeg.Montage, o
     let table = std.text.ascii_lower_str(to).ends_with(".csv")
     if writes && table { fail Wrong { why: "--remove writes a recording, so the result can't be a .csv" } }
     if !writes && !table { fail Wrong { why: "say what to take out with --remove, or name the result .csv for a table of the components" } }
-    if writes && !(r.layout is .Records) { fail Wrong { why: "only EDF and BDF recordings can be written; take the components out in the viewer, or in JavaScript" } }
+    if writes && !(r.family is .Edf) { fail Wrong { why: "only EDF and BDF recordings can be written; take the components out in the viewer, or in JavaScript" } }
     if writes { same_sort(r, to)? }
     let end = if o.seconds > 0.0 { std.f64.min(o.from + o.seconds, r.seconds()) } else { r.seconds() }
     let step = bleeg.thinning(r.sample_at(c0, end) - r.sample_at(c0, o.from), m.traces.len())

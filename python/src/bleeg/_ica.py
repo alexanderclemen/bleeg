@@ -40,13 +40,15 @@ class Ica:
     reference: Reference
     #: Channels that stayed out of an average reference.
     bad: Bad
+    #: Whether the patterns of outside noise were taken out first.
+    projections: bool
     #: How many there are: fewer than channels when some follow from the others, as with an average reference.
     components: int
     #: Per channel, without filters.
     mean: NDArray[np.float64]
     #: Components × channels: the sources are ``unmixing @ (data - mean[:, None])``, and vary by 1 over the fit.
     unmixing: NDArray[np.float64]
-    #: Channels × components, in µV per 1 of the source, so a column is a component's map.
+    #: Channels × components, in µV (fT, fT/cm) per 1 of the source, so a column is a component's map.
     mixing: NDArray[np.float64]
     rounds: int
     #: False when the search ended before the components stood still.
@@ -62,7 +64,7 @@ Without = tuple[Ica, Sequence[int]]
 
 
 def take_apart(
-    rec: Recording, lines: list[Channel | Difference], reference: Reference, bad: Bad, start: float, end: float, components: int,
+    rec: Recording, lines: list[Channel | Difference], reference: Reference, bad: Bad, projections: bool, start: float, end: float, components: int,
     filters: tuple[float, float, float], seed: int, eog: list[Channel | Difference] | None, ecg: list[Channel | Difference] | None,
 ) -> Ica:
     engine, n = boot(), len(lines)
@@ -81,7 +83,7 @@ def take_apart(
 
     def thinned(which: list[Channel | Difference], filters: tuple[float, float, float], run: int, plain: bool = False) -> NDArray[np.float64]:
         """Every ``step``-th run of ``run`` samples of these lines; ``plain`` as recorded, without the reference."""
-        look = rec._look(*filters, average and not plain)
+        look = rec._look(*filters, average and not plain, projections=projections and not plain)
         parts, a, began, long = [], start, None, max(120, 2000 / rate)
         while a < end:
             # The JavaScript library loads the same pieces. With filters that shows in the last digits.
@@ -103,7 +105,7 @@ def take_apart(
     mean = np.array([np.add.accumulate(x)[-1] / len(x) for x in thinned(lines, (0, 0, 0), 1)])
 
     def compare(named: list[Channel | Difference] | None, heart: int, filters: tuple[float, float, float]) -> Likeness:
-        who, brain = named, named is not None and any(l.kind in ("scalp", "contact", "bipolar") for l in named)
+        who, brain = named, named is not None and any(l.kind in ("scalp", "contact", "bipolar", "mag", "grad") for l in named)
         if who is None:
             there = [*lines, *(c for c in rec.signals if c.kind == "volts" and c.rate == rate and c not in lines)]
             sees, *places = engine.sized(np.uint32, 64, "eeg_ica_find", as_json([c.label for c in there]), heart).tolist()
@@ -122,6 +124,6 @@ def take_apart(
         return Likeness([c.label for c in who], scores, np.flatnonzero(out[count * len(who) :]).tolist())
 
     return Ica(
-        single, [l.label for l in lines], reference, bad, count, mean, unmixing, mixing,
+        single, [l.label for l in lines], reference, bad, projections, count, mean, unmixing, mixing,
         int(got[1]), bool(got[2] == 1), step, compare(eog, 0, (1, 10, 0)), compare(ecg, 1, (8, 16, 0)),
     )

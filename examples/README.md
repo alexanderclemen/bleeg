@@ -57,6 +57,22 @@ bleeg average sub-013_task-auditoryoddball_eeg.vhdr tones.csv --events "Stimulus
 -4.4 µV for the rare one. (The sound comes about 20 ms after its marker.) This person was chosen because the difference is clear. Over 12 people it is
 -2.1 µV, and below 0 in 11 of them.
 
+## A tone in the magnetic field
+
+MEG from a CTF scanner with 274 sensors, 1.2 GB. The folder holds many files, so this fetches it with the [AWS command line](https://aws.amazon.com/cli/), which needs no account here.
+
+```
+D=sub-0001_task-AEF_run-01_meg.ds
+aws s3 cp --no-sign-request --recursive s3://openneuro.org/ds000246/sub-0001/meg/$D $D
+bleeg average $D tones.csv --events standard,deviant --channels mag --low 1 --high 40 --before 0.1 --after 0.4
+bleeg map tones.csv tones.svg --at 0.1 --places $D
+```
+
+![Two maps of the head: a red and a blue patch side by side over the left ear](../docs/meg.svg)
+
+200 frequent and 41 rare tones. After a tenth of a second the field leaves the head on one side of the left auditory cortex and enters it on the other. The strongest sensor, MLP56,
+reaches 186 fT after 0.109 s for the frequent tone and 210 fT for the rare one. Without the filters, the averages of MNE are the same to twelve digits.
+
 ## Do two conditions differ?
 
 ```
@@ -104,5 +120,6 @@ One of 20 components goes: its correlation with the eye channel VEOGR is -0.91. 
 - Sleep-EDF Expanded ([sleep-edfx](https://physionet.org/content/sleep-edfx/1.0.0/)), Kemp et al. 2000, IEEE TBME 47:1185.
 - ERP-based Brain-Computer Interface recordings ([erpbci](https://physionet.org/content/erpbci/1.0.0/)), Citi et al. 2010, J Neural Eng 7:056006.
 - [OpenNeuro ds006018](https://openneuro.org/datasets/ds006018), Isbell et al. 2025, Scientific Data 12, doi 10.1038/s41597-025-05209-z, CC0.
+- [OpenNeuro ds000246](https://openneuro.org/datasets/ds000246), the auditory example of Brainstorm: Bock, Donhauser, Tadel, Niso and Baillet, CC0.
 
 The first three are on PhysioNet (Goldberger et al. 2000, Circulation 101:e215) under the Open Data Commons Attribution License 1.0.

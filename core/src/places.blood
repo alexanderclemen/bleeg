@@ -68,10 +68,53 @@ pub fn places(names: Vec<str>) -> Vec<Option<(f64, f64, f64)>> {
 /// Which electrodes are next to each other, as pairs of positions in `names`, the smaller one first. These are the
 /// sides of the Delaunay triangles between the electrodes on a flat map of the head, the same map that MNE uses.
 /// Electrodes without a place have no neighbours, and neither has the second of two at one place, such as T3 and T7.
-pub fn neighbours(names: Vec<str>) -> Vec<(u32, u32)> {
+pub fn neighbours(names: Vec<str>) -> Vec<(u32, u32)> { joined(places(names)) }
+
+/// The same for sensors whose places are known. Only sensors of one kind are joined. The two gradiometers that a scanner has at
+/// one place are neighbours of each other and share the neighbours of that place.
+pub fn sensor_neighbours(at: Vec<Option<(f64, f64, f64)>>, kinds: Vec<Kind>) -> Vec<(u32, u32)> {
+    let out: Vec<(u32, u32)> = []
+    for k in [Kind.Scalp, .Magnet, .Gradient] {
+        let there = [i for i in 0..at.len() if kinds[i] == k && at[i].is_some()]
+        if there.len() < 2 { continue }
+        // The first sensor at each place, and which of them each sensor shares its place with.
+        let first: Vec<u64> = []
+        let shares: Vec<u64> = []
+        for i in there {
+            let j: u64 = 0
+            while j < first.len() && !near_by(at[first[j]], at[i]) { j += 1 }
+            if j == first.len() { first.push(i) }
+            shares.push(j)
+        }
+        let near = joined([at[i] for i in first])
+        let own: Vec<Vec<u64>> = [[] for _ in first]
+        for q in 0..there.len() {
+            if k is .Gradient || first[shares[q]] == there[q] { own[shares[q]].push(there[q]) }
+        }
+        for g in own {
+            for a in 0..g.len() {
+                for b in a + 1..g.len() { out.push((g[a].to_u32(), g[b].to_u32())) }
+            }
+        }
+        for (p, q) in near {
+            for a in own[p.to_u64()] {
+                for b in own[q.to_u64()] { out.push((std.num.min(a, b).to_u32(), std.num.max(a, b).to_u32())) }
+            }
+        }
+    }
+    out
+}
+
+/// Less than two millimetres apart.
+fn near_by(a: Option<(f64, f64, f64)>, b: Option<(f64, f64, f64)>) -> bool {
+    let .Some((x, y, z)) = a else { return false }
+    let .Some((p, q, r)) = b else { return false }
+    (x - p) * (x - p) + (y - q) * (y - q) + (z - r) * (z - r) < 0.000004
+}
+
+priv fn joined(known: Vec<Option<(f64, f64, f64)>>) -> Vec<(u32, u32)> {
     let who: Vec<u32> = []
     let at: Vec<(f64, f64)> = []
-    let known = places(names)
     for i in 0..known.len() {
         let .Some((px, py, pz)) = known[i] else { continue }
         let (x, y, z): (f64, f64, f64) = (px + FROM_EARS.0, py + FROM_EARS.1, pz + FROM_EARS.2)

@@ -59,8 +59,9 @@ priv fn unsure(what: str, r: bleeg.Recording) needs { std.sys.Stdio } {
 /// started at the same moment.
 fn foreign(path: str, r: bleeg.Recording) -> Vec<bleeg.Note> needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
     unsure("the recording", r)
-    if !(opened(path)?.r.layout is .Records) {
+    if !(opened(path)?.r.family is .Edf) {
         let other = settled(path)?
+        if other.r.files.len() > 0 { other.marks.notes = coded(path, other.r)? }
         unsure(path, other.r)
         let late = r.begin - other.r.begin
         let half = other.r.span / 2.0

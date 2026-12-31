@@ -8,7 +8,7 @@ const LIMIT = 0.05;
 const WHY = { outside: 'too close to the start or end', 'too-large': 'over the limit', pause: 'across a pause' };
 
 function averageView(lab) {
-  const { $, now, say, run, halt, clear, table, texts, offer, lines } = lab;
+  const { $, now, say, run, halt, clear, table, texts, offer, lines, sortOf } = lab;
   let got = null, labels = [], asked = null, test = null, kept = '', drawing = 0;
   /** What was typed, moved into the limits, also where it was typed. */
   const number = (id, least, most) => { const v = $(id).valueAsNumber, into = Math.min(most, Math.max(least, v)); if (into !== v && Number.isFinite(into)) $(id).value = into; return into; };
@@ -19,6 +19,8 @@ function averageView(lab) {
     if (fresh) { const again = some.find(([, k]) => k > 1); if (again) $('event').value = `at ${again[0]}`; }
     offer($('versus'), [new Option('Nothing', '')], some);
     for (const id of ['event', 'versus', 'what', 'before', 'after', 'reject']) $(id).disabled = !some.length;
+    $('what').options[0].textContent = sortOf(lines()[0] ?? {}) ? 'Magnetic field' : 'Voltage';
+    $('rejectunit').textContent = lines()[0]?.unit ?? 'µV';
     $('reject').disabled ||= Boolean($('what').value);
   }
 
@@ -33,7 +35,7 @@ function averageView(lab) {
     const { notch } = look, filters = power ? { low: 0, high: 0, notch: notch ? Array.from({ length: Math.max(1, Math.min(8, Math.ceil(power[1] / notch))) }, (_, k) => (k + 1) * notch) : 0, power } : look;
     return {
       skipped: all.length - often(rate),
-      ask: { ...montage, ...filters, without, channels: all.filter(c => c.rate === rate), events: second ? [first, second.slice(3)] : [first], notes, before, after, baseline: before > 0 ? [-before, 0] : null, reject: power ? 0 : limit },
+      ask: { ...montage, ...filters, without, channels: all.filter(c => c.rate === rate), events: second ? [first, second.slice(3)] : [first], notes, before, after, baseline: before > 0 ? [-before, 0] : null, reject: power || !limit ? 0 : { [sortOf(all[0]) || 'eeg']: limit } },
     };
   }
   const drop = () => { drawing++; got = test = null; clear(); $('test').hidden = true; };
@@ -48,7 +50,7 @@ function averageView(lab) {
     if (!now().notes.length) return say('This file has no annotations, so there is nothing to average around.');
     const o = options(), { before, after, reject, channels } = asked = o.ask;
     if (!channels.length) return say('No voltages are on screen.');
-    if (![before, after, reject].every(Number.isFinite)) return say('Enter the seconds before and after as numbers.');
+    if (![before, after, ...Object.values(reject)].every(Number.isFinite)) return say('Enter the seconds before and after as numbers.');
     if (before + after <= 0) return say('The epochs need some length: enter seconds before or after.');
     run(ask => ask('average', asked), all => {
       got = all; labels = distinct(all[0].lines.map(l => l.label));
@@ -68,9 +70,10 @@ function averageView(lab) {
     const notes = [...counts, power ? `Power from ${power[0]} to ${power[1]} Hz, ${filters || 'no mains filter'}. The other filters and the limit of the viewer are off for this.` : `Filters of the viewer: ${filters || 'off'}.`, asked.without ? `${several(asked.without.components.length, 'component')} removed.` : '', asked.baseline ? 'The mean before 0 s is subtracted.' : '', 'The band is the standard error.', gone ? `${several(gone, 'channel')} without a mean, because values are missing.` : '', skipped ? `${several(skipped, 'channel')} with another sample rate left out.` : ''];
     if (some.length < got.length) return say(`${kept} Nothing is left to average.`);
 
-    const n = first.times.length, x = first.times, part = (v, k) => v.subarray(k * n, (k + 1) * n);
+    // Only for electrodes there is the custom of drawing negative upwards.
+    const up = sortOf(asked.channels[0]) ? 1 : now().up, n = first.times.length, x = first.times, part = (v, k) => v.subarray(k * n, (k + 1) * n);
     lab.plot({
-      x0: x[0], x1: x[n - 1], unit: 's', what: power ? 'dB' : `${first.lines[0].unit}, ${now().up < 0 ? 'negative' : 'positive'} up`, name: 'Time around the annotation', zero: true, up: power ? 1 : now().up, others: !two, stretches,
+      x0: x[0], x1: x[n - 1], unit: 's', what: power ? 'dB' : `${first.lines[0].unit}, ${up < 0 ? 'negative' : 'positive'} up`, name: 'Time around the annotation', zero: true, up: power ? 1 : up, others: !two, stretches,
       lines: labels.flatMap((label, k) => got.map((g, i) => ({ label, of: events[i] || '(no text)', tone: TONES[i], x, y: part(g.mean, k), error: g.count > 1 ? part(g.error, k) : null }))),
     });
     $('legend').replaceChildren(...got.map((g, i) => { const s = element('span', `${events[i] || '(no text)'}, ${several(g.count, 'epoch')}`); s.style.setProperty('--tone', `var(${TONES[i]})`); return s; }));
@@ -94,14 +97,15 @@ function averageView(lab) {
     const mine = ++drawing;
     if (!got) return;
     const { times, lines } = got[0], n = times.length, k = Math.max(0, Math.min(n - 1, Math.round((at - times[0]) * got[0].rate)));
-    const names = placesOf(asked.channels);
+    // Two gradiometers at one place are shown as one strength without a sign.
+    const names = placesOf(asked.channels), strength = asked.channels[0].kind === 'grad';
     await new Promise(requestAnimationFrame);
     if (mine !== drawing) return;
     const most = largest(got.map(g => g.mean));
     try {
-      const maps = await Promise.all(got.map(g => topography(Float64Array.from(lines, (_, i) => g.mean[i * n + k]), names, { limit: most, size: 240 })));
+      const maps = await Promise.all(got.map(g => topography(Float64Array.from(lines, (_, i) => g.mean[i * n + k]), names, { limit: most, size: 240, ...strength && (asked.power ? { unit: 'dB' } : { kind: 'power' }) })));
       if (mine !== drawing) return;
-      $('maps').replaceChildren(...maps.map((svg, i) => picture(svg, `Head map of ${asked.events[i]} at ${times[k].toFixed(3)} s`, got.length > 1 ? asked.events[i] : '')), element('div', `${times[k].toFixed(3)} s, full colour at ${most.toPrecision(2)} ${lines[0].unit}, red is positive`));
+      $('maps').replaceChildren(...maps.map((svg, i) => picture(svg, `Head map of ${asked.events[i]} at ${times[k].toFixed(3)} s`, got.length > 1 ? asked.events[i] : '')), element('div', `${times[k].toFixed(3)} s, full colour at ${+most.toPrecision(2)} ${lines[0].unit}, ${strength && !asked.power ? 'the two gradiometers at each place joined' : 'red is positive'}`));
     } catch { if (mine === drawing) $('maps').replaceChildren(); }
   }
 

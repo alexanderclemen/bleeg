@@ -1,0 +1,84 @@
+namespace bleeg
+
+test "a trigger channel tells its events" {
+    let x: Vec<f64> = [0.0, 0.0, 5.0, 5.0, 0.0, 3.0, 3.0, 4.0, 4.0, 1.0, 1.0, 0.0, 7.0, 0.0]
+    let n = triggers(x, 10.0)
+    assert([e.text.clone() for e in n] == ["5", "3", "4", "7"])
+    assert([e.at for e in n] == [0.2, 0.5, 0.7, 1.2])
+    assert(n[0].lasts == 0.2)
+    // On the way from 0 to 12 the inputs don't switch in the same moment, and neither do they on the way back.
+    let slow: Vec<f64> = [0.0, 4.0, 12.0, 12.0, 8.0, 0.0, 0.0]
+    assert([e.text.clone() for e in triggers(slow, 10.0)] == ["12"])
+    // The highest of sixteen inputs is a sign to some systems.
+    let signed: Vec<f64> = [0.0, -32768.0, -32768.0, 0.0]
+    assert(triggers(signed, 1.0)[0].text == "32768")
+    assert(triggers([], 1.0).len() == 0)
+    assert(triggers([4.0, 4.0], 1.0).len() == 0)
+}
+
+/// A tag as it is gathered, with contents that stand at `at` in the file.
+priv fn tagged(mut o: std.bytes.Bytes, kind: u32, sort: u32, at: u64, d: Vec<u32>) {
+    o.push_u32_be(kind)
+    o.push_u32_be(sort)
+    o.push_u32_be((4 * d.len()).to_u32())
+    o.push_u32_be(0)
+    o.push_u64_be(at)
+    if kind != 300 {
+        for v in d { o.push_u32_be(v) }
+    }
+}
+
+/// Two magnetometers and 20 samples of each, in two buffers.
+priv fn tiny() -> Vec<u8> {
+    let o = std.bytes.Bytes.new()
+    o.push_str("BLEEGFIF")
+    tagged(mut o, 100, 31, 16, [0, 0, 0, 0, 0])
+    tagged(mut o, 104, 3, 52, [101])
+    tagged(mut o, 200, 3, 72, [2])
+    tagged(mut o, 201, 4, 92, [std.f32.to_bits(100.0)])
+    for k in 0..2u32 {
+        let one = std.f32.to_bits(1.0)
+        // The name is "A" or "B".
+        tagged(mut o, 203, 30, 0, [k + 1, k + 1, 1, one, std.f32.to_bits(0.5), 3024, 0, 0, std.f32.to_bits(0.1), 0, 0, 0, 0, 0, 0, 0, 0, 0, 112, 0, (65 + k) * 16777216, 0, 0, 0])
+    }
+    tagged(mut o, 105, 3, 0, [101])
+    tagged(mut o, 104, 3, 0, [102])
+    tagged(mut o, 300, 3, 400, Vec.filled(20, 0))
+    tagged(mut o, 300, 3, 600, Vec.filled(20, 0))
+    tagged(mut o, 105, 3, 0, [102])
+    std.bytes.Bytes.into_vec(move o)
+}
+
+test "a FIF recording is read from its buffers" {
+    let r = parse(tiny(), 700)?
+    assert(r.format_name() == "FIF")
+    assert(r.records == 20)
+    assert(r.rate(1) == 100.0)
+    assert(r.channels[1].label == "B")
+    assert(r.channels[1].kind is .Magnet)
+    assert(r.pieces_of(5, 10) == [(440u64, 40u64), (600, 40)])
+    // One frame holds a whole number for each channel.
+    let v = r.values([0, 0, 0, 2, 255, 255, 255, 254], 5, plain([1, 0]), 0.05, 0.06, Look {})?
+    assert(v[0][0] == -1e15)
+    assert(v[1][0] == 1e15)
+    // The copy of the file broke off in the second buffer.
+    let cut = parse(tiny(), 650)?
+    assert(cut.short)
+    assert(cut.records == 10)
+}
+
+test "what is left of a FIF recording is read or refused" {
+    let d = tiny()
+    for n in 8..d.len() {
+        let got = parse(d[0..n].to_vec(), 700) catch { _ => continue }
+        assert(got.records > 0)
+    }
+    for i in 8..d.len() {
+        let e = d.clone()
+        e[i] = 255
+        let got = parse(e, 700) catch { _ => continue }
+        assert(got.records > 0)
+    }
+    assert(!is_fif(d))
+    assert(!is_ctf(d))
+}

@@ -20,7 +20,7 @@ class Spectrum:
     labels: list[str]
     #: Frequencies in Hz.
     hz: NDArray[np.float64]
-    #: Lines × frequencies, in µV²/Hz.
+    #: Lines × frequencies, in µV²/Hz; for MEG in the square of fT or fT/cm.
     power: NDArray[np.float64]
     #: For each of ``BANDS`` the power of every line, in µV²; NaN for a band above half the sample rate.
     bands: dict[str, NDArray[np.float64]]

@@ -9,6 +9,8 @@ struct Opened {
     r: bleeg.Recording
     /// What the marker file of a BrainVision recording says.
     marks: bleeg.Markers
+    /// Other files that were read.
+    beside: Vec<str> = []
 }
 
 /// What stands at a path, or at the end of the links that begin there. `Fs.stat` alone would describe the link.
@@ -37,8 +39,10 @@ fn spare(to: str, read: Vec<str>) needs { std.sys.Fs } fails { Wrong } {
 }
 
 fn opened(path: str) -> Opened needs { std.sys.Fs } fails { Wrong } {
+    if (try { at_end(path)? }) is .Ok(s) && s.kind is .Dir { return scanned(path)? }
     let size = length(path)?
     let head = piece(path, 0, std.num.min(size, bleeg.MOST_HEADER))?
+    if bleeg.is_fif(head) { return gathered(path)? }
     if bleeg.is_brainvision(head) {
         let data = beside(path, head).data
         if data.len() == 0 { fail Wrong { why: "the header names no file with the samples" } }
@@ -57,6 +61,121 @@ struct Beside {
     data: str
     /// Empty when the header names none.
     markers: str
+}
+
+/// What `bleeg.parse` wants of a FIF file and of those in which it goes on.
+priv fn gathered(path: str) -> Opened needs { std.sys.Fs } fails { Wrong } {
+    let name = last(path)
+    let folder = path[0..path.len() - name.len()]
+    let out = std.bytes.Bytes.new()
+    out.push_str("BLEEGFIF")
+    let files: Vec<(str, u64)> = []
+    let end: u64 = 0
+    let now = path.clone()
+    loop {
+        let size = length(now)?
+        chain(now, size, end, mut out)?
+        files.push((now.clone(), end))
+        end += size
+        let next = bleeg.fif_next(out) catch { e => fail wrong(e) }
+        if next.len() == 0 { break }
+        if next == "?" { fail Wrong { why: "this recording goes on in another file, whose name isn't told" } }
+        now = "$folder$next"
+        if files.len() > 1000 || files.any({ f => f.0 == now }) { fail wrong(.BadHeader) }
+        at_end(now) catch { _ => fail Wrong { why: "this recording goes on in $next, which isn't beside it" } }
+        if !bleeg.is_fif(piece(now, 0, std.num.min(length(now)?, 16))?) { fail Wrong { why: "$next isn't a FIF file" } }
+    }
+    let head = std.bytes.Bytes.into_vec(move out)
+    let r = bleeg.parse(head, end) catch { e => fail wrong(e) }
+    r.files = move files
+    Opened { head: move head, r: move r, marks: none() }
+}
+
+/// A CTF recording, which is a folder. Its files bear its name.
+priv fn scanned(path: str) -> Opened needs { std.sys.Fs } fails { Wrong } {
+    let folder = path.clone()
+    while folder.len() > 1 && folder.ends_with("/") { folder = folder[0..folder.len() - 1].clone() }
+    let entries = std.sys.Fs.list(folder) catch { _ => fail Wrong { why: "could not read this folder" } }
+    let names: Vec<str> = [e.name.clone() for e in entries]
+    let heads = names.filter { n => n.ends_with(".res4") && !n.starts_with(".") }
+    if heads.len() != 1 { fail Wrong { why: if heads.len() == 0 { "this is a folder, and not one of a CTF recording" } else { "this folder holds several recordings" } } }
+    let stem = heads[0][0..heads[0].len() - 5].clone()
+    let files: Vec<(str, u64)> = []
+    let sizes: Vec<u64> = []
+    let end: u64 = 0
+    loop {
+        let name = if files.len() == 0 { "$stem.meg4" } else { "$stem.${files.len()}_meg4" }
+        if !names.contains(name) { break }
+        let long = length("$folder/$name")?
+        files.push(("$folder/$name", end))
+        sizes.push(long)
+        end += long
+    }
+    if files.len() == 0 { fail Wrong { why: "$stem.meg4 with the samples isn't in this folder" } }
+    let long = length("$folder/${heads[0]}")?
+    if long > bleeg.MOST_RES4 { fail wrong(.BadHeader) }
+    let marked = "$folder/MarkerFile.mrk"
+    let bad = "$folder/BadChannels"
+    let list: Vec<u8> = if names.contains("BadChannels") { piece(bad, 0, std.num.min(length(bad)?, bleeg.MOST_KEPT))? } else { [] }
+    let res4 = piece("$folder/${heads[0]}", 0, long)?
+    let head = bleeg.ctf_head(res4, sizes, list) catch { e => fail wrong(e) }
+    let r = bleeg.parse(head, end) catch { e => fail wrong(e) }
+    r.files = files.clone()
+    if r.ctf_clock() is .Some(c) {
+        let clock = row(r, c)?
+        head = bleeg.ctf_clocked(head, end, clock) catch { e => fail wrong(e) }
+        r = bleeg.parse(head, end) catch { e => fail wrong(e) }
+        r.files = files.clone()
+    }
+    if names.contains("MarkerFile.mrk") {
+        if length(marked)? > bleeg.MOST_MARKERS { fail Wrong { why: "MarkerFile.mrk is too long for a marker file" } }
+        r.told = r.ctf_markers(piece(marked, 0, length(marked)?)?)
+    }
+    Opened { head: move head, r: move r, marks: none(), beside: ["$folder/${heads[0]}", marked, bad] }
+}
+
+/// The bytes of one channel, where a file keeps one after the other.
+priv fn row(r: bleeg.Recording, c: u64) -> Vec<u8> needs { std.sys.Fs } fails { Wrong } {
+    let out = std.bytes.Bytes.with_capacity(r.width() * r.records)
+    let all = r.pieces_of(0, r.records)
+    let each = all.len() / r.channels.len()
+    for (at, size) in all[c * each..(c + 1) * each] {
+        let k = r.files.len() - 1
+        while r.files[k].1 > at { k -= 1 }
+        out.push_bytes(piece(r.files[k].0, at - r.files[k].1, size)?)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn four(d: Vec<u8>, i: u64) -> u64 { (d[i].to_u64() << 24) | (d[i + 1].to_u64() << 16) | (d[i + 2].to_u64() << 8) | d[i + 3].to_u64() }
+
+/// Walk along the tags of one FIF file. `before` is how many bytes the files before it have.
+priv fn chain(path: str, size: u64, before: u64, mut out: std.bytes.Bytes) needs { std.sys.Fs } fails { Wrong } {
+    let at: u64 = 0
+    // A part of the file, so that small tags don't each need a look at the disk.
+    let held: Vec<u8> = []
+    let from: u64 = 0
+    let long: u64 = 65536
+    while at + 16 <= size {
+        if at < from || at + 16 > from + held.len() {
+            held = piece(path, at, std.num.min(long, size - at))?
+            from = at
+        }
+        let i = at - from
+        let kind = four(held, i)
+        let n = four(held, i + 8)
+        let next = four(held, i + 12)
+        let body = at + 16
+        let keep = kind != 300 && n <= bleeg.MOST_KEPT
+        // A copy that broke off.
+        if keep && body + n > size { break }
+        out.push_bytes(held[i..i + 16])
+        out.push_u64_be(before + body)
+        if keep && i + 16 + n <= held.len() { out.push_bytes(held[i + 16..i + 16 + n]) } else if keep { out.push_bytes(piece(path, body, n)?) }
+        // After samples come more of them, and only their tag is of interest.
+        long = if kind == 300 { 16 } else { 65536 }
+        if next == 0 { at = body + n } else if next > at && next < 2147483648 { at = next } else { break }
+    }
 }
 
 /// The paths of the two other files, always in the header's own folder.
@@ -81,6 +200,11 @@ priv fn last(path: str) -> str {
 
 /// Every file that belongs to a recording, so that none is written over.
 fn parts_of(path: str, o: Opened) -> Vec<str> {
+    if o.r.files.len() > 0 { 
+        let all: Vec<str> = [f.0.clone() for f in o.r.files]
+        for p in o.beside { all.push(p.clone()) }
+        return all
+    }
     if o.r.layout is .Records { return Vec.filled(1, path.clone()) }
     let b = beside(path, o.head)
     [path.clone(), b.data, b.markers]
@@ -88,6 +212,15 @@ fn parts_of(path: str, o: Opened) -> Vec<str> {
 
 /// Records `first` to `first + n` as the library wants them.
 fn records(path: str, r: bleeg.Recording, first: u64, n: u64) -> Vec<u8> needs { std.sys.Fs } fails { Wrong } {
+    if r.files.len() > 0 {
+        let out = std.bytes.Bytes.with_capacity(n * r.size)
+        for (at, size) in r.pieces_of(first, n) {
+            let k = r.files.len() - 1
+            while r.files[k].1 > at { k -= 1 }
+            out.push_bytes(piece(r.files[k].0, at - r.files[k].1, size)?)
+        }
+        return std.bytes.Bytes.into_vec(move out)
+    }
     if r.layout is .Records { return piece(path, r.header + first * r.size, n * r.size)? }
     let data = beside(path, piece(path, 0, length(path)?)?).data
     if r.layout is .Frames { return piece(data, first * r.size, n * r.size)? }
@@ -99,6 +232,7 @@ fn records(path: str, r: bleeg.Recording, first: u64, n: u64) -> Vec<u8> needs {
 /// The recording with its true times: the pauses found, and the markers of a BrainVision recording read.
 fn settled(path: str) -> Opened needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
     let o = opened(path)?
+    if o.r.files.len() > 0 { return o }
     if o.r.layout is .Records {
         settle(path, mut o.r)?
         return o
@@ -141,6 +275,28 @@ fn annotations(path: str, file: Opened, notes: str) -> Vec<bleeg.Note> needs { s
 
 priv fn found(path: str, file: Opened, notes: str) -> Vec<bleeg.Note> needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
     if notes.len() > 0 { return foreign(notes, file.r)? }
+    if file.r.files.len() > 0 { return coded(path, file.r)? }
     if !(file.r.layout is .Records) { return file.marks.notes.clone() }
     file.r.notes(records(path, file.r, 0, file.r.records)?, false)
+}
+
+/// What the file tells itself, and the events on its trigger channel.
+fn coded(path: str, r: bleeg.Recording) -> Vec<bleeg.Note> needs { std.sys.Fs } fails { Wrong } {
+    let out = r.told.clone()
+    let .Some(c) = r.trigger else { return out }
+    let x: Vec<f64> = Vec.with_capacity(r.records * r.channels[c.to_u64()].count)
+    if r.layout is .Rows {
+        let d = row(r, c.to_u64())?
+        x = r.row(d, c.to_u64()) catch { e => fail wrong(e) }
+    }
+    let step = std.num.max(8388608 / r.size, 1)
+    let k: u64 = if r.layout is .Rows { r.records } else { 0 }
+    while k < r.records {
+        let n = std.num.min(step, r.records - k)
+        let part = records(path, r, k, n)?
+        for v in r.samples(part, k, c.to_u64(), k * r.channels[c.to_u64()].count, (k + n) * r.channels[c.to_u64()].count) catch { e => fail wrong(e) } { x.push(v) }
+        k += n
+    }
+    for n in bleeg.triggers(x, r.rate(c.to_u64())) { out.push(n.clone()) }
+    out
 }

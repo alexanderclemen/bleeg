@@ -1,0 +1,421 @@
+namespace bleeg
+
+// Reading raw recordings in FIF, the format of Neuromag, Elekta and MEGIN scanners, which MNE uses for everything. A file is
+// a chain of tags: kind, type, size and where the next one is, 16 bytes in all, then the contents. The samples stand in
+// many short buffers all over the file. Whoever opens one walks along the chain and gathers what `parse` gets as a header:
+//     "BLEEGFIF", then for every tag its 16 bytes, where its contents begin (8 bytes, the highest first), and the contents
+//     unless they are samples or longer than `MOST_KEPT`.
+// Long recordings go on in further files. Their tags follow, and places count on from the end of the file before.
+
+const GATHERED: str = "BLEEGFIF"
+/// The longest contents that are gathered.
+pub const MOST_KEPT: u64 = 1048576
+
+/// Is this the beginning of a FIF file? It starts with a tag of kind 100 that holds an identifier of 20 bytes.
+pub fn is_fif(d: [u8]) -> bool { d.len() >= 16 && big(d, 0) == 100 && big(d, 4) == 31 && big(d, 8) == 20 }
+
+fn gathered_fif(d: [u8]) -> bool { starts(d, GATHERED) }
+
+fn starts(d: [u8], s: str) -> bool {
+    if d.len() < s.len() { return false }
+    for i in 0..s.len() {
+        if d[i] != s.byte(i) { return false }
+    }
+    true
+}
+
+@derive(Copy)
+struct Tag {
+    kind: u32
+    sort: u32
+    size: u64
+    /// Where the contents stand in the file.
+    at: u64
+    /// Where they stand in what was gathered; `to` is `from` when they were left out.
+    from: u64
+    to: u64
+}
+
+priv fn tag(d: [u8], i: u64) -> Tag fails { Bad } {
+    if i + 24 > d.len() { fail .Truncated }
+    let size = big(d, i + 8).to_u64()
+    let t = Tag { kind: big(d, i), sort: big(d, i + 4), size: size, at: (big(d, i + 16).to_u64() << 32) | big(d, i + 20).to_u64(), from: i + 24, to: i + 24 }
+    if t.kind != 300 && size <= MOST_KEPT { t.to += size }
+    if t.to > d.len() { fail .Truncated }
+    t
+}
+
+priv fn whole_number(d: [u8], t: Tag) -> i64 fails { Bad } {
+    if t.to < t.from + 4 { fail .BadHeader }
+    big(d, t.from).to_i32().to_i64()
+}
+
+priv fn float_at(d: [u8], i: u64) -> f64 { std.f32.from_bits(big(d, i)).to_f64() }
+
+/// All numbers of a tag, of single or double precision.
+priv fn floats(d: [u8], t: Tag) -> Vec<f64> {
+    if t.sort & 65535 == 5 { return [big_float(d, t.from + 8 * k) for k in 0..(t.to - t.from) / 8] }
+    [float_at(d, t.from + 4 * k) for k in 0..(t.to - t.from) / 4]
+}
+
+priv fn words(d: [u8], t: Tag) -> str {
+    let end = t.from
+    while end < t.to && d[end] != 0 { end += 1 }
+    let s = std.text.from_utf8_slice(d[t.from..end]) ?? latin(d[t.from..end])
+    s.trim().clone()
+}
+
+/// The name of the file in which the recording goes on; empty when it ends here, "?" when the file doesn't name it.
+pub fn fif_next(d: [u8]) -> str fails { Bad } {
+    let i = GATHERED.len()
+    let inside: Vec<i64> = []
+    let next = false
+    let out = ""
+    while i < d.len() {
+        let t = tag(d, i)?
+        i = t.to
+        match t.kind {
+            100 => {
+                // Only the last file says how it goes on.
+                inside.clear()
+                next = false
+                out = ""
+            },
+            104 => inside.push(whole_number(d, t)?),
+            105 => {
+                let _ = inside.pop() catch { _ => 0 }
+            },
+            115 => if last_is(inside, 118) { next = whole_number(d, t)? == 2 },
+            118 => if last_is(inside, 118) && next { out = words(d, t) },
+            _ => {},
+        }
+    }
+    if !next { return "" }
+    let plain = beside(out, "")
+    if plain.len() > 0 { plain } else { "?" }
+}
+
+priv fn last_is(list: Vec<i64>, x: i64) -> bool { list.len() > 0 && list[list.len() - 1] == x }
+
+/// Names in one text with colons between them. A colon inside a name is written as "{COLON}".
+priv fn names_in(s: str) -> Vec<str> { if s.len() == 0 { [] } else { [x.replace("{COLON}", ":") for x in s.split(":")] } }
+
+/// How the scanner sits around the head: nine numbers that turn and three that move.
+priv fn moved(by: Vec<f64>, x: f64, y: f64, z: f64) -> (f64, f64, f64) {
+    if by.len() < 12 { return (x, y, z) }
+    (by[0] * x + by[1] * y + by[2] * z + by[9], by[3] * x + by[4] * y + by[5] * z + by[10], by[6] * x + by[7] * y + by[8] * z + by[11])
+}
+
+/// A place in head coordinates (from the point between the ears) as `place` gives it; none for what lies at 0 or isn't a number.
+fn placed_at(x: f64, y: f64, z: f64) -> Option<(f64, f64, f64)> {
+    let far = (x * x + y * y + z * z).sqrt()
+    if !(far > 0.001 && far < 1.0) { return .None }
+    .Some((x - FROM_EARS.0, y - FROM_EARS.1, z - FROM_EARS.2))
+}
+
+struct Pattern {
+    name: str
+    sort: i64
+    channels: Vec<str>
+    rows: u64
+    weights: Vec<f64>
+    done: bool
+}
+
+/// Parse what was gathered; `size` is the length of all files together.
+fn parse_fif(d: [u8], size: u64) -> Recording fails { Bad } {
+    let i = GATHERED.len()
+    let inside: Vec<i64> = []
+    let file: u64 = 0
+    let count: u64 = 0
+    let rate = 0.0
+    let taken_at = std.f64.NAN
+    let turn: Vec<f64> = []
+    let infos: Vec<Tag> = []
+    let full: Vec<str> = []
+    let bad: Vec<str> = []
+    let patterns: Vec<Pattern> = []
+    // Annotations: when they begin and end, their texts, and what their times count from.
+    let begins: Vec<f64> = []
+    let ends: Vec<f64> = []
+    let texts: Vec<str> = []
+    let origin = std.f64.NAN
+    // The samples.
+    let sort: u32 = 0
+    let blocks: Vec<Block> = []
+    let pauses: Vec<Pause> = []
+    let frames: u64 = 0
+    // Samples counted from when the scanner was started, with the pauses, and the first of them.
+    let clock: i64 = 0
+    let first: i64 = 0
+    let skip: (i64, i64) = (0, 0)
+    let raw = false
+    let over = false
+    let shielded = false
+    let cut = false
+
+    while i < d.len() {
+        let t = tag(d, i)?
+        i = t.to
+        if t.kind == 100 && inside.len() == 0 {
+            file += 1
+            raw = false
+            over = false
+            skip = (0, 0)
+        }
+        if t.kind == 104 {
+            let b = whole_number(d, t)?
+            inside.push(b)
+            if (b == 102 || b == 119 || b == 112) && !over {
+                raw = true
+                if b == 119 { shielded = true }
+            }
+            if b == 314 && file == 1 { patterns.push(Pattern { name: "", sort: 0, channels: [], rows: 0, weights: [], done: false }) }
+            continue
+        }
+        if t.kind == 105 {
+            let b = inside.pop() catch { _ => fail .BadHeader }
+            // One recording per file, as everywhere else.
+            if raw && (b == 102 || b == 119 || b == 112) {
+                raw = false
+                over = true
+            }
+            continue
+        }
+        let here = if inside.len() > 0 { inside[inside.len() - 1] } else { 0 }
+        if here == 101 {
+            match t.kind {
+                200 => {
+                    let n = whole_number(d, t)?
+                    if n < 1 || n > 8192 || file > 1 && n.to_u64() != count { fail .BadHeader }
+                    count = n.to_u64()
+                },
+                201 => {
+                    let v = floats(d, t)
+                    if v.len() == 0 || !(v[0] >= 0.001 && v[0] <= 10000000.0) || file > 1 && v[0] != rate { fail .BadHeader }
+                    rate = v[0]
+                },
+                203 => if file == 1 {
+                    if t.to - t.from < 96 { fail .BadHeader }
+                    infos.push(t)
+                },
+                204 => if file == 1 { taken_at = since_1970(d, t) },
+                222 => if file == 1 && t.to - t.from >= 56 && big(d, t.from) == 1 && big(d, t.from + 4) == 4 {
+                    turn = [float_at(d, t.from + 8 + 4 * k) for k in 0..12]
+                    if turn.any({ v => !v.is_finite() }) { turn = [] }
+                },
+                _ => {},
+            }
+        } else if here == 113 && file == 1 {
+            // Names longer than the 15 letters for which the old place has room.
+            if t.kind == 258 { full.push(words(d, t)) }
+        } else if here == 359 && file == 1 {
+            if t.kind == 3507 { bad = names_in(words(d, t)) }
+        } else if here == 314 && file == 1 {
+            let p = patterns.len() - 1
+            match t.kind {
+                206 | 233 => if patterns[p].name.len() == 0 { patterns[p].name = words(d, t) },
+                3411 => { patterns[p].sort = whole_number(d, t)? },
+                3414 => { patterns[p].rows = std.num.max(whole_number(d, t)?, 0).to_u64() },
+                3415 => { patterns[p].weights = floats(d, t) },
+                3417 => { patterns[p].channels = names_in(words(d, t)) },
+                3560 => { patterns[p].done = whole_number(d, t)? != 0 },
+                _ => {},
+            }
+        } else if here == 3810 && file == 1 {
+            match t.kind {
+                3568 => { begins = floats(d, t) },
+                3569 => { ends = floats(d, t) },
+                206 => { texts = names_in(words(d, t)) },
+                204 => { origin = since_1970(d, t) },
+                _ => {},
+            }
+        }
+        if !raw { continue }
+        match t.kind {
+            208 => {
+                let s = whole_number(d, t)?
+                if frames == 0 {
+                    clock = s
+                    first = s
+                } else if s > clock {
+                    // The next file begins later than this one ended.
+                    skip.1 += s - clock
+                }
+            },
+            301 => { skip.0 = std.num.max(whole_number(d, t)?, 0) },
+            303 => { skip.1 = std.num.max(whole_number(d, t)?, 0) },
+            300 => {
+                let s = t.sort
+                let w: u64 = match s {
+                    2 | 16 => 2,
+                    3 | 4 => 4,
+                    5 => 8,
+                    _ => fail .OddFif,
+                }
+                if count == 0 || !(rate > 0.0) { fail .BadHeader }
+                if sort == 0 { sort = if s == 2 { 16 } else { s } }
+                if sort != (if s == 2 { 16 } else { s }) { fail .OddFif }
+                let n = t.size / (w * count)
+                if n * w * count != t.size { fail .BadHeader }
+                if t.at > size || t.size > size - t.at {
+                    // The copy of the file broke off; what stands before is good.
+                    cut = true
+                    raw = false
+                    over = true
+                    continue
+                }
+                if n == 0 { continue }
+                let gone = skip.0 * n.to_i64() + skip.1
+                skip = (0, 0)
+                clock += gone
+                if frames == 0 { first = clock } else if gone > 0 { pauses.push(Pause { record: frames, lasts: gone.to_f64() / rate, start: (clock - first).to_f64() / rate }) }
+                blocks.push(Block { from: frames, at: t.at })
+                frames += n
+                clock += n.to_i64()
+                if clock > 1000000000000 { fail .BadHeader }
+            },
+            _ => {},
+        }
+    }
+    if file == 0 { fail .NotEdf }
+    if count == 0 && blocks.len() == 0 { fail .NoRaw }
+    if frames == 0 {
+        if cut { fail .NoData }
+        fail .NoRaw
+    }
+    if infos.len() != count { fail .BadHeader }
+
+    let r = Recording {
+        family: .Fif
+        format: match sort {
+            16 => .Int16Big,
+            3 => .Int32Big,
+            4 => .Float32Big,
+            _ => .Float64Big,
+        }
+        layout: .Frames
+        header: 0
+        records: frames
+        span: 1.0 / rate
+        size: 0
+        short: cut
+        date: ""
+        time: ""
+        channels: []
+        blocks: move blocks
+        shielded: shielded
+    }
+    let w = r.width()
+    r.size = count * w
+    let stims: Vec<u32> = []
+    let short: Vec<str> = []
+    for k in 0..count {
+        let a = infos[k].from
+        let sixteen = Tag { kind: 203, sort: 10, size: 16, at: 0, from: a + 80, to: a + 96 }
+        let name = words(d, sixteen)
+        short.push(name.clone())
+        if full.len() == count && full[k].len() > 0 { name = full[k].clone() }
+        let what = big(d, a + 8).to_i32()
+        let gain = float_at(d, a + 12) * float_at(d, a + 16)
+        if !gain.is_finite() { fail .BadHeader }
+        let unit = big(d, a + 72).to_i32()
+        let (sensor, by, says): (Kind, f64, str) = if (what == 1 || what == 301) && unit == 112 {
+            (if what == 1 { .Magnet } else { .Other }, 1e15, "fT")
+        } else if (what == 1 || what == 301) && unit == 201 {
+            (if what == 1 { .Gradient } else { .Other }, 1e13, "fT/cm")
+        } else if unit == 107 && (what == 2 || what == 802 || what == 803 || what == 902 || what == 202 || what == 302 || what == 402) {
+            (if what == 2 { .Scalp } else if what > 800 { .Contact } else { .Volts }, 1000000.0, "µV")
+        } else { (.Other, 1.0, if unit == 107 && what != 3 { "V" } else { "" }) }
+        let x = float_at(d, a + 24)
+        let y = float_at(d, a + 28)
+        let z = float_at(d, a + 32)
+        let spot: Option<(f64, f64, f64)> = match sensor {
+            .Magnet | .Gradient => {
+                let (p, q, s) = moved(turn, x, y, z)
+                // Without that the sensors count from the middle of the helmet, which is that of the head or close to it.
+                if turn.len() > 0 { placed_at(p, q, s) } else { placed_at(x + FROM_EARS.0, y + FROM_EARS.1, z + FROM_EARS.2) }
+            },
+            .Scalp => placed_at(x, y, z),
+            _ => .None,
+        }
+        if what == 3 { stims.push(k.to_u32()) }
+        r.channels.push(Channel { bad: bad.contains(name) || bad.contains(short[k]), label: if name.len() > 0 { move name } else { "Channel ${k + 1}" }, unit: says, filters: "", kind: sensor, count: 1, at: k * w, gain: gain * by, offset: 0.0, place: spot })
+    }
+    r.trigger = main_trigger(r, stims)
+
+    for p in patterns {
+        // The average reference of the EEG can be written like a pattern, and has an option of its own here.
+        if p.sort == 10 || p.rows == 0 || p.channels.len() == 0 { continue }
+        let n = p.channels.len()
+        if p.rows > 1000 || p.weights.len() < p.rows * n { fail .BadHeader }
+        // Which channel each name stands for.
+        let who: Vec<Option<u64>> = []
+        for name in p.channels {
+            let c: u64 = 0
+            while c < count && r.channels[c].label != name && short[c] != name { c += 1 }
+            who.push(if c < count && r.channels[c].kind is .Magnet | .Gradient { .Some(c) } else { .None })
+        }
+        for v in 0..p.rows {
+            let one = Projection { name: if p.rows == 1 { p.name.clone() } else { "${p.name} ${v + 1}" }, channels: [], weights: [], done: p.done }
+            for k in 0..n {
+                if who[k] is .Some(c) {
+                    let x = p.weights[v * n + k]
+                    if !x.is_finite() { fail .BadHeader }
+                    if x == 0.0 || one.channels.contains(c.to_u32()) { continue }
+                    one.channels.push(c.to_u32())
+                    one.weights.push(x)
+                }
+            }
+            if one.channels.len() > 0 { r.projections.push(move one) }
+        }
+    }
+
+    // The scanner's clock starts before the recording does.
+    let start = taken_at + first.to_f64() / rate
+    if start.is_finite() {
+        let (date, time) = calendar(start)
+        r.date = move date
+        r.time = move time
+        r.begin = ((start - start.floor()) * 1000000.0).round() / 1000000.0
+    }
+    r.pauses = [Pause { record: p.record, lasts: nano(p.lasts), start: nano(p.start + r.begin) } for p in pauses]
+    if begins.len() == ends.len() && begins.len() == texts.len() {
+        for k in 0..begins.len() {
+            // With a date of their own the times count from that, else from when the scanner was started.
+            let at = begins[k] - first.to_f64() / rate + (if origin.is_finite() && taken_at.is_finite() { origin - taken_at } else { 0.0 })
+            let lasts = ends[k] - begins[k]
+            if !(at.abs() < LONGEST) { continue }
+            r.told.push(r.placed(Note { at: nano(at + r.begin), lasts: if lasts > 0.0 && lasts < LONGEST { nano(lasts) } else { 0.0 }, text: texts[k].clone() }))
+        }
+    }
+    r
+}
+
+/// A date: seconds since 1970 and millionths, as whole numbers or not, or one number with a fraction.
+priv fn since_1970(d: [u8], t: Tag) -> f64 {
+    let n = t.to - t.from
+    let s = if t.sort & 65535 == 5 && n >= 8 { big_float(d, t.from) + (if n >= 16 { big_float(d, t.from + 8) / 1000000.0 } else { 0.0 }) } else if t.sort & 65535 == 4 && n >= 4 { float_at(d, t.from) } else if n >= 8 {
+        big(d, t.from).to_i32().to_f64() + big(d, t.from + 4).to_i32().to_f64() / 1000000.0
+    } else if n >= 4 { big(d, t.from).to_i32().to_f64() } else { std.f64.NAN }
+    // Files without a date often say 0.
+    if s.abs() < 100000000000.0 && s != 0.0 { s } else { std.f64.NAN }
+}
+
+/// Seconds since 1970 as the date and the time of an EDF header, dd.mm.yy and hh.mm.ss. The files count in UTC.
+fn calendar(t: f64) -> (str, str) {
+    let s = t.floor()
+    let days = (s / 86400.0).floor()
+    let rest = (s - days * 86400.0).to_u64()
+    // Days with the year beginning in March, so that the leap day comes last; counted from the year 0.
+    let z = (days + 719468.0).to_i64()
+    if z < 0 { return ("", "") }
+    let era = z / 146097
+    let day = z - era * 146097
+    let y = (day - day / 1460 + day / 36524 - day / 146096) / 365
+    let left = day - (365 * y + y / 4 - y / 100)
+    let m = (5 * left + 2) / 153
+    let month = if m < 10 { m + 3 } else { m - 9 }
+    let year = y + era * 400 + (if month <= 2 { 1 } else { 0 })
+    ("${two((left - (153 * m + 2) / 5 + 1).to_u64())}.${two(month.to_u64())}.${two((year % 100).to_u64())}", "${two(rest / 3600)}.${two(rest / 60 % 60)}.${two(rest % 60)}")
+}

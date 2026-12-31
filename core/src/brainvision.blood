@@ -80,7 +80,7 @@ pub fn brainvision_files(d: [u8], stem: str) -> (str, str) {
     (beside(setting(list, "common infos", "datafile"), stem), beside(setting(list, "common infos", "markerfile"), stem))
 }
 
-priv fn beside(name: str, stem: str) -> str {
+fn beside(name: str, stem: str) -> str {
     let s = name.replace("$$b", stem)
     let from: u64 = 0
     for i in 0..s.len() {
@@ -137,7 +137,7 @@ fn parse_brainvision(d: [u8], size: u64) -> Recording fails { Bad } {
         if each.len() > 0 && each != "0" && each != points { fail .Averages }
     }
 
-    let r = Recording { format: f, layout: l, header: 0, records: 0, span: step / 1000000.0, size: 0, short: false, date: "", time: "", channels: [] }
+    let r = Recording { family: .BrainVision, format: f, layout: l, header: 0, records: 0, span: step / 1000000.0, size: 0, short: false, date: "", time: "", channels: [] }
     r.size = ns * r.width()
     let found: Vec<str> = Vec.filled(ns, "")
     let seen: Vec<bool> = Vec.filled(ns, false)
@@ -207,7 +207,7 @@ fn Recording.unmix(r: Recording, d: [u8], n: u64, chosen: [u64]) -> Vec<Vec<f64>
 
 /// `m` samples that lie `step` bytes apart.
 @overflow(wrap)
-priv fn pick(d: [u8], step: u64, m: u64, f: Format, gain: f64, offset: f64, mut out: Vec<f64>) {
+fn pick(d: [u8], step: u64, m: u64, f: Format, gain: f64, offset: f64, mut out: Vec<f64>) {
     let i: u64 = 0
     match f {
         .Int16 => {
@@ -234,11 +234,41 @@ priv fn pick(d: [u8], step: u64, m: u64, f: Format, gain: f64, offset: f64, mut 
                 i += step
             }
         },
+        .Int16Big => {
+            for _ in 0..m {
+                out.push((((d[i].to_u32() << 24) | (d[i + 1].to_u32() << 16)).to_i32() >> 16).to_f64() * gain + offset)
+                i += step
+            }
+        },
+        .Int32Big => {
+            for _ in 0..m {
+                out.push(big(d, i).to_i32().to_f64() * gain + offset)
+                i += step
+            }
+        },
+        .Float32Big => {
+            for _ in 0..m {
+                out.push(std.f32.from_bits(big(d, i)).to_f64() * gain + offset)
+                i += step
+            }
+        },
+        .Float64Big => {
+            for _ in 0..m {
+                out.push(big_float(d, i) * gain + offset)
+                i += step
+            }
+        },
     }
 }
 
 @overflow(wrap)
 priv fn four(d: [u8], i: u64) -> u32 { d[i].to_u32() | (d[i + 1].to_u32() << 8) | (d[i + 2].to_u32() << 16) | (d[i + 3].to_u32() << 24) }
+
+/// Numbers with the highest byte first.
+@overflow(wrap)
+fn big(d: [u8], i: u64) -> u32 { (d[i].to_u32() << 24) | (d[i + 1].to_u32() << 16) | (d[i + 2].to_u32() << 8) | d[i + 3].to_u32() }
+@overflow(wrap)
+fn big_float(d: [u8], i: u64) -> f64 { f64.from_bits((big(d, i).to_u64() << 32) | big(d, i + 4).to_u64()) }
 
 /// A stretch that was recorded without a break.
 @derive(Copy)

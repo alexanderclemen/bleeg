@@ -1,18 +1,19 @@
 namespace bleeg_cli
 
 const HELP: str = """
-Read, convert, draw and clean EEG recordings (EDF, EDF+, BDF, BrainVision). Not for diagnosis.
-Of a BrainVision recording, name the header (.vhdr); the other two files have to lie beside it.
+Read, convert, draw and clean EEG and MEG recordings (EDF, EDF+, BDF, BrainVision, FIF, CTF). Not for diagnosis.
+Of a BrainVision recording, name the header (.vhdr); the other two files have to lie beside it. Of a CTF
+recording, name the folder (.ds). A FIF recording that goes on in further files is read whole when they lie beside it.
 Tables are written as CSV and pictures as SVG. Every table has a line of names on top.
 
   info FILE                    what is in the file
   notes FILE                   its annotations: start, length, text, separated by tabs
                                (in recorded time, which leaves out the pauses of an interrupted recording)
-  csv FILE OUT [options]       samples as a table, in microvolts
+  csv FILE OUT [options]       samples as a table, in µV, fT and fT/cm
   svg FILE OUT [options]       a page of traces as a picture
   clean FILE OUT [--keep-date] [--remove-notes]
                                remove patient, staff, equipment and date from the header (EDF and BDF)
-  spectrum FILE OUT [options]  power per frequency, in microvolts squared per Hz
+  spectrum FILE OUT [options]  power per frequency, in the square of these units per Hz
   bands FILE OUT [options]     power in delta, theta, alpha, beta and gamma or in --bands, and the share of each
   average FILE OUT [options]   mean of the epochs around annotations (ERP), and its standard error
   epochs FILE OUT [options]    every epoch by itself
@@ -28,12 +29,14 @@ Tables are written as CSV and pictures as SVG. Every table has a line of names o
 
 Options for everything that writes a table or a picture:
   --from S, --seconds S        part of the recording; svg shows 10 seconds, csv takes everything
-  --channels A,B               by name, by number from 1, or as a difference: Fp1-F7
+  --channels A,B               by name, by number from 1, or as a difference: Fp1-F7; mag, grad and eeg are all good
+                               channels of that kind
   --montage NAME               longitudinal or transverse, instead of --channels; or shafts: inside the skull (iEEG) every
                                contact against the next one on its electrode
   --bad A,B                    channels to leave out, also of the average and the montages
   --reference WHAT             average (of all head electrodes, or inside the skull of all contacts), ears (A1+A2,
                                M1+M2, LM+RM or EARL+EARR), or electrodes joined by a plus: Cz, TP9+TP10
+  --projections                take out the patterns of outside noise that a MEG recording holds; info lists them
   --low HZ, --high HZ, --notch HZ,HZ
                                notch takes up to eight frequencies, such as 50,100,150
 Options for spectrum and bands:
@@ -49,7 +52,8 @@ Options for average, epochs, compare, trials and effect:
   --together                   average: one mean of all these events
   --before S, --after S        length of an epoch around the event (0.2 and 0.8), both ends included
   --baseline A:B               take away the mean between these seconds from the event (from --before to 0), or none
-  --reject UV                  drop epochs in which a channel varies by more than this from peak to peak
+  --reject UV                  drop epochs in which a voltage varies by more than this from peak to peak; for MEG give
+                               each kind its limit, in fT and fT/cm: mag=4000,grad=3000,eeg=100
   --notes FILE                 annotations from another file
   --power HZ:HZ                instead of the voltage, how strong these frequencies are, in dB (70:150 is high gamma);
                                csv takes it too
@@ -69,6 +73,8 @@ Options for svg:
 Options for map:
   --column A,B                 which columns; by default the power in every band, or every component
   --at S,S                     which moments of a table of averages
+  --places RECORDING           take the places of the sensors from this MEG recording; needed for MEG, whose sensors have no
+                               standard places, and gives one map per kind of sensor
   --limit X                    where the colours end; by default maps of one kind share the largest value
   --size PX                    width of one map (320)
 """
@@ -183,6 +189,9 @@ struct Options {
     baseline: str = ""
     reject: f64 = 0.0
     together: bool = false
+    projections: bool = false
+    reject_mag: f64 = 0.0
+    reject_grad: f64 = 0.0
     windows: str = ""
     permutations: f64 = 1000.0
     threshold: f64 = 0.0
@@ -237,6 +246,21 @@ fn unit(r: bleeg.Recording, t: bleeg.Trace, look: bleeg.Look) -> str {
     if look.powers() && !(c.kind is .Other) { "dB" } else { c.unit }
 }
 
+/// The largest peak to peak: "100" in microvolts, or "eeg=100,mag=4000,grad=3000" in the unit of each.
+priv fn rejects(s: str, mut o: Options) fails { Wrong } {
+    for one in s.split(",") {
+        let p = one.split("=")
+        let x = std.num.parse_f64(p[p.len() - 1].trim()) ?? std.f64.NAN
+        if !x.is_finite() || x < 0.0 || p.len() > 2 { fail Wrong { why: "--reject needs microvolts such as 100, or a limit for each kind such as eeg=100,mag=4000,grad=3000" } }
+        match if p.len() == 2 { p[0].trim() } else { "eeg" } {
+            "eeg" => { o.reject = x },
+            "mag" => { o.reject_mag = x },
+            "grad" => { o.reject_grad = x },
+            _ => fail Wrong { why: "--reject knows eeg (every voltage), mag and grad" },
+        }
+    }
+}
+
 priv fn options(cmd: str, a: Vec<str>, from: u64) -> Options fails { Wrong } {
     let o = Options {}
     let i = from
@@ -254,6 +278,8 @@ priv fn options(cmd: str, a: Vec<str>, from: u64) -> Options fails { Wrong } {
             o.keep_date = true
         } else if cmd == "average" && k == "--together" {
             o.together = true
+        } else if !clean && k == "--projections" {
+            o.projections = true
         } else if clean && k == "--remove-notes" {
             o.remove_notes = true
         } else if svg && k == "--positive-up" {
@@ -293,7 +319,7 @@ priv fn options(cmd: str, a: Vec<str>, from: u64) -> Options fails { Wrong } {
             } else if windowed && k == "--window" {
                 o.windows = word(a, i)?
             } else if cuts && k == "--reject" {
-                o.reject = number(a, i)?
+                rejects(word(a, i)?, mut o)?
             } else if cmd == "compare" && k == "--permutations" {
                 o.permutations = number(a, i)?
             } else if cmd == "compare" && k == "--threshold" {
@@ -335,7 +361,7 @@ priv fn options(cmd: str, a: Vec<str>, from: u64) -> Options fails { Wrong } {
         i += 1
     }
     if o.look.low > 0.0 && o.look.high > 0.0 && o.look.low >= o.look.high { fail Wrong { why: "--low (${o.look.low}) has to be below --high (${o.look.high})" } }
-    if o.look.powers() && o.reject > 0.0 { fail Wrong { why: "--reject looks at voltages, so it can't be used with --power" } }
+    if o.look.powers() && (o.reject > 0.0 || o.reject_mag > 0.0 || o.reject_grad > 0.0) { fail Wrong { why: "--reject looks at voltages, so it can't be used with --power" } }
     if o.each_note && o.during.len() > 0 { fail Wrong { why: "choose either --during or --each-note" } }
     if power && o.notes.len() > 0 && !o.each_note && o.during.len() == 0 { fail Wrong { why: "--notes needs ${if bands { "--each-note or " } else { "" }}--during, to say what the annotations are for" } }
     o
@@ -357,13 +383,27 @@ priv fn choose(r: bleeg.Recording, o: Options, volts: bool) -> Vec<bleeg.Trace> 
     let out: Vec<bleeg.Trace> = []
     if o.channels.len() == 0 {
         for i in 0..r.channels.len() {
-            if !(r.channels[i].kind is .Notes) && !(volts && r.channels[i].kind is .Other) { out.push(bleeg.Trace { plus: i.to_u32() }) }
+            if !(r.channels[i].kind is .Notes) && !(volts && r.channels[i].kind is .Other) && !r.channels[i].bad { out.push(bleeg.Trace { plus: i.to_u32() }) }
         }
         return left(r, out, o)?
     }
     for name in o.channels.split(",") {
         let want = name.trim()
         if want.len() == 0 { fail Wrong { why: "--channels has an empty name between its commas" } }
+        let sort: Option<bleeg.Kind> = match want {
+            "mag" => .Some(.Magnet),
+            "grad" => .Some(.Gradient),
+            "eeg" => .Some(.Scalp),
+            _ => .None,
+        }
+        if sort is .Some(k) && r.find(want) is .None {
+            let n = out.len()
+            for i in 0..r.channels.len() {
+                if r.channels[i].kind == k && !r.channels[i].bad { out.push(bleeg.Trace { plus: i.to_u32() }) }
+            }
+            if out.len() == n { fail Wrong { why: "this recording has no good channels of the kind $want" } }
+            continue
+        }
         if r.find_trace(want) is .Some(t) && !(r.trace_kind(t) is .Notes) {
             out.push(t)
             continue
@@ -413,20 +453,23 @@ priv fn montage(r: bleeg.Recording, o: Options, volts: bool) -> bleeg.Montage fa
     for k in [bleeg.Kind.Scalp, .Contact] {
         let n: u64 = 0
         for i in 0..r.channels.len() {
-            if r.channels[i].kind == k && !gone.contains(i.to_u32()) { n += 1 }
+            if r.channels[i].kind == k && !r.channels[i].bad && !gone.contains(i.to_u32()) { n += 1 }
         }
         many = std.num.max(many, n)
     }
     if o.reference == "average" && many < 2 {
         fail Wrong { why: "an average reference needs two or more head electrodes, and bleeg doesn't recognise any such names in this file; name the electrodes instead, such as --reference E1+E2+E3" }
     }
-    bleeg.Montage { traces: move traces, average: o.reference == "average", refs: move refs }
+    if o.projections && !r.projections.any({ p => !p.done }) { fail Wrong { why: "this recording holds no projections to take out" } }
+    bleeg.Montage { traces: move traces, project: o.projections, average: o.reference == "average", refs: move refs }
 }
 
 priv fn kind(k: bleeg.Kind) -> str {
     match k {
         .Scalp => "head",
         .Contact => "contact",
+        .Magnet => "magnetometer",
+        .Gradient => "gradiometer",
         .Bipolar => "bipolar",
         .Volts => "voltage",
         .Other => "other",
@@ -439,6 +482,12 @@ priv fn info(r: bleeg.Recording) needs { std.sys.Stdio } {
     let when = if r.date.len() > 0 { "recorded ${r.date} at ${r.time}" } else { "without a date" }
     o.push_str("${r.format_name()}, ${bleeg.clock(r.seconds())}, $when\n")
     if r.short { o.push_str("The file is shorter than its header says.\n") }
+    if r.shielded { o.push_str("Recorded with MaxShield, which distorts the signals. Run MaxFilter or MNE's maxwell_filter over it before you trust them.\n") }
+    let left = r.projections.filter { p => !p.done }
+    if left.len() > 0 { o.push_str("Outside noise that --projections takes out: ${std.text.join([p.name.clone() for p in left], ", ")}\n") }
+    if r.projections.len() > left.len() { o.push_str("Already taken out: ${std.text.join([p.name.clone() for p in r.projections.filter { p => p.done }], ", ")}\n") }
+    if r.channels.any({ c => c.bad }) { o.push_str("Marked as bad and left out unless named: ${std.text.join([c.label.clone() for c in r.channels.filter { c => c.bad }], ", ")}\n") }
+    if r.trigger is .Some(c) { o.push_str("Events are read from ${r.channels[c.to_u64()].label}.\n") }
     o.push_str(pauses(r))
     o.push_str("\nnumber\tname\tkind\tunit\tHz\tfilters\n")
     for i in 0..r.channels.len() {
@@ -519,7 +568,7 @@ priv fn run(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
     }
     spare(a[2], read)?
     if cmd == "clean" {
-        if !(r.layout is .Records) { fail wrong(.OnlyEdf) }
+        if !(r.family is .Edf) { fail wrong(.OnlyEdf) }
         same_sort(r, a[2])?
         // Only the records that the header tells of: what may follow them would leave uncleaned and unseen.
         let end = r.header + r.records * r.size

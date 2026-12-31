@@ -204,7 +204,7 @@ priv fn Recording.prepared(r: Recording, d: [u8], first: u64, m: Montage, look: 
     let runs = r.unbroken(first, std.num.min(first + d.len() / r.size, r.records))
     let left: Vec<u64> = []
     for k in 0..m.traces.len() {
-        if r.channels[m.traces[k].plus.to_u64()].kind is .Scalp | .Contact | .Bipolar | .Volts { left.push(k) }
+        if r.channels[m.traces[k].plus.to_u64()].kind is .Scalp | .Contact | .Magnet | .Gradient | .Bipolar | .Volts { left.push(k) }
     }
     while left.len() > 0 {
         let c = m.traces[left[0]].plus.to_u64()

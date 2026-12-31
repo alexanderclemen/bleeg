@@ -9,10 +9,21 @@ pub struct Page {
     pub width: u64 = 1200
     /// Height of one channel.
     pub row: u64 = 32
-    /// Microvolts that fill one row.
+    /// Microvolts that fill one row. MEG sensors follow it, see `per_microvolt`.
     pub scale: f64 = 100.0
-    /// Draw negative upwards, as clinics do.
+    /// Draw negative upwards, as clinics do; MEG is always drawn with positive up.
     pub negative_up: bool = true
+}
+
+/// How much of a sensor's own unit is drawn as high as a microvolt, so that brain waves come out about as large in all of them: 50 fT, or 20 fT/cm.
+/// Nothing for channels that fill their own row.
+fn per_microvolt(k: Kind) -> Option<f64> {
+    match k {
+        .Scalp | .Contact | .Bipolar => .Some(1.0),
+        .Magnet => .Some(50.0),
+        .Gradient => .Some(20.0),
+        _ => .None,
+    }
 }
 
 const LEFT: f64 = 120.0
@@ -35,7 +46,7 @@ fn px(x: f64) -> str {
     "${if t < 0 { "-" } else { "" }}${a / 10}.${a % 10}"
 }
 
-priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
 
 /// Seconds as 0:01:30, or with hundredths when they aren't whole.
 pub fn clock(t: f64) -> str {
@@ -81,10 +92,15 @@ pub fn Recording.svg(r: Recording, d: [u8], first: u64, m: Montage, look: Look, 
         let x = LEFT + (n.at - page.from) / length * wide
         o.push_str("<path d=\"M${px(x)} 6V${px(high)}\" stroke=\"#c2132d\"/><text x=\"${px(x + 4.0)}\" y=\"16\" fill=\"#c2132d\">${escaped(n.text)}</text>\n")
     }
-    let any = false
+    let shown: Vec<Kind> = []
     for i in 0..m.traces.len() {
-        let head = r.trace_kind(m.traces[i]) is .Scalp | .Contact | .Bipolar
-        any = any || head
+        let kind = r.trace_kind(m.traces[i])
+        let much = per_microvolt(kind)
+        let head = much is .Some(_)
+        let magnetic = kind is .Magnet | .Gradient
+        // Electrodes and their differences are in the same unit.
+        let sort = if magnetic || !head { kind } else { Kind.Scalp }
+        if head && !shown.contains(sort) { shown.push(sort) }
         let mid = TOP + (i.to_f64() + 0.5) * row
         o.push_str("<text x=\"8\" y=\"${px(mid + 4.0)}\">${escaped(r.trace_name(m.traces[i]))}</text>")
         let at = i * step
@@ -107,8 +123,8 @@ pub fn Recording.svg(r: Recording, d: [u8], first: u64, m: Montage, look: Look, 
             sum += v
         }
         let zero = if !head { (lo + hi) / 2.0 } else if look.low > 0.0 { 0.0 } else { sum / std.f64.max(good, 1.0) }
-        let by = if head { row / page.scale } else if hi > lo { 0.85 * row / (hi - lo) } else { 0.0 }
-        let sign = if head && page.negative_up { 1.0 } else { -1.0 }
+        let by = if head { row / (page.scale * (much ?? 1.0)) } else if hi > lo { 0.85 * row / (hi - lo) } else { 0.0 }
+        let sign = if head && !magnetic && page.negative_up { 1.0 } else { -1.0 }
         let pairs = nums[at] == 2.0
         o.push_str("<path fill=\"none\" stroke=\"#1b1e23\" stroke-width=\"0.8\" stroke-linejoin=\"round\" d=\"")
         let begun = false
@@ -125,13 +141,24 @@ pub fn Recording.svg(r: Recording, d: [u8], first: u64, m: Montage, look: Look, 
         }
         o.push_str("\"/>\n")
     }
-    if any {
-        // The largest round number of microvolts that is at most 30 pixels high.
+    let beside = 12.0
+    for k in shown {
+        let most = page.scale * (per_microvolt(k) ?? 1.0)
+        // The largest round number that is at most 30 pixels high.
         let uv = 0.0
-        for e in [1.0f64, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0] {
-            if e * row / page.scale <= 30.0 { uv = e }
+        for e in [1.0f64, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0, 20000.0, 50000.0, 100000.0] {
+            if e * row / most <= 30.0 { uv = e }
         }
-        if uv > 0.0 { o.push_str("<path d=\"M12 ${px(38.0 - uv * row / page.scale)}V38\" stroke=\"#1b1e23\" stroke-width=\"2\"/><text x=\"18\" y=\"28\">${uv.to_u64()} µV</text>\n") }
+        let unit = match k {
+            .Magnet => "fT",
+            .Gradient => "fT/cm",
+            _ => "µV",
+        }
+        let x = beside + 6.0
+        // Several bars have to fit beside the times, so their units go below the numbers.
+        let text = if shown.len() == 1 { "<text x=\"${px(x)}\" y=\"28\">${uv.to_u64()} $unit</text>" } else { "<text x=\"${px(x)}\" y=\"24\" font-size=\"10\">${uv.to_u64()}</text><text x=\"${px(x)}\" y=\"36\" font-size=\"10\">$unit</text>" }
+        if uv > 0.0 { o.push_str("<path d=\"M${px(beside)} ${px(38.0 - uv * row / most)}V38\" stroke=\"#1b1e23\" stroke-width=\"2\"/>$text\n") }
+        beside += 38.0
     }
     o.push_str("</svg>\n")
     o.to_str() ?? ""

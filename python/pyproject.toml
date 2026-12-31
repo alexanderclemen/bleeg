@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "bleeg"
 version = "0.1.0"
-description = "Read, filter, analyse, draw and de-identify EEG recordings (EDF, EDF+, BDF, BrainVision). Not for diagnosis."
+description = "Read, filter, analyse, draw and de-identify EEG and MEG recordings (EDF, EDF+, BDF, BrainVision, FIF, CTF). Not for diagnosis."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"

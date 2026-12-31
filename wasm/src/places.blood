@@ -17,9 +17,26 @@ priv fn read_names(b: [u8]) -> Vec<str> fails { bleeg.Bad } {
     1
 }
 
-/// Which electrodes are next to each other, two numbers per pair. Returns how many numbers.
-@export("eeg_neighbours") pub fn eeg_neighbours(names: [u8], mut out: [u32]) -> i32 {
-    let list = bleeg.neighbours(read_names(names) catch { e => return code(e) })
+/// Three numbers for each sensor, NaN when it has no place.
+priv fn places_in(v: [f64]) -> Vec<Option<(f64, f64, f64)>> {
+    [if v[3 * i].is_finite() && v[3 * i + 1].is_finite() && v[3 * i + 2].is_finite() { .Some((v[3 * i], v[3 * i + 1], v[3 * i + 2])) } else { .None } for i in 0..v.len() / 3]
+}
+
+/// 0 for an electrode, 1 for a magnetometer, 2 for a gradiometer, anything else for what has no neighbours.
+priv fn kind_of(k: u32) -> bleeg.Kind {
+    match k {
+        0 => .Scalp,
+        1 => .Magnet,
+        2 => .Gradient,
+        _ => .Other,
+    }
+}
+
+/// `spots` and `kinds` tell where sensors are and what they are; without them the names do. Which electrodes are next to each other, two numbers per pair. Returns how many numbers.
+@export("eeg_neighbours") pub fn eeg_neighbours(names: [u8], spots: [f64], kinds: [u32], mut out: [u32]) -> i32 {
+    let all = read_names(names) catch { e => return code(e) }
+    if spots.len() > 0 && (spots.len() != 3 * all.len() || kinds.len() != all.len()) { return -7 }
+    let list = if spots.len() == 0 { bleeg.neighbours(all) } else { bleeg.sensor_neighbours(places_in(spots), [kind_of(k) for k in kinds]) }
     if 2 * list.len() <= out.len() {
         for i in 0..list.len() {
             out[2 * i] = list[i].0
@@ -29,9 +46,9 @@ priv fn read_names(b: [u8]) -> Vec<str> fails { bleeg.Bad } {
     (2 * list.len()).to_i32()
 }
 
-/// A map of the head as SVG. `how` is 1 for power, the low and the high end of the colours, and the width.
-@export("eeg_topography") pub fn eeg_topography(values: [f64], names: [u8], how: [f64], title: [u8], unit: [u8], mut out: [u8]) -> i32 {
-    if how.len() < 4 { return -7 }
+/// A map of the head as SVG. `spots` tells where the sensors are, empty when their names do. how[4] is 1 for planar gradiometers. `how` is 1 for power, the low and the high end of the colours, and the width.
+@export("eeg_topography") pub fn eeg_topography(values: [f64], names: [u8], spots: [f64], how: [f64], title: [u8], unit: [u8], mut out: [u8]) -> i32 {
+    if how.len() < 5 { return -7 }
     let list = read_names(names) catch { e => return code(e) }
     let m = bleeg.Map {
         title: (std.text.from_utf8_slice(title) ?? "").clone()
@@ -41,5 +58,7 @@ priv fn read_names(b: [u8]) -> Vec<str> fails { bleeg.Bad } {
         high: how[2]
         size: if how[3] >= 1.0 && how[3] <= 1000000.0 { how[3].to_u64() } else { 0 }
     }
-    give(bleeg.topography(values, list, m) catch { e => return code(e) }, mut out)
+    if spots.len() > 0 && spots.len() != 3 * list.len() { return -7 }
+    let drawn = if spots.len() > 0 { bleeg.sensor_topography(values, list, places_in(spots), how[4] != 0.0, m) catch { e => return code(e) } } else { bleeg.topography(values, list, m) catch { e => return code(e) } }
+    give(drawn, mut out)
 }

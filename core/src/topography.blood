@@ -214,7 +214,35 @@ priv fn outline(v: Vec<f64>, level: f64, cx: f64, cy: f64, radius: f64) -> str {
 
 /// The map as an SVG picture. Electrodes without a place, without a finite value, or at the place of an earlier one
 /// are left out.
-pub fn topography(values: [f64], names: Vec<str>, how: Map) -> str fails { Bad } {
+pub fn topography(values: [f64], names: Vec<str>, how: Map) -> str fails { Bad } { drawn(values, names, places(names), how)? }
+
+/// A map from sensors whose places are known, all of one kind. Two gradiometers at one place see the same field change along
+/// two directions, so neither alone makes a map: they become their root mean square. Powers and changes in dB have no direction and are averaged.
+pub fn sensor_topography(values: [f64], names: Vec<str>, at: Vec<Option<(f64, f64, f64)>>, planar: bool, how: Map) -> str fails { Bad } {
+    if values.len() != names.len() || at.len() != names.len() { fail .BufferTooSmall }
+    if !planar { return drawn(values, names, at, how)? }
+    let plain = how.power || how.unit == "dB"
+    let v: Vec<f64> = values.to_vec()
+    let spots = at.clone()
+    let labels = names.clone()
+    for i in 0..v.len() {
+        if spots[i] is .None { continue }
+        let sum = if plain { v[i] } else { v[i] * v[i] }
+        let n: f64 = 1.0
+        for j in i + 1..v.len() {
+            if !near_by(spots[i], spots[j]) { continue }
+            sum += if plain { v[j] } else { v[j] * v[j] }
+            n += 1.0
+            spots[j] = .None
+            labels[i] = "${labels[i]} and ${labels[j]}"
+        }
+        v[i] = if plain { sum / n } else { (sum / n).sqrt() }
+    }
+    let m = Map { title: how.title.clone(), unit: how.unit.clone(), power: how.power || !plain, low: if plain { how.low } else { std.f64.max(how.low, 0.0) }, high: how.high, size: how.size }
+    drawn(v, labels, spots, m)?
+}
+
+priv fn drawn(values: [f64], names: Vec<str>, found: Vec<Option<(f64, f64, f64)>>, how: Map) -> str fails { Bad } {
     if values.len() != names.len() { fail .BufferTooSmall }
     if how.size < 100 || how.size > 4000 || !how.low.is_finite() || !how.high.is_finite() || how.high < how.low { fail .BadMap }
     let who: Vec<u64> = []
@@ -222,7 +250,6 @@ pub fn topography(values: [f64], names: Vec<str>, how: Map) -> str fails { Bad }
     let known: Vec<f64> = []
     let lowest = std.f64.INFINITY
     let highest = std.f64.NEG_INFINITY
-    let found = places(names)
     for i in 0..found.len() {
         let .Some((x, y, z)) = found[i] else { continue }
         let d = on_sphere(x, y, z)

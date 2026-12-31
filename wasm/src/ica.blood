@@ -64,7 +64,8 @@ fn cut(v: [f64]) -> bleeg.Cut {
     let refs = head[1].to_u64()
     let count = head[2].to_u64()
     if n > bleeg.MOST_LINES || refs > 8192 || count > n { return c }
-    c.average = head[3] != 0.0
+    c.average = averages(head[3])
+    c.project = projects(head[3])
     c.channels = [x.to_u32() for x in list(v, 4, n)]
     c.refs = [x.to_u32() for x in list(v, 4 + n, refs)]
     c.mean = list(v, 4 + n + refs, n)

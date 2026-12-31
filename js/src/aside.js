@@ -15,7 +15,7 @@ function answers(EEG) {
     const [a, b] = [await r.epochs({ ...options, events: options.events[0] }), await r.epochs({ ...options, events: options.events[1] })];
     tell('Shuffling the epochs 1000 times');
     const size = a.lines.length * a.times.length, shape = e => ({ data: e.data, count: e.count, size });
-    const near = await EEG.neighbours(options.channels.map(c => c.kind === 'scalp' ? c.name : ''));
+    const near = await EEG.neighbours(options.channels.some(c => c.place) ? options.channels : options.channels.map(c => c.kind === 'scalp' ? c.name : ''));
     // Contacts inside the skull are next to each other along their electrode.
     const place = new Map(options.channels.map((c, i) => [c.index, i]));
     for (const { plus, minus } of r.montages.shafts) if (place.has(plus.index) && place.has(minus.index)) near.push([place.get(plus.index), place.get(minus.index)]);

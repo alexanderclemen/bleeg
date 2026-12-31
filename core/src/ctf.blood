@@ -1,0 +1,303 @@
+namespace bleeg
+
+// Reading recordings of CTF scanners. One is a folder (.ds) with a header (.res4), samples (.meg4, and .1_meg4 and so on when
+// they are longer than 2 GB), markers (MarkerFile.mrk) and a list of bad channels (BadChannels). The samples come in trials,
+// each with one channel after the other, also when the recording never stopped. `ctf_head` puts together what `parse` gets:
+//     "BLEEGCTF", how many files of samples there are and the size of each, how long the header is, the header as far as it
+//     is needed, how long the list of bad channels is, and that list; then maybe what `ctf_clocked` adds.
+// Whole numbers in it have eight bytes, the highest first.
+
+const TOGETHER: str = "BLEEGCTF"
+/// The longest header that anybody should load: 32767 channels.
+pub const MOST_RES4: u64 = 134217728
+
+/// Is this the beginning of the header of a CTF recording?
+pub fn is_ctf(d: [u8]) -> bool { starts(d, "MEG41RS") || starts(d, "MEG42RS") || starts(d, "MEG4RES") }
+
+fn gathered_ctf(d: [u8]) -> bool { starts(d, TOGETHER) }
+
+priv fn two_bytes(d: [u8], i: u64) -> i64 fails { Bad } {
+    if i + 2 > d.len() { fail .Truncated }
+    ((big16(d, i) << 16).to_i32() >> 16).to_i64()
+}
+@overflow(wrap)
+priv fn big16(d: [u8], i: u64) -> u32 { (d[i].to_u32() << 8) | d[i + 1].to_u32() }
+priv fn four_bytes(d: [u8], i: u64) -> i64 fails { Bad } {
+    if i + 4 > d.len() { fail .Truncated }
+    big(d, i).to_i32().to_i64()
+}
+priv fn eight(d: [u8], i: u64) -> f64 fails { Bad } {
+    if i + 8 > d.len() { fail .Truncated }
+    big_float(d, i)
+}
+priv fn long_at(d: [u8], i: u64) -> u64 fails { Bad } {
+    if i + 8 > d.len() { fail .Truncated }
+    (big(d, i).to_u64() << 32) | big(d, i + 4).to_u64()
+}
+priv fn text_at(d: [u8], i: u64, n: u64) -> str fails { Bad } {
+    if i + n > d.len() { fail .Truncated }
+    let end = i
+    while end < i + n && d[end] != 0 { end += 1 }
+    (std.text.from_utf8_slice(d[i..end]) ?? latin(d[i..end])).trim().clone()
+}
+
+/// Bytes that a channel takes, and those of its name before.
+const CHANNEL: u64 = 1328
+const NAME: u64 = 32
+
+/// Where the names of the channels begin, and how many there are.
+priv fn names_at(d: [u8]) -> (u64, u64) fails { Bad } {
+    if !is_ctf(d) { fail .NotCtf }
+    let count = two_bytes(d, 1292)?
+    let comment = four_bytes(d, 1836)?
+    if count < 1 || comment < 0 { fail .BadHeader }
+    let at = 1844 + comment.to_u64()
+    let filters = two_bytes(d, at)?
+    if filters < 0 { fail .BadHeader }
+    at += 2
+    for _ in 0..filters.to_u64() {
+        let more = two_bytes(d, at + 16)?
+        if more < 0 { fail .BadHeader }
+        at += 18 + 8 * more.to_u64()
+    }
+    (at, count.to_u64())
+}
+
+/// Put a header together from the files; `bad` is empty when there is no list.
+pub fn ctf_head(res4: [u8], sizes: [u64], bad: [u8]) -> Vec<u8> fails { Bad } {
+    let (at, count) = names_at(res4)?
+    let need = at + count * (NAME + CHANNEL)
+    if need > res4.len() { fail .Truncated }
+    let o = std.bytes.Bytes.with_capacity(need + bad.len() + 64)
+    o.push_str(TOGETHER)
+    o.push_u64_be(sizes.len())
+    for s in sizes { o.push_u64_be(s) }
+    o.push_u64_be(need)
+    o.push_bytes(res4[0..need])
+    o.push_u64_be(bad.len())
+    o.push_bytes(bad)
+    std.bytes.Bytes.into_vec(move o)
+}
+
+/// "MLC11-1609" as "MLC11": the number is that of the scanner and the same for all.
+priv fn without_number(s: str) -> str {
+    let i = s.len()
+    while i > 0 && s.byte(i - 1) >= '0' && s.byte(i - 1) <= '9' { i -= 1 }
+    if i > 1 && i < s.len() && s.byte(i - 1) == '-' { s[0..i - 1].clone() } else { s.clone() }
+}
+
+/// "18-Dec-2013" or "18/12/2013", and "09:43" or "09:43:10", as in an EDF header.
+priv fn ctf_date(a: str, b: str) -> (str, str) {
+    // Some programs put the two in each other's place.
+    let (day, hour): (str, str) = if a.contains(":") { (b.clone(), a.clone()) } else { (a.clone(), b.clone()) }
+    let p = day.replace("/", "-").split("-")
+    let h = hour.split(":")
+    if p.len() != 3 || h.len() < 2 { return ("", "") }
+    let month: u64 = 0
+    for i in 0..MONTHS.len() {
+        if std.text.ascii_upper_str(p[1].trim()) == MONTHS[i] { month = i + 1 }
+    }
+    if month == 0 { month = std.num.parse_u64(p[1].trim()) ?? 0 }
+    let d = std.num.parse_u64(p[0].trim()) ?? 0
+    let y = std.num.parse_u64(p[2].trim()) ?? 0
+    let hh = std.num.parse_u64(h[0].trim()) ?? 99
+    let mm = std.num.parse_u64(h[1].trim()) ?? 99
+    let ss = if h.len() > 2 { std.num.parse_u64(h[2].trim()) ?? 99 } else { 0 }
+    if d < 1 || d > 31 || month < 1 || month > 12 || hh > 23 || mm > 59 || ss > 59 { return ("", "") }
+    ("${two(d)}.${two(month)}.${two(y % 100)}", "${two(hh)}.${two(mm)}.${two(ss)}")
+}
+
+/// Parse what `ctf_head` made; `size` is the length of all files of samples together.
+fn parse_ctf(d: [u8], size: u64) -> Recording fails { Bad } {
+    let i = TOGETHER.len()
+    let files = long_at(d, i)?
+    if files == 0 || files > 1000 { fail .NotCtf }
+    let sizes: Vec<u64> = []
+    let all: u64 = 0
+    for k in 0..files {
+        let s = long_at(d, i + 8 + 8 * k)?
+        if s > size { fail .WrongLength }
+        sizes.push(s)
+        all += s
+    }
+    if all != size { fail .WrongLength }
+    i += 8 + 8 * files
+    let long = long_at(d, i)?
+    i += 8
+    if long > d.len() - i { fail .Truncated }
+    let h = d[i..i + long]
+    i += long
+    let more = long_at(d, i)?
+    i += 8
+    if more > d.len() - i { fail .Truncated }
+    let list = std.text.from_utf8_slice(d[i..i + more]) ?? latin(d[i..i + more])
+    i += more
+    let bad: Vec<str> = []
+    for line in list.replace("\r", "\n").split("\n") {
+        if line.trim().len() > 0 { bad.push(without_number(line.trim())) }
+    }
+
+    let (at, count) = names_at(h)?
+    let trial = four_bytes(h, 1288)?
+    let rate = eight(h, 1296)?
+    if count > 8192 || trial < 1 || !(rate >= 0.001 && rate <= 10000000.0) { fail .BadHeader }
+    let n = trial.to_u64()
+    let (date, time) = ctf_date(text_at(h, 1033, 255)?, text_at(h, 778, 255)?)
+    let r = Recording {
+        family: .Ctf
+        format: .Int32Big
+        layout: .Rows
+        header: 0
+        records: 0
+        span: 1.0 / rate
+        size: 4 * count
+        short: false
+        date: move date
+        time: move time
+        channels: []
+        stretch: n
+        lead: std.num.max(four_bytes(h, 1316)?, 0).to_f64() / rate
+    }
+    let before: u64 = 0
+    for s in sizes {
+        let trials = if s > 8 { (s - 8) / (r.size * n) } else { 0 }
+        if s > 8 && trials * r.size * n != s - 8 { r.short = true }
+        for k in 0..trials {
+            r.blocks.push(Block { from: r.records, at: before + 8 + k * r.size * n })
+            r.records += n
+        }
+        before += s
+    }
+    if r.records == 0 { fail .NoData }
+
+    let stims: Vec<u32> = []
+    for k in 0..count {
+        let name = without_number(text_at(h, at + NAME * k, NAME)?)
+        let c = at + NAME * count + CHANNEL * k
+        let sort = two_bytes(h, c)?
+        let gain = eight(h, c + 8)? * eight(h, c + 16)?
+        let by = if gain != 0.0 && gain.is_finite() { 1.0 / gain } else { 1.0 }
+        // The first coil, in cm from the point between the ears: to the nose, to the left ear, and up.
+        let x = eight(h, c + 688)? / 100.0
+        let y = eight(h, c + 696)? / 100.0
+        let z = eight(h, c + 704)? / 100.0
+        let spot: Option<(f64, f64, f64)> = if sort == 5 || sort == 9 { placed_at(0.0 - y, x, z) } else { .None }
+        let (kind, scale, unit): (Kind, f64, str) = match sort {
+            5 => (.Magnet, 1e15, "fT"),
+            // Reference sensors sit far from the head and see the noise of the room.
+            0 | 1 => (.Other, 1e15, "fT"),
+            // What is plugged into the EEG inputs besides electrodes has a name that says so.
+            9 => (if aside(name) { .Volts } else { .Scalp }, 1000000.0, "µV"),
+            10 | 18 => (.Other, 1.0, "V"),
+            17 => (.Other, 1.0, "s"),
+            _ => (.Other, 1.0, ""),
+        }
+        if sort == 11 { stims.push(k.to_u32()) }
+        r.channels.push(Channel { bad: bad.contains(name), label: if name.len() > 0 { move name } else { "Channel ${k + 1}" }, unit: unit, filters: "", kind: kind, count: 1, at: 4 * k, gain: by * scale, offset: 0.0, place: spot })
+    }
+    r.trigger = main_trigger(r, stims)
+
+    // What `ctf_clocked` found out: how much of the recording is good, and its pauses.
+    if i < d.len() {
+        let good = long_at(d, i)?
+        i += 8
+        if good == 0 || good > r.records || (d.len() - i) % 24 != 0 { fail .BadHeader }
+        r.records = good
+        r.blocks = r.blocks.filter { b => b.from < good }
+        let last: u64 = 0
+        for k in 0..(d.len() - i) / 24 {
+            let p = Pause { record: long_at(d, i + 24 * k)?, lasts: eight(d, i + 24 * k + 8)?, start: eight(d, i + 24 * k + 16)? }
+            if p.record <= last || p.record >= good { fail .BadHeader }
+            last = p.record
+            r.pauses.push(p)
+        }
+    }
+    r
+}
+
+/// The channel with the scanner's clock, which tells whether time passed between the trials.
+pub fn Recording.ctf_clock(r: Recording) -> Option<u64> {
+    if !(r.family is .Ctf) { return .None }
+    for i in 0..r.channels.len() {
+        if r.channels[i].label == "SCLK01" { return .Some(i) }
+    }
+    .None
+}
+
+/// The header with what the clock tells. `clock` holds all bytes of that channel, trial after trial. Where it stands at
+/// 0 the recording had been stopped, and the rest of the file is empty. Trials between which time passed are parted by a pause.
+pub fn ctf_clocked(d: [u8], size: u64, clock: [u8]) -> Vec<u8> fails { Bad } {
+    let r = parse_ctf(d, size)?
+    let .Some(c) = r.ctf_clock() else { fail .NotCtf }
+    if clock.len() != 4 * r.records { fail .BadWindow }
+    let good: u64 = 0
+    while good < r.records && big(clock, 4 * good) != 0 { good += 1 }
+    if good == 0 { good = r.records }
+    let o = std.bytes.Bytes.with_capacity(d.len() + 1024)
+    o.push_bytes(d)
+    o.push_u64_be(good)
+    let gone = 0.0
+    for b in r.blocks {
+        if b.from == 0 || b.from >= good { continue }
+        // The clock is a whole number that starts again at the end of its range, so only the step counts.
+        let ticks = wrapped(big(clock, 4 * b.from), big(clock, 4 * b.from - 4))
+        let lasts = ticks.to_f64() * r.channels[c].gain - r.span
+        if lasts.abs() <= 0.5 * r.span { continue }
+        let known = lasts > 0.0
+        if known { gone += lasts }
+        o.push_u64_be(b.from)
+        o.push_u64_be(std.f64.to_bits(if known { nano(lasts) } else { std.f64.NAN }))
+        o.push_u64_be(std.f64.to_bits(nano(b.from.to_f64() * r.span + gone)))
+    }
+    std.bytes.Bytes.into_vec(move o)
+}
+@overflow(wrap)
+priv fn wrapped(a: u32, b: u32) -> i32 { (a - b).to_i32() }
+
+/// The markers of MarkerFile.mrk, in recorded time.
+pub fn Recording.ctf_markers(r: Recording, d: [u8]) -> Vec<Note> {
+    let s = std.text.from_utf8_slice(d) ?? latin_lines(d)
+    let out: Vec<Note> = []
+    let name = ""
+    // What the next line holds: 1 a name, 2 the heading of a list, 3 its rows.
+    let next: u64 = 0
+    let trial = r.stretch.to_f64() * r.span
+    for raw in s.split("\n") {
+        let line = raw.trim()
+        if next == 1 {
+            name = line.clone()
+            next = 0
+        } else if next == 2 {
+            next = 3
+        } else if line == "NAME:" {
+            next = 1
+        } else if line == "LIST OF SAMPLES:" {
+            next = 2
+        } else if next == 3 {
+            let p = line.replace("\t", " ").split(" ").filter { x => x.len() > 0 }
+            let k = if p.len() == 2 { std.num.parse_f64(p[0]) ?? std.f64.NAN } else { std.f64.NAN }
+            let sync = if p.len() == 2 { std.num.parse_f64(if p[1].starts_with("+") { p[1][1..p[1].len()] } else { p[1] }) ?? std.f64.NAN } else { std.f64.NAN }
+            if !(k >= 0.0 && k < 1000000000.0) || !(sync.abs() < LONGEST) {
+                if line.len() > 0 { next = 0 }
+                continue
+            }
+            let t = k * trial + sync + r.lead
+            if t < r.seconds() { out.push(Note { at: nano(t), lasts: 0.0, text: name.clone() }) }
+        }
+    }
+    out
+}
+
+priv fn latin_lines(d: [u8]) -> str {
+    let out = ""
+    let from: u64 = 0
+    for i in 0..d.len() {
+        if d[i] == '\n' {
+            out.push(latin(d[from..i]))
+            out.push("\n")
+            from = i + 1
+        }
+    }
+    out.push(latin(d[from..d.len()]))
+    out
+}

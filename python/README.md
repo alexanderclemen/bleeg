@@ -1,6 +1,6 @@
 # bleeg for Python
 
-Read, filter, analyse, draw and de-identify EEG recordings: EDF, EDF+, BDF and BrainVision, NumPy arrays in and out. The work is done by the same
+Read, filter, analyse, draw and de-identify EEG recordings (EDF, EDF+, BDF and BrainVision) and MEG recordings (FIF and CTF), NumPy arrays in and out. The work is done by the same
 WebAssembly engine that [the JavaScript library](../README.md) uses, so both give the same numbers to the last bit.
 
 **Not for diagnosis.** This is not a medical device, and it is young software.
@@ -52,6 +52,18 @@ rec.samples(rec.montages["shafts"], notch=(50, 100, 150))            # every con
 rec.average("picture", reference="average", bad=["LAH3"], power=(70, 150))     # high gamma over time, in dB
 rec.spectrum().band(70, 150)                                         # its power as one number per line, in µV²
 ```
+
+## MEG
+
+```py
+rec = bleeg.open("sub-01_meg.fif")                                    # or the folder of a CTF recording, "sub-01.ds"
+rec.notes()                                                           # also the codes on the trigger channel, as texts: "5"
+rec.average("5", ["mag", "grad"], projections=True, reject={"mag": 4000, "grad": 3000})      # in fT and fT/cm
+mags = [c for c in rec.signals if c.kind == "mag" and not c.bad]
+bleeg.topography(values, mags), bleeg.neighbours(mags)                # the channels know where they are
+```
+
+`projections` takes out the outside noise that the file describes. `rec.shielded` says that MaxShield was on: then run a Maxwell filter first.
 
 ## Without blinks
 

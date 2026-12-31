@@ -20,8 +20,8 @@ async function thinned(recording, { from, to, ...window }, step, run) {
   return out;
 }
 
-async function takeApart(recording, lines, { reference, bad, from = 0, to = recording.seconds, components = 0, low = 1, high = 0, notch = 0, seed = 1, eog, ecg }) {
-  const engine = await boot(), n = lines.length, { rate } = lines[0] ?? {}, window = { channels: lines, reference, bad, from, to: Math.min(to, recording.seconds) };
+async function takeApart(recording, lines, { reference, bad, projections, from = 0, to = recording.seconds, components = 0, low = 1, high = 0, notch = 0, seed = 1, eog, ecg }) {
+  const engine = await boot(), n = lines.length, { rate } = lines[0] ?? {}, window = { channels: lines, reference, bad, projections, from, to: Math.min(to, recording.seconds) };
   if (!n) throw new EegError('no-signals', 'There are no signals to take apart.');
   if (lines.some(l => l.plus)) throw new EegError('no-such-channel', 'An ICA takes single channels, not differences. What it leaves can be shown in any montage.');
   if (lines.some(l => l.rate !== rate) || [eog, ecg].some(list => list?.some(l => l.rate !== rate))) throw new EegError('mixed-rates', 'These channels have different sample rates. Choose some of one rate.');
@@ -36,7 +36,7 @@ async function takeApart(recording, lines, { reference, bad, from = 0, to = reco
   const mean = Float64Array.from({ length: n }, (_, i) => whole.subarray(i * size, (i + 1) * size).reduce((a, b) => a + b, 0) / size);
 
   const compare = async (named, heart, look) => {
-    let who = named, brain = named?.some(l => l.kind === 'scalp' || l.kind === 'contact' || l.kind === 'bipolar') ? 1 : 0;
+    let who = named, brain = named?.some(l => l.kind === 'scalp' || l.kind === 'contact' || l.kind === 'bipolar' || l.kind === 'mag' || l.kind === 'grad') ? 1 : 0;
     if (!who) {
       const there = [...lines, ...recording.signals.filter(c => c.kind === 'volts' && c.rate === rate && !lines.includes(c))];
       const [sees, ...places] = engine.sized(Uint32Array, 64, 'eeg_ica_find', new TextEncoder().encode(JSON.stringify(there.map(c => c.label))), heart);
@@ -47,7 +47,7 @@ async function takeApart(recording, lines, { reference, bad, from = 0, to = reco
     const run = Math.max(Math.floor(rate), 1), x = await thinned(recording, { ...window, ...look }, step, run), long = x.length / n;
     const others = new Float64Array(who.length * long);
     // A channel that is one of the lines is taken with their reference, any other as it was recorded.
-    for (const [i, c] of who.entries()) others.set(lines.includes(c) ? x.subarray(lines.indexOf(c) * long, (lines.indexOf(c) + 1) * long) : await thinned(recording, { ...window, ...look, channels: [c], reference: undefined }, step, run), i * long);
+    for (const [i, c] of who.entries()) others.set(lines.includes(c) ? x.subarray(lines.indexOf(c) * long, (lines.indexOf(c) + 1) * long) : await thinned(recording, { ...window, ...look, channels: [c], reference: undefined, projections: false }, step, run), i * long);
     const out = new Float64Array(count * (who.length + 1));
     engine.call('eeg_ica_compare', x, others, rate, unmixing, n, heart, brain, { out });
     for (let k = 0; k < count; k++) {
@@ -57,7 +57,7 @@ async function takeApart(recording, lines, { reference, bad, from = 0, to = reco
     return { against: who.map(c => c.label), scores, found };
   };
   return {
-    channels: lines.map(l => l.index), labels: lines.map(l => l.label), reference, bad, components: count, mean, unmixing, mixing: got.slice(3 + n + count * n, 3 + n + 2 * count * n),
+    channels: lines.map(l => l.index), labels: lines.map(l => l.label), reference, bad, projections, components: count, mean, unmixing, mixing: got.slice(3 + n + count * n, 3 + n + 2 * count * n),
     rounds: got[1], settled: got[2] === 1, step, blinks: await compare(eog, 0, { low: 1, high: 10 }), heartbeats: await compare(ecg, 1, { low: 8, high: 16 }),
   };
 }

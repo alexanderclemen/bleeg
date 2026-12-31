@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import math
 import os
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
@@ -72,6 +72,23 @@ class Average:
     dropped: list[Dropped]
 
 
+#: The largest peak to peak: one number in µV for every voltage, or one for each kind of sensor.
+Reject = float | Mapping[str, float]
+
+
+def _limits(reject: Reject, lines: Sequence[Channel | Difference]) -> NDArray[np.float64]:
+    """The limit of every line, 0 for none."""
+    most = dict(reject) if isinstance(reject, Mapping) else {"eeg": reject}
+    if set(most) - {"eeg", "mag", "grad"}:
+        raise EegError("bad-epoch", "reject knows eeg (every voltage), mag and grad.")
+    if not all(v >= 0 for v in most.values()):
+        raise EegError("bad-epoch", "The largest peak to peak has to be 0 or more.")
+    kinds = ["" if l.kind == "other" else l.kind if l.kind in ("mag", "grad") else "eeg" for l in lines]
+    if any(v and k not in kinds for k, v in most.items()):
+        raise EegError("bad-epoch", "reject has a limit for a kind of channel that isn't among the chosen ones. For MEG give {\"mag\": 4000, \"grad\": 3000}.")
+    return np.array([most.get(k, 0) for k in kinds], np.float64)
+
+
 @dataclass
 class Cut:
     """What to cut, as the caller asked."""
@@ -80,7 +97,7 @@ class Cut:
     before: float
     after: float
     baseline: Baseline
-    reject: float
+    reject: Reject
     notes: Sequence[Note] | None
     #: Reference electrodes and look, as the engine takes them.
     refs: NDArray[np.uint32]
@@ -97,15 +114,14 @@ class Cut:
         """Hand epochs to ``take``, one load at a time. Returns the rate, the times, and which events were kept and dropped."""
         engine, rate = boot(), rec._one_rate(lines)
         texts = [self.events] if isinstance(self.events, str) else list(self.events)
-        if not self.reject >= 0:
-            raise EegError("bad-epoch", "The largest peak to peak has to be 0 or more.")
+        limits = _limits(self.reject, lines)
         notes = rec.notes() if self.notes is None else self.notes
         for t in texts:
             if all(n.text != t for n in notes):
                 raise EegError("not-found", f"No annotation says {t}.")
         if not texts:
             raise EegError("not-found", "Say which annotations to cut epochs around.")
-        if self.reject and self.power:
+        if limits.any() and self.power:
             raise EegError("bad-epoch", "reject looks at voltages, so it can't be used with power.")
         found = [Event(n.at, n.text) for n in sorted(notes, key=lambda n: n.at) if n.text in texts]
 
@@ -117,8 +133,6 @@ class Cut:
         plan = engine.sized(np.float64, 1 << 12, "eeg_epochs_plan", at, how, runs, len(lines), self.look[:13])
         first, size, loads = (int(v) for v in plan[:3])
         events, why = plan[3 : 3 + 2 * len(found)].reshape(-1, 2).T.copy()
-        # The limit is in microvolts, so it can't say anything about other units.
-        limits = np.array([self.reject if l.unit == "µV" else 0 for l in lines], np.float64)
         left, done = np.flatnonzero(why == 0), 0
         for a, b, count in plan[3 + 2 * len(found) :].reshape(loads, 3):
             mine = left[done : done + int(count)]

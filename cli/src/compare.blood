@@ -52,8 +52,16 @@ priv fn clusters_table(data: [f64], groups: Vec<u64>, names: Vec<str>, times: Ve
     std.bytes.Bytes.into_vec(move out)
 }
 
-/// Which lines are next to each other: electrodes by their place on the head, contacts along their electrode.
+/// Which lines are next to each other: electrodes and MEG sensors by their place on the head, contacts along their electrode.
 priv fn adjacent(r: bleeg.Recording, m: bleeg.Montage) -> Vec<(u32, u32)> {
+    let known: Vec<Option<(f64, f64, f64)>> = []
+    let any = false
+    for t in m.traces {
+        let at: Option<(f64, f64, f64)> = if t.minus == bleeg.NOTHING { r.channels[t.plus.to_u64()].place } else { .None }
+        any = any || at.is_some()
+        known.push(at)
+    }
+    if any { return bleeg.sensor_neighbours(known, [r.trace_kind(t) for t in m.traces]) }
     let out = bleeg.neighbours([if r.trace_kind(t) is .Scalp { bleeg.short_name(r.trace_name(t)) } else { "" } for t in m.traces])
     let place: std.Map<u32, u32> = std.Map.new()
     for i in 0..m.traces.len() {
@@ -76,7 +84,7 @@ fn compare_table(path: str, file: Opened, m: bleeg.Montage, o: Options) -> Vec<u
     let rate = 1.0
     for t in texts {
         let c = cut(path, r, m, o, notes.filter { n => n.text == t }, .Data)?
-        tally(t, c, o.reject)
+        tally(t, c, o)
         shape = c.shape
         rate = c.rate
         groups.push(c.kept.len())

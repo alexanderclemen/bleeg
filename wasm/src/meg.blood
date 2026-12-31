@@ -1,0 +1,42 @@
+namespace bleeg_wasm
+
+/// The name of the file in which what was gathered of FIF files goes on; "?" when it does but the name isn't told.
+@export("eeg_fif_next") pub fn eeg_fif_next(d: [u8], mut out: [u8]) -> i32 { give(bleeg.fif_next(d) catch { e => return code(e) }, mut out) }
+
+/// The events in all samples of a trigger channel, as JSON.
+@export("eeg_triggers") pub fn eeg_triggers(x: [f64], rate: f64, mut out: [u8]) -> i32 {
+    if !(rate > 0.0) { return -7 }
+    give(std.json.encode([NoteFacts { at: n.at, lasts: n.lasts, text: n.text.clone() } for n in bleeg.triggers(x, rate)]), mut out)
+}
+
+priv fn bytes(b: Vec<u8>, mut out: [u8]) -> i32 {
+    if b.len() <= out.len() {
+        for i in 0..b.len() { out[i] = b[i] }
+    }
+    b.len().to_i32()
+}
+
+/// See `Recording.row`.
+@export("eeg_row") pub fn eeg_row(d: [u8], size: f64, c: u32, part: [u8], mut out: [f64]) -> i32 {
+    let r = bleeg.parse(d, size.to_u64()) catch { e => return code(e) }
+    let x = r.row(part, c.to_u64()) catch { e => return code(e) }
+    if x.len() > out.len() { return -7 }
+    for i in 0..x.len() { out[i] = x[i] }
+    x.len().to_i32()
+}
+
+/// See `bleeg.ctf_head`.
+@export("eeg_ctf_head") pub fn eeg_ctf_head(res4: [u8], sizes: [f64], bad: [u8], mut out: [u8]) -> i32 {
+    bytes(bleeg.ctf_head(res4, [s.to_u64() for s in sizes], bad) catch { e => return code(e) }, mut out)
+}
+
+/// See `bleeg.ctf_clocked`.
+@export("eeg_ctf_clock") pub fn eeg_ctf_clock(d: [u8], size: f64, clock: [u8], mut out: [u8]) -> i32 {
+    bytes(bleeg.ctf_clocked(d, size.to_u64(), clock) catch { e => return code(e) }, mut out)
+}
+
+/// The markers of a CTF recording as JSON.
+@export("eeg_ctf_markers") pub fn eeg_ctf_markers(d: [u8], size: f64, file: [u8], mut out: [u8]) -> i32 {
+    let r = bleeg.parse(d, size.to_u64()) catch { e => return code(e) }
+    give(std.json.encode([NoteFacts { at: n.at, lasts: n.lasts, text: n.text.clone() } for n in r.ctf_markers(file)]), mut out)
+}

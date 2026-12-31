@@ -22,6 +22,8 @@ pub struct Montage {
     pub average: bool = false
     /// Without `average` the mean of these channels; none leaves the lines as recorded.
     pub refs: Vec<u32> = []
+    /// Take the patterns of outside noise out of the MEG sensors that the file describes, see `Recording.projections`.
+    pub project: bool = false
     /// Components of an ICA to take out of the channels first.
     pub cut: Option<Cut> = .None
 }
@@ -162,11 +164,15 @@ pub fn Recording.compared(r: Recording, d: [u8], first: u64, m: Montage) -> (Vec
             own.push((sort, n))
             let same: Vec<u32> = []
             for c in 0..r.channels.len() {
-                if r.channels[c].kind == sort && r.channels[c].count == n && !m.refs.contains(c.to_u32()) { same.push(c.to_u32()) }
+                if r.channels[c].kind == sort && r.channels[c].count == n && !r.channels[c].bad && !m.refs.contains(c.to_u32()) { same.push(c.to_u32()) }
             }
             for c in same { wanted.push(c) }
             all.push(move same)
         }
+    }
+    let away: Vec<Vec<(u32, f64)>> = if m.project { r.patterns(wanted) } else { [] }
+    for v in away {
+        for (c, _) in v { wanted.push(c) }
     }
     for c in wanted {
         if have.contains(c) { continue }
@@ -184,6 +190,19 @@ pub fn Recording.compared(r: Recording, d: [u8], first: u64, m: Montage) -> (Vec
                     break
                 }
             }
+        }
+    }
+    for v in away {
+        // Only channels that have the pattern are in it, and all have one rate.
+        let long = raw[position(have, v[0].0)].len()
+        let s: Vec<f64> = Vec.filled(long, 0.0)
+        for (c, w) in v {
+            let k = position(have, c)
+            for i in 0..long { s[i] += w * raw[k][i] }
+        }
+        for (c, w) in v {
+            let k = position(have, c)
+            for i in 0..long { raw[k][i] -= w * s[i] }
         }
     }
     // Nothing to subtract, and no channel twice: the samples are the lines.
