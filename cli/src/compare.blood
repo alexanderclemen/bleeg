@@ -3,7 +3,7 @@ namespace bleeg_cli
 // Where conditions differ, as a table of clusters.
 
 /// What makes this test weaker than it looks: channels that can't join others, and too few orders for a small p.
-fn caveats(lines: u64, neighbours: Vec<(u32, u32)>, orders: u64, exact: bool) -> str {
+fn caveats(lines: u64, neighbours: Vec<(u32, u32)>, orders: u64, exact: bool, what: str) -> str {
     let out = ""
     let joined: Vec<bool> = Vec.filled(lines, false)
     for (p, q) in neighbours {
@@ -14,32 +14,32 @@ fn caveats(lines: u64, neighbours: Vec<(u32, u32)>, orders: u64, exact: bool) ->
     if lines > 1 && alone > 0 {
         out = "$alone of $lines channels have no known neighbours (a difference of two electrodes, a second one at the same place, or a name that tells no place), so their clusters grow only in time"
     }
-    if orders < 20 { out = "$out${if out.len() > 0 { "\n" } else { "" }}with $orders orders no p can be below ${1.0 / orders.to_f64()}, so this can't show a difference; it needs more ${if exact { "epochs" } else { "--permutations" }}" }
+    if orders < 20 { out = "$out${if out.len() > 0 { "\n" } else { "" }}with $orders orders no p can be below ${1.0 / orders.to_f64()}, so this can't show a difference; it needs more ${if exact { what.clone() } else { "--permutations" }}" }
     out
 }
 
 test "what makes a comparison weak is said" {
-    assert caveats(2, [(0, 1)], 1000, false) == ""
-    assert caveats(1, [], 20, true) == ""
-    assert caveats(3, [(0, 1)], 1000, false).starts_with("1 of 3 channels")
-    assert caveats(1, [], 10, true) == "with 10 orders no p can be below 0.1, so this can't show a difference; it needs more epochs"
+    assert caveats(2, [(0, 1)], 1000, false, "epochs") == ""
+    assert caveats(1, [], 20, true, "epochs") == ""
+    assert caveats(3, [(0, 1)], 1000, false, "epochs").starts_with("1 of 3 channels")
+    assert caveats(1, [], 10, true, "epochs") == "with 10 orders no p can be below 0.1, so this can't show a difference; it needs more epochs"
 }
 
-/// Epochs × lines × samples of each condition behind the last, `groups` says how many epochs each has; `names` are the
-/// lines and `times` the samples in seconds. With two conditions a mass above 0 is where the first one is higher.
-priv fn clusters_table(data: [f64], groups: Vec<u64>, names: Vec<str>, times: Vec<f64>, neighbours: Vec<(u32, u32)>, o: Options) -> Vec<u8> needs { std.sys.Stdio } fails { Wrong } {
+/// Epochs or people × lines × samples of each condition behind the last, `groups` says how many each has and `what` they are;
+/// `how` sets up to two conditions against each other or one against 0. `names` are the lines and `times` the samples in seconds. With two conditions a mass above 0 is where the first one is higher.
+fn clusters_table(data: [f64], groups: Vec<u64>, how: bleeg.Design, what: str, names: Vec<str>, times: Vec<f64>, neighbours: Vec<(u32, u32)>, o: Options) -> Vec<u8> needs { std.sys.Stdio } fails { Wrong } {
     if o.permutations < 1.0 || o.permutations > 100000000.0 || o.permutations != o.permutations.floor() { fail Wrong { why: "--permutations has to be a whole number between 1 and 100000000" } }
     let search = bleeg.ClusterSearch { lines: names.len(), neighbours: neighbours.clone(), threshold: o.threshold, permutations: o.permutations.to_u64(), seed: o.seed }
     let size = names.len() * times.len()
-    let two = groups.len() == 2
+    let two = groups.len() <= 2
     let r = if two {
-        bleeg.cluster_test(data[0..groups[0] * size], data[groups[0] * size..data.len()], size, .Groups, search) catch { e => fail wrong(e) }
+        bleeg.cluster_test(data[0..groups[0] * size], data[groups[0] * size..data.len()], size, how, search) catch { e => fail wrong(e) }
     } else {
         bleeg.anova_clusters(data, size, bleeg.Subjects { groups: groups.clone() }, bleeg.Factors { group: true }, search) catch { e => fail wrong(e) }
     }
     let sure = r.clusters.filter { c => c.p <= 0.05 }.len()
-    std.sys.Stdio.eprintln("${r.clusters.len()} ${if r.clusters.len() == 1 { "cluster" } else { "clusters" }} of ${if two { "t" } else { "F" }} beyond ${r.threshold}, $sure with p up to 0.05, from ${if r.exact { "all " } else { "" }}${r.permutations} orders of the epochs")
-    let note = caveats(names.len(), neighbours, r.permutations, r.exact)
+    std.sys.Stdio.eprintln("${r.clusters.len()} ${if r.clusters.len() == 1 { "cluster" } else { "clusters" }} of ${if two { "t" } else { "F" }} beyond ${r.threshold}, $sure with p up to 0.05, from ${if r.exact { "all " } else { "" }}${r.permutations} orders of the $what")
+    let note = caveats(names.len(), neighbours, r.permutations, r.exact, what)
     if note.len() > 0 { std.sys.Stdio.eprintln(note) }
     let out = std.bytes.Bytes.new()
     out.push_str("cluster,mass,p,from,to,channels\n")
@@ -92,5 +92,5 @@ fn compare_table(path: str, file: Opened, m: bleeg.Montage, o: Options) -> Vec<u
     }
     let names: Vec<str> = [r.trace_name(t) for t in m.traces]
     let times: Vec<f64> = [seconds_of(shape, i, rate) for i in 0..shape.size]
-    clusters_table(data, groups, names, times, adjacent(r, m), o)?
+    clusters_table(data, groups, .Groups, "epochs", names, times, adjacent(r, m), o)?
 }

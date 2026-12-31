@@ -55,7 +55,18 @@ A mass above 0 means that the first event is higher. With three events or more i
 `trials FILE OUT --events A,B --window 0.3:0.5` writes the mean of every channel over that time, one row per event. Dropped events keep their row, so the
 table fits a list of trials from elsewhere row by row. `effect` takes the same options and tells how large the difference is: in µV, as Cohen's d and as Hedges' g, with 95 %
 intervals. Choose the window before you look at the data, or the effect comes out too large.
-Both work on one recording. For many people, join the tables in R ([example](../examples/README.md#mixed-models-in-r)).
+Both work on one recording. For many people use `group`, or join the tables in R for a mixed model ([example](../examples/README.md#mixed-models-in-r)).
+
+`group OUT TABLE TABLE ...` tests over people. It reads one table per person that `average` or `bands` wrote, and the name of the result comes first:
+
+```
+bleeg group result.csv person-*.csv --events A,B --window 0.3:0.5                              # two events of every table
+bleeg group result.csv asleep-*.csv --against awake-*.csv --column "alpha (µV²)" --log         # two tables per person, in the same order
+bleeg group result.csv patients-*.csv --against others-*.csv --separate --events A --clusters  # different people; search all channels and moments
+```
+
+A row holds the mean difference with its 95 % interval, d, g, t and p, and in how many people it is above 0. The p isn't corrected for the number of rows; `--clusters` takes care of
+that. Choose the window first here too. [Example](../examples/README.md#a-test-over-people)
 
 `ica FILE OUT.csv` writes the components with their maps, `ica FILE OUT.edf --remove blinks` a copy without them. A copy keeps its format,
 so its name has to end like the original's: `.edf` or `.bdf`. `map` draws the tables of `bands`, `average` and `ica`.
@@ -137,4 +148,4 @@ pytest python/tests                          # the Python package, after pip ins
 
 The viewer's tests need `playwright-core` and a Chromium, and the outside checks need Python; they say how at the top:
 [`js/test/viewer.test.mjs`](../js/test/viewer.test.mjs), and the `compare_*.py` in
-[`tests`](../tests). `compare_forecast.py` sets `measures`, `foretell` and `score` against the Python package. Whole questions on public recordings, answered by MNE and by bleeg, are in [`demos`](../demos).
+[`tests`](../tests). `compare_forecast.py` sets `measures`, `foretell` and `score` against the Python package, and `compare_gallery.py` the [worked examples](../examples/gallery/README.md) against MNE. Whole questions on public recordings, answered by MNE and by bleeg, are in [`demos`](../demos).

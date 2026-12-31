@@ -144,8 +144,8 @@ that away. These numbers rest on one head model. Use MNE with the person's MRI.
 **Statistics.** The p of a cluster says that the conditions differ somewhere, not exactly where or when. Epochs have to be independent of each other, so they may not
 overlap in time. Keep their numbers similar when one condition is noisier: with 8 epochs of twice the spread against 30, 9 % of tests without any difference had a p up to 0.05 instead
 of 5 %. `bleeg compare` works
-within one recording, so its result speaks of that recording and not of people. bleeg makes no averages
-over people; for a group, give `clusterTest` or `tTest` one average per person.
+within one recording, so its result speaks of that recording and not of people. For a group use `bleeg group`,
+or give `clusterTest` or `tTest` one average per person.
 
 **Analysis of variance.** One factor between people and up to two inside them. Two factors between people, covariates and mixed models aren't there; for those write a
 table with `trials` and use R. F takes the groups to vary alike, unlike the t-test here, which is Welch's. The cluster test of an interaction of two factors inside people flips signs, which takes the

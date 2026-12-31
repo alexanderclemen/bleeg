@@ -1,0 +1,148 @@
+// What the examples share: files, people side by side, triggers, statistics as text, figures, and numbers to check against MNE.
+import { globSync, mkdirSync, openAsBlob, readFileSync, writeFileSync } from 'node:fs';
+import { basename } from 'node:path';
+import { availableParallelism } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
+import { effectSize, open, tTest } from '../../js/dist/index.js';
+
+// Near black with one red: red is what a figure is about, bone what it is compared with, grey the rest.
+export const PAPER = '#0a0a0a', INK = '#f2efe9', SOFT = '#a3a19b', GRID = '#232220', LINE = '#5a5853', RED = '#dc1f3a', BONE = '#f2efe9', GREY = '#8a8a8a';
+
+/** The folder with the recordings, and the files in it that fit a pattern, in order. */
+export const DATA = process.argv[2];
+export const files = pattern => globSync(`${DATA}/${pattern}`).sort();
+/** A table with tabs: one object per row. */
+export function rows(path) {
+  const [head, ...lines] = readFileSync(path, 'utf8').replace(/^\ufeff/, '').split(/\r?\n/).filter(Boolean).map(l => l.split('\t'));
+  return lines.map(l => Object.fromEntries(head.map((name, i) => [name, l[i]])));
+}
+/** Open a recording. The three files of a BrainVision recording lie side by side. */
+export async function opened(path) {
+  const all = path.endsWith('.vhdr') ? ['.vhdr', '.vmrk', '.eeg'].map(e => path.replace('.vhdr', e)) : [path];
+  return open(await Promise.all(all.map(async p => new File([await openAsBlob(p)], basename(p)))));
+}
+
+/** Run a script's `person` for every job, on several processors, and then its `main` with the results. */
+export async function run(url, { person, jobs, main }) {
+  if (!isMainThread) {
+    parentPort.on('message', async i => parentPort.postMessage([i, await person(workerData[i])]));
+    return;
+  }
+  if (!DATA) { console.error(`node ${basename(fileURLToPath(url))} FOLDER, with the recordings that fetch.mjs downloaded`); process.exit(2); }
+  const list = jobs(), out = [];
+  if (!list.length) { console.error(`There are no recordings for this in ${DATA}. Download them first: see fetch.mjs`); process.exit(1); }
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(4, availableParallelism(), list.length) }, () => new Promise((done, failed) => {
+    const w = new Worker(fileURLToPath(url), { workerData: list, argv: process.argv.slice(2) });
+    const go = () => next < list.length ? w.postMessage(next++) : w.terminate().then(done);
+    w.on('message', ([i, result]) => { out[i] = result; go(); }).on('error', failed);
+    go();
+  })));
+  await main(out, list);
+}
+
+/** Notes from the trigger channel of a BioSemi recording: one wherever its lower 16 bits change to something above 0. */
+export async function triggers(recording, channel = 'Status') {
+  const [{ values, rate }] = await recording.samples({ channels: [channel] }), out = [];
+  // Whole numbers beyond 32 bits don't occur, and & takes the lower bits of negative ones too.
+  for (let i = 1; i < values.length; i++) if ((values[i] & 0xffff) !== (values[i - 1] & 0xffff) && values[i] & 0xffff) out.push({ at: i / rate, lasts: 0, text: String(values[i] & 0xffff) });
+  return out;
+}
+
+export const sum = x => x.reduce((a, b) => a + b, 0), mean = x => sum(x) / x.length;
+/** The mean of several rows, value by value. */
+export const middle = list => Array.from(list[0], (_, i) => mean(list.map(x => x[i])));
+/** Row k of an array that holds rows of `size` one after the other. */
+export const row = (data, size, k) => Array.from(data.subarray(k * size, (k + 1) * size));
+/** The mean of the values whose time lies in a window, both ends included. */
+export const within = (times, values, from, to) => mean(Array.from(values).filter((_, i) => times[i] > from - 1e-4 && times[i] < to + 1e-4));
+export const table = list => ({ data: list.flatMap(x => Array.from(x)), count: list.length, size: list[0].length });
+export const short = x => String(+x.toPrecision(2));
+export const range = x => `${Math.min(...x)} to ${Math.max(...x)}`;
+
+/** One number per person, tested against 0. */
+export async function againstZero(what, x, unit) {
+  const { t, p } = await tTest(table(x.map(v => [v])));
+  console.log(`${what}: ${+mean(x).toPrecision(3)}${unit && ' ' + unit}, above 0 in ${x.filter(v => v > 0).length} of ${x.length}, t(${x.length - 1}) = ${t[0].toFixed(2)}, p = ${short(p[0])}`);
+}
+
+/** Pearson's r with its 95 % interval (Fisher), p, and the straight line through the points. */
+export function correlation(x, y) {
+  const mx = mean(x), my = mean(y), xx = sum(x.map(v => (v - mx) ** 2)), yy = sum(y.map(v => (v - my) ** 2)), xy = sum(x.map((v, i) => (v - mx) * (y[i] - my)));
+  const r = xy / Math.sqrt(xx * yy), df = x.length - 2, half = 1.959964 / Math.sqrt(x.length - 3);
+  // How much of the t distribution lies beyond: an integral of cos^(df - 1), by the midpoint rule.
+  const area = from => { const n = 20000, step = (Math.PI / 2 - from) / n; let s = 0; for (let i = 0; i < n; i++) s += Math.cos(from + (i + .5) * step) ** (df - 1); return s * step; };
+  return { r, low: Math.tanh(Math.atanh(r) - half), high: Math.tanh(Math.atanh(r) + half), p: area(Math.asin(Math.abs(r))) / area(0), slope: xy / xx, start: my - xy / xx * mx };
+}
+
+/** With `--numbers FILE` a script also writes what tests/compare_gallery.py compares with MNE. */
+export function numbers(found) {
+  const i = process.argv.indexOf('--numbers');
+  if (i > 0) writeFileSync(process.argv[i + 1], JSON.stringify(found, (_, v) => ArrayBuffer.isView(v) ? Array.from(v) : v));
+}
+
+const FIGURES = fileURLToPath(new URL('figures/', import.meta.url));
+export function save(svg, name) {
+  mkdirSync(FIGURES, { recursive: true });
+  writeFileSync(`${FIGURES}${name}.svg`, svg);
+}
+/** A map of the head on the same dark ground as the other figures. The colours of the map itself stay. */
+export const saveMap = (svg, name) => save(svg.replaceAll('fill="#fff"', `fill="${PAPER}"`).replaceAll('fill="#1b1e23"', `fill="${INK}"`).replaceAll('stroke="#1b1e23" stroke-width', `stroke="${INK}" stroke-width`)
+  .replaceAll('<g stroke="#fff"', `<g fill="${PAPER}" stroke="#fff"`).replaceAll('font-family="sans-serif"', `font-family="${FONT}"`).replaceAll('font-size="14.0"', 'font-size="11"'), name);
+
+const FONT = 'JetBrains Mono,ui-monospace,Menlo,Consolas,monospace';
+const text = s => String(s).replaceAll('&', '&amp;').replaceAll('<', '&lt;');
+/** Round numbers from low to high, about `many` of them. */
+function ticks([low, high], many) {
+  const raw = (high - low) / many, ten = 10 ** Math.floor(Math.log10(raw)), step = [1, 2, 2.5, 5, 10].find(s => s * ten >= raw) * ten, out = [];
+  for (let k = Math.ceil(low / step - 1e-9); k * step <= high + 1e-9 * step; k++) out.push(+(k * step).toPrecision(12));
+  return out;
+}
+
+/** Mean over people with its 95 % confidence interval, as things to draw. `people` holds a row per person. */
+export async function band(x, people, color, label) {
+  const { difference, low, high } = await effectSize(table(people));
+  return [{ x, low, high, color }, { x, y: difference, color, label }];
+}
+/**
+ * A figure with one or more panels: { title, xlabel, xlim, xticks, zero, marks, draw }. `draw` is a list of lines { x, y, color, width, opacity, label },
+ * areas { x, low, high, color } and dots { x, y, color, dots: true }. All panels share the values going up. `legend` is a corner such as 'top right'.
+ */
+export function figure(panels, { ylabel, legend, width = 720, height = 340 }) {
+  const left = 66, top = 40, bottom = 56, gap = 24, wide = (width - left - 12 - gap * (panels.length - 1)) / panels.length, tall = height - top - bottom;
+  const all = panels.flatMap(p => p.draw).flatMap(d => [d.y, d.low, d.high].filter(Boolean).flatMap(v => Array.from(v))).filter(Number.isFinite);
+  let least = Math.min(...all), most = Math.max(...all);
+  [least, most] = [least - .05 * (most - least), most + .05 * (most - least)];
+  const Y = v => top + tall * (most - v) / (most - least), ys = ticks([least, most], 7), digits = Math.max(...ys.map(v => (String(v).split('.')[1] ?? '').length)), f = v => +v.toFixed(1);
+  const out = [`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" font-family="${FONT}" font-size="12"><rect width="100%" height="100%" fill="${PAPER}"/>`];
+  panels.forEach((p, k) => {
+    const from = left + k * (wide + gap), xs = p.draw.flatMap(d => [d.x[0], d.x.at(-1), ...(d.dots ? d.x : [])]);
+    let [a, b] = p.xlim ?? [Math.min(...xs), Math.max(...xs)];
+    if (!p.xlim) [a, b] = [a - .04 * (b - a), b + .04 * (b - a)];
+    const X = v => from + wide * (v - a) / (b - a), path = (x, y) => Array.from(x, (v, i) => [v, y[i]]).filter(([v, w]) => v >= a - 1e-9 && v <= b + 1e-9 && Number.isFinite(w)).map(([v, w]) => `${f(X(v))} ${f(Y(w))}`);
+    out.push(`<g stroke="${GRID}">`);
+    for (const v of ys) out.push(`<path d="M${f(from)} ${f(Y(v))}h${f(wide)}"/>`);
+    const xt = p.xticks ?? ticks([a, b], 7);
+    for (const v of xt) out.push(`<path d="M${f(X(v))} ${top}v${tall}"/>`);
+    out.push(`</g><path d="M${f(from)} ${top + tall}h${f(wide)}" stroke="${LINE}"/>`);
+    if (p.zero) out.push(`<path d="M${f(X(0))} ${top}v${tall}" stroke="${SOFT}"/>`);
+    for (const [x, y] of p.marks ?? []) out.push(`<rect x="${f(X(x))}" y="${top + tall - 7}" width="${f(X(y) - X(x))}" height="7" fill="${BONE}"/>`);
+    for (const d of p.draw) {
+      if (d.dots) out.push(`<g fill="${d.color}" stroke="${PAPER}" stroke-width=".8">${path(d.x, d.y).map(q => `<circle cx="${q.split(' ')[0]}" cy="${q.split(' ')[1]}" r="3.6"/>`).join('')}</g>`);
+      else if (d.low) out.push(`<path d="M${path(d.x, d.low).concat(path(d.x, d.high).reverse()).join('L')}Z" fill="${d.color}" fill-opacity=".24"/>`);
+      else out.push(`<path d="M${path(d.x, d.y).join('L')}" fill="none" stroke="${d.color}" stroke-width="${d.width ?? 2.5}" stroke-opacity="${d.opacity ?? 1}" stroke-linejoin="round" stroke-linecap="round"/>`);
+    }
+    out.push(`<g fill="${SOFT}" text-anchor="middle">`);
+    for (const v of xt) out.push(`<text x="${f(X(v))}" y="${top + tall + 18}">${v}</text>`);
+    out.push(`<text x="${f(from + wide / 2)}" y="${height - 14}">${text(p.xlabel)}</text></g>`);
+    if (p.title) out.push(`<text x="${f(from)}" y="25" fill="${INK}" font-size="13">${text(p.title)}</text>`);
+  });
+  out.push(`<g fill="${SOFT}"><g text-anchor="end">${ys.map(v => `<text x="${left - 8}" y="${f(Y(v) + 4)}">${v.toFixed(digits)}</text>`).join('')}</g><text transform="translate(16 ${top + tall / 2}) rotate(-90)" text-anchor="middle">${text(ylabel)}</text></g>`);
+  const named = panels[0].draw.filter(d => d.label);
+  if (legend) {
+    const long = Math.max(...named.map(d => d.label.length)) * 7.3 + 40, x = legend.includes('left') ? left + 12 : width - 16 - long, y = legend.includes('top') ? top + 14 : top + tall - 14 - 21 * (named.length - 1);
+    named.forEach((d, i) => out.push(`<path d="M${f(x)} ${y + 21 * i}h26" stroke="${d.color}" stroke-width="3" stroke-linecap="round"/><text x="${f(x + 36)}" y="${y + 21 * i + 4}" fill="${INK}">${text(d.label)}</text>`));
+  }
+  return out.join('\n') + '\n</svg>\n';
+}

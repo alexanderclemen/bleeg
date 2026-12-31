@@ -1,0 +1,288 @@
+namespace bleeg_cli
+
+// Tests over people: one table of `average` or `bands` per person.
+
+/// What one person's table holds: channels × moments, or one value per channel.
+priv struct Person {
+    /// With their units.
+    names: Vec<str>
+    /// Seconds from the event; empty for a table of bands.
+    times: Vec<f64>
+    data: Vec<f64>
+}
+
+priv struct Asked {
+    /// Tables of the first and of the second list.
+    first: Vec<str> = []
+    second: Vec<str> = []
+    events: str = ""
+    column: str = ""
+    separate: bool = false
+    clusters: bool = false
+    log: bool = false
+    /// Its window, channels, threshold, permutations, seed and together.
+    o: Options = Options {}
+}
+
+/// The channels of a table for one event, or for one `during` of a table of bands. Without an event there may be only one.
+priv fn person(path: str, t: Vec<Vec<str>>, event: str, q: Asked) -> Person fails { Wrong } {
+    let bands = where_is(t[0], "channel")
+    if where_is(t[0], "epoch") is .Some(_) { fail Wrong { why: "$path holds single epochs; group needs what average or bands wrote, one table per person" } }
+    let told = where_is(t[0], if bands is .Some(_) { "during" } else { "event" })
+    let rows: Vec<u64> = [r for r in 1..t.len()]
+    if event.len() > 0 {
+        let .Some(e) = told else { fail Wrong { why: "$path has only one event and doesn't say which, so --events can't choose; give two lists of tables with --against" } }
+        rows = rows.filter { r => t[r][e] == event }
+        if rows.len() == 0 { fail Wrong { why: "$path has no $event" } }
+    } else if told is .Some(e) && rows.any({ r => t[r][e] != t[1][e] }) { fail Wrong { why: "$path has several events; choose with --events A, or set two against each other with --events A,B" } }
+    let out = Person { names: [], times: [], data: [] }
+    if bands is .Some(c) {
+        if q.column.len() == 0 { fail Wrong { why: "say with --column which band to test, such as --column \"alpha (µV²)\"" } }
+        let k = chosen(t[0], q.column)?[0]
+        let seen: std.Set<str> = std.Set.new()
+        for r in rows {
+            if !seen.insert(t[r][c].clone()) { fail Wrong { why: "$path has several rows for ${t[r][c]}; make a table with one stretch of time per person" } }
+            out.names.push(t[r][c].clone())
+            out.data.push(value_in(t[r][k]))
+        }
+        return out
+    }
+    let .Some(s) = where_is(t[0], "seconds") else { fail Wrong { why: "$path isn't a table from average or bands" } }
+    if q.column.len() > 0 { fail Wrong { why: "--column is for tables of bands" } }
+    for r in rows { out.times.push(value_in(t[r][s])) }
+    for i in 0..t[0].len() {
+        if i == s || (told is .Some(e) && e == i) || unit_of(t[0][i]).0.ends_with(" error") { continue }
+        out.names.push(t[0][i].clone())
+        for r in rows { out.data.push(value_in(t[r][i])) }
+    }
+    out
+}
+
+priv fn people(paths: Vec<str>, event: str, q: Asked) -> Vec<Person> needs { std.sys.Fs } fails { Wrong } {
+    let out: Vec<Person> = []
+    for p in paths {
+        length(p)?
+        let t = fields(std.sys.Fs.read_text(p) catch { _ => fail Wrong { why: "could not read $p as a table" } })
+        if t.len() < 2 { fail Wrong { why: "$p is empty" } }
+        if t.any({ row => row.len() != t[0].len() }) { fail Wrong { why: "$p is not a table that bleeg wrote: its lines have different numbers of fields" } }
+        out.push(person(p, t, event, q)?)
+    }
+    out
+}
+
+/// "O1" of "O1 (µV)".
+priv fn bare(name: str) -> str { unit_of(name).0 }
+
+/// The channels that everyone has, or those of --channels.
+priv fn shared_by(all: Vec<Person>, o: Options) -> Vec<str> needs { std.sys.Stdio } fails { Wrong } {
+    let names = all[0].names.clone()
+    if o.channels.len() > 0 {
+        names = []
+        for w in o.channels.split(",") {
+            for p in all {
+                if !(p.names.any { n => std.text.eq_ignore_ascii_case(bare(n), w.trim()) || n == w.trim() }) { fail Wrong { why: "not every table has the channel ${w.trim()}" } }
+            }
+            for n in all[0].names {
+                if (std.text.eq_ignore_ascii_case(bare(n), w.trim()) || n == w.trim()) && !names.contains(n) { names.push(n.clone()) }
+            }
+        }
+    }
+    let out = names.filter { n => all.all { p => p.names.contains(n) } }
+    if out.len() == 0 || (o.channels.len() > 0 && out.len() < names.len()) { fail Wrong { why: "these tables don't have the same channels in the same units" } }
+    let most: u64 = 0
+    for p in all { most = std.num.max(most, p.names.len()) }
+    if o.channels.len() == 0 && out.len() < most { tell("${out.len()} channels are in every table; the others are left out") }
+    out
+}
+
+/// People × channels × moments.
+priv fn stacked(all: Vec<Person>, names: Vec<str>, q: Asked) -> Vec<f64> fails { Wrong } {
+    if all.len() == 0 { return [] }
+    let n = std.num.max(all[0].times.len(), 1)
+    let out: Vec<f64> = []
+    for p in all {
+        let from = out.len()
+        for name in names {
+            let k = p.names.find_index { x => x == name } ?? 0
+            for i in 0..n {
+                let v = p.data[k * n + i]
+                if q.log {
+                    if !(v > 0.0) { fail Wrong { why: "--log needs powers above 0, and $name has one that isn't" } }
+                    v = 10.0 * v.log10()
+                }
+                if !v.is_finite() { fail Wrong { why: "$name has an empty field in one of the tables; choose others with --channels" } }
+                out.push(v)
+            }
+        }
+        if q.o.together {
+            for i in 0..n {
+                let sum = 0.0f64
+                for k in 0..names.len() { sum += out[from + k * n + i] }
+                out[from + i] = sum / names.len().to_f64()
+            }
+            out.truncate(from + n)
+        }
+    }
+    out
+}
+
+/// group OUT TABLE TABLE ... [--against TABLE TABLE ...] [options]
+fn group(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+    let q = Asked {}
+    let i: u64 = 2
+    let second = false
+    while i < a.len() {
+        let k = a[i].clone()
+        i += 1
+        if !k.starts_with("--") {
+            if second { q.second.push(k) } else { q.first.push(k) }
+            continue
+        }
+        match k {
+            "--against" => {
+                second = true
+                continue
+            },
+            "--separate" => {
+                q.separate = true
+                continue
+            },
+            "--clusters" => {
+                q.clusters = true
+                continue
+            },
+            "--log" => {
+                q.log = true
+                continue
+            },
+            "--together" => {
+                q.o.together = true
+                continue
+            },
+            "--events" => { q.events = word(a, i)? },
+            "--column" => { q.column = word(a, i)? },
+            "--channels" => { q.o.channels = word(a, i)? },
+            "--window" => { q.o.windows = word(a, i)? },
+            "--threshold" => { q.o.threshold = above(a, i)? },
+            "--permutations" => { q.o.permutations = number(a, i)? },
+            "--seed" => { q.o.seed = whole(a, i, 0, 9007199254740991)? },
+            _ => fail Wrong { why: "group doesn't know $k" },
+        }
+        i += 1
+    }
+    if q.first.len() < 2 || second && q.second.len() < 2 { fail Wrong { why: "group needs the tables of two people or more${if second { " on both sides of --against" } else { "" }}" } }
+    for list in [q.first.clone(), q.second.clone()] {
+        for k in 0..list.len() {
+            if list[k + 1..list.len()].to_vec().contains(list[k]) { fail Wrong { why: "${list[k]} is named twice" } }
+        }
+    }
+    let read = q.first.clone()
+    for p in q.second { read.push(p.clone()) }
+    spare(a[1], read)?
+    // Whoever forgets the name of the result would lose the first person's table.
+    if std.sys.Fs.exists(a[1]) catch { _ => false } {
+        let there = std.sys.Fs.read_text(a[1]) catch { _ => fail Wrong { why: "could not read ${a[1]}" } }
+        if there.starts_with("seconds") || there.starts_with("event,") || there.starts_with("during,") { fail Wrong { why: "${a[1]} holds the table of a person; the name of the result comes first: bleeg group OUT TABLE TABLE ..." } }
+    }
+
+    let texts: Vec<str> = if q.events.len() == 0 { [""] } else { [t.trim().clone() for t in q.events.split(",")] }
+    if texts.len() > 2 { fail Wrong { why: "group sets two events against each other at most: --events A,B" } }
+    if texts.len() == 2 && second { fail Wrong { why: "choose either two events or --against" } }
+    if q.separate && !second { fail Wrong { why: "--separate is for two lists of different people, with --against between them" } }
+    let x = people(q.first, texts[0], q)?
+    let y: Vec<Person> = if second { people(q.second, texts[0], q)? } else if texts.len() == 2 { people(q.first, texts[1], q)? } else { [] }
+    if second && !q.separate && y.len() != x.len() { fail Wrong { why: "there are ${x.len()} tables on one side and ${y.len()} on the other; without --separate both sides are the same people in the same order" } }
+    let all: Vec<Person> = [p.clone() for p in x]
+    for p in y { all.push(p.clone()) }
+    let times = all[0].times.clone()
+    for p in all {
+        if p.times.len() != times.len() || apart(p.times, times) { fail Wrong { why: "these tables don't have the same moments; use the same --before and --after and recordings of one sample rate" } }
+    }
+    let names = shared_by(all, q.o)?
+    let one = stacked(x, names, q)?
+    let two = stacked(y, names, q)?
+    if q.o.together { names = [std.text.join([bare(n) for n in names], "+")] }
+    let how = if y.len() == 0 { bleeg.Design.One } else if q.separate { bleeg.Design.Groups } else { bleeg.Design.Paired }
+    let n = std.num.max(times.len(), 1)
+    let spans: Vec<(f64, f64)> = []
+    if times.len() == 0 {
+        if q.o.windows.len() > 0 { fail Wrong { why: "--window is for tables of averages" } }
+    } else if q.o.windows.len() > 0 {
+        q.o.before = 0.0 - times[0]
+        q.o.after = times[n - 1]
+        spans = windows(q.o)?
+    } else if !q.clusters { fail Wrong { why: "say with --window over which seconds to take the mean, such as 0.3:0.5, or search all of them with --clusters" } }
+
+    if q.clusters {
+        if spans.len() > 1 { fail Wrong { why: "--clusters searches one window at most" } }
+        let from: u64 = 0
+        let to = n
+        if spans.len() == 1 {
+            while times[from] < spans[0].0 - 0.000001 { from += 1 }
+            while times[to - 1] > spans[0].1 + 0.000001 { to -= 1 }
+            if from >= to { fail Wrong { why: "the window holds no sample" } }
+        }
+        let data: Vec<f64> = []
+        for part in [one, two] {
+            for k in 0..part.len() {
+                if k % n >= from && k % n < to { data.push(part[k]) }
+            }
+        }
+        let who: Vec<u64> = if y.len() > 0 { [x.len(), y.len()] } else { [x.len()] }
+        let when: Vec<f64> = if times.len() > 0 { times[from..to].to_vec() } else { [0.0] }
+        save(a[1], clusters_table(data, who, how, "people", [bare(c) for c in names], when, bleeg.neighbours([bleeg.short_name(bare(c)) for c in names]), q.o)?)?
+        return
+    }
+
+    let many = std.num.max(spans.len(), 1)
+    let size = names.len() * many
+    let xs = over(one, times, spans, n)?
+    let ys = over(two, times, spans, n)?
+    let e = bleeg.effects(xs, ys, size, how, 0.95) catch { e => fail wrong(e) }
+    let t = bleeg.t_test(xs, ys, size, how) catch { e => fail wrong(e) }
+    let out = std.bytes.Bytes.new()
+    out.push_str("channel,from,to,people,above 0,difference,low,high,d,d_low,d_high,g,t,df,p\n")
+    for c in 0..names.len() {
+        for w in 0..many {
+            let k = c * many + w
+            out.push_str("${cell(names[c])},${if spans.len() > 0 { "${spans[w].0},${spans[w].1}" } else { "," }},${all.len() / (if how is .Paired { 2 } else { 1 })},")
+            if !(how is .Groups) {
+                let up: u64 = 0
+                for p in 0..x.len() {
+                    if xs[p * size + k] - (if y.len() > 0 { ys[p * size + k] } else { 0.0 }) > 0.0 { up += 1 }
+                }
+                out.push_str("$up")
+            }
+            for v in [e.difference[k], e.low[k], e.high[k], e.d[k], e.d_low[k], e.d_high[k], e.g[k], t.t[k], t.df[k], t.p[k]] { out.push_str(if v.is_nan() { "," } else { ",$v" }) }
+            out.push_str("\n")
+        }
+    }
+    save(a[1], std.bytes.Bytes.into_vec(move out))?
+}
+
+priv fn apart(a: Vec<f64>, b: Vec<f64>) -> bool {
+    for k in 0..a.len() {
+        if !((a[k] - b[k]).abs() < 0.000001) { return true }
+    }
+    false
+}
+
+/// The mean over every window, both ends included, or the values themselves when there are no windows.
+priv fn over(x: Vec<f64>, times: Vec<f64>, spans: Vec<(f64, f64)>, n: u64) -> Vec<f64> fails { Wrong } {
+    if spans.len() == 0 { return x.clone() }
+    let out: Vec<f64> = []
+    for row in 0..x.len() / n {
+        for (a, b) in spans {
+            let sum = 0.0f64
+            let many = 0.0f64
+            for i in 0..n {
+                if times[i] < a - 0.000001 || times[i] > b + 0.000001 { continue }
+                sum += x[row * n + i]
+                many += 1.0
+            }
+            if many == 0.0 { fail Wrong { why: "a window holds no sample" } }
+            out.push(sum / many)
+        }
+    }
+    out
+}

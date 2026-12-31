@@ -158,4 +158,47 @@ out = run("score", "days.csv")
 check("a forecast that is always right", out[0] == 0 and "events\t12" in out[1] and "score\t1.000" in out[1], out)
 says("no column called risk", "score", "whole.csv")
 says("with and without", "score", "days.csv", "--apart", 31)
+# Tests over people: the numbers of three made-up people can be worked out by hand.
+def averages(name, shift, times=(0.0, 0.1, 0.2), events=("a", "b")):
+    with open(name, "w") as f:
+        f.write("seconds,event,Fz (µV),Fz error (µV),O1 (µV),O1 error (µV)\n")
+        for e in events:
+            for t in times: f.write(f"{t},{e},{shift + (e == 'a')},9,{shift if e == 'a' else 0},9\n")
+def powers(name, value, channels=("Fz", "O1")):
+    with open(name, "w") as f: f.write("channel,alpha (µV²)\n" + "".join(f"{c},{value}\n" for c in channels))
+for k in (1, 2, 3):
+    averages(f"p{k}.csv", k)
+    averages(f"q{k}.csv", 2 * k, events=("a",))
+    powers(f"b{k}.csv", 10 ** k)
+    powers(f"c{k}.csv", 1, ("O1", "Fz", "Cz"))
+ps, qs, bs, cs = ([f"{x}{k}.csv" for k in (1, 2, 3)] for x in "pqbc")
+says("", "group", "g.csv", *ps, "--events", "a,b", "--window", "0:0.1,0.2:0.2", "--channels", "O1", code=0)
+g = table("g.csv")
+# The differences are 1, 2 and 3: mean 2, t = 2 / (1 / sqrt(3)) = 3.4641, p = 0.0742.
+check("a test over people", len(g) == 3 and g[1][:5] == ["O1 (µV)", "0.0", "0.1", "3", "3"] and abs(float(g[1][5]) - 2) < 1e-9 and abs(float(g[1][12]) - 12 ** .5) < 1e-9 and abs(float(g[1][14]) - .0741799) < 1e-6, g)
+says("", "group", "g.csv", *ps, "--against", *qs, "--events", "a", "--window", "0:0.2", "--channels", "Fz,O1", "--together", code=0)
+g = table("g.csv")
+# (k + 1 + k) / 2 minus (2 k + 1 + 2 k) / 2 is -k.
+check("two lists, two channels as one", len(g) == 2 and g[1][0] == "Fz+O1" and g[1][4] == "0" and abs(float(g[1][5]) + 2) < 1e-9, g)
+says("", "group", "g.csv", *bs, "--against", *cs[:2], "--separate", "--column", "alpha (µV²)", "--log", code=0)
+g = table("g.csv")
+# The second group is all the same, so the degrees of freedom after Welch are those of the first.
+check("other people, in dB, and channels in another order", [r[0] for r in g[1:]] == ["Fz", "O1"] and g[1][3:5] == ["5", ""] and abs(float(g[1][5]) - 20) < 1e-9 and g[1][13] == "2.0", g)
+says("1 cluster of t", "group", "g.csv", *ps, "--events", "a", "--clusters", "--channels", "O1", "--threshold", 1, code=0)
+g = table("g.csv")
+check("clusters over people", g[0] == ["cluster", "mass", "p", "from", "to", "channels"] and g[1][3:] == ["0.0", "0.2", "O1"], g)
+kept = open("p1.csv").read()
+says("the name of the result comes first", "group", *ps, "--events", "a,b", "--window", "0:0.1")
+says("can't replace", "group", "p1.csv", *ps, "--events", "a,b", "--window", "0:0.1")
+check("the tables are still there", open("p1.csv").read() == kept)
+averages("late.csv", 1, times=(0.0, 0.1, 0.3))
+averages("short.csv", 1, times=(0.0, 0.1))
+W = ("--window", "0:0.1")
+for want, *a in (("two people or more", "p1.csv"), ("both sides", *ps, "--against", "q1.csv"), ("named twice", "p1.csv", "p2.csv", "p1.csv", *W), ("several events", *ps, *W), ("has no x", *ps, "--events", "x", *W),
+                 ("two events against each other", *ps, "--events", "a,b,c", *W), ("either two events or --against", *ps, "--against", *qs, "--events", "a,b", *W), ("--separate is for", *ps, "--separate", "--events", "a", *W),
+                 ("same people in the same order", *ps, "--against", "q1.csv", "q2.csv", "--events", "a", *W), ("same moments", "p1.csv", "late.csv", "--events", "a", *W), ("same moments", "p1.csv", "short.csv", "--events", "a", *W),
+                 ("say with --window", *ps, "--events", "a"), ("--column is for", *ps, "--events", "a", "--column", "x", *W), ("say with --column", *bs), ("--window is for", *bs, "--column", "alpha (µV²)", *W),
+                 ("not every table has the channel Cz", *bs, "--column", "alpha (µV²)", "--channels", "Cz"), ("isn't a table from average or bands", "days.csv", "fits.csv"), ("group doesn't know --low", *ps, "--low", 1)):
+    says(want, "group", "o", *a)
+says("group needs a name", "group", "--window", "0:0.1", *ps)
 sys.exit(bad > 0)

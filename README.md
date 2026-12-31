@@ -85,11 +85,11 @@ al. 2000, PhysioNet), [ODC-BY 1.0](https://opendatacommons.org/licenses/by/1-0/)
 
 | | |
 |---|---|
-| [![Response to wrong and right presses](examples/gallery/figures/errors.png)](examples/gallery/README.md#noticing-a-mistake) | [![Response to target letters and others](examples/gallery/figures/oddball.png)](examples/gallery/README.md#a-letter-that-matters) |
+| [![Response to wrong and right presses](examples/gallery/figures/errors.svg)](examples/gallery/README.md#noticing-a-mistake) | [![Response to target letters and others](examples/gallery/figures/oddball.svg)](examples/gallery/README.md#a-letter-that-matters) |
 | **Noticing a mistake**, within 100 ms of a wrong press. 27 people | **A letter that matters** among others that don't. 30 people |
-| [![Power around the start of a seizure](examples/gallery/figures/seizures.png)](examples/gallery/README.md#a-seizure-from-far-away) | [![Spectra of three stages of sleep](examples/gallery/figures/mice.png)](examples/gallery/README.md#how-a-mouse-sleeps) |
+| [![Power around the start of a seizure](examples/gallery/figures/seizures.svg)](examples/gallery/README.md#a-seizure-from-far-away) | [![Spectra of three stages of sleep](examples/gallery/figures/mice.svg)](examples/gallery/README.md#how-a-mouse-sleeps) |
 | **A seizure from far away.** 22 people | **How a mouse sleeps.** 9 mice |
-| [![High gamma power after a picture appears](examples/gallery/figures/looking.png)](examples/gallery/README.md#seeing-from-inside-the-skull) | |
+| [![High gamma power after a picture appears](examples/gallery/figures/looking.svg)](examples/gallery/README.md#seeing-from-inside-the-skull) | |
 | **Seeing, from inside the skull.** 9 people | |
 
 All [ten worked examples](examples/gallery/README.md) use public recordings and come with their scripts, from ageing to flickering lights.

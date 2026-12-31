@@ -2,7 +2,7 @@
 
 - [`alpha.mjs`](alpha.mjs): alpha rhythm second by second, in Node.
 - [`viewer.html`](viewer.html): the viewer in a page of your own.
-- [`gallery`](gallery/README.md): nine questions over groups of people, with figures, in Python.
+- [`gallery`](gallery/README.md): ten questions over groups of people, with figures, in Node.
 - [`../demos`](../demos): the same questions asked of MNE and bleeg, for several people at a time.
 
 The commands below use public recordings and were run as they stand. [Build](../docs/BLOOD.md#building) the command line first. Then:
@@ -82,6 +82,24 @@ bleeg compare S001R04.edf fists.csv --events T1,T2 --permutations 10000
 
 Eight epochs of imagining the left fist against seven of the right. All 6435 ways to divide them are compared, and one of 63 clusters has a p up to 0.05
 (p = 0.015). This shows the command and proves nothing about movement: it is one person with 15 trials, and the eyes weren't corrected for.
+
+## A test over people
+
+Do target letters give a larger P3 than others? Fetch the recordings of 30 people with `node examples/gallery/fetch.mjs DATA oddball` (Node 22 or newer), write one table of averages per person
+and condition, and test them against each other:
+
+```
+targets=$(for a in 1 2 3 4 5; do printf ",Stimulus/S $a$a"; done | cut -c2-)
+others=$(for a in 1 2 3 4 5; do for b in 1 2 3 4 5; do [ $a = $b ] || printf ",Stimulus/S $a$b"; done; done | cut -c2-)
+for f in DATA/ds006018/*/eeg/*visualoddball_eeg.vhdr; do
+  p=$(basename $f _task-visualoddball_eeg.vhdr)
+  bleeg average $f target-$p.csv --events "$targets" --together --channels Pz --reference LM+RM --low 0.1 --high 30 --reject 150
+  bleeg average $f other-$p.csv --events "$others" --together --channels Pz --reference LM+RM --low 0.1 --high 30 --reject 150
+done
+bleeg group p3.csv target-*.csv --against other-*.csv --window 0.3:0.6
+```
+
+At Pz the target is 5.96 µV higher (95 % interval 4.76 to 7.16), in 29 of 30 people, t(29) = 10.17, p = 4e-11.
 
 ## Mixed models in R
 

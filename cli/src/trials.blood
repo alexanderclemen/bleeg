@@ -3,7 +3,7 @@ namespace bleeg_cli
 // Means over a window of time: one for each trial, as a table for mixed models, or their difference between two events.
 
 /// "0.3:0.5,0.6:0.8" in seconds from the event.
-priv fn windows(o: Options) -> Vec<(f64, f64)> fails { Wrong } {
+fn windows(o: Options) -> Vec<(f64, f64)> fails { Wrong } {
     if o.windows.len() == 0 { fail Wrong { why: "say with --window over which seconds from the event to take the mean, such as 0.3:0.5" } }
     let out: Vec<(f64, f64)> = []
     for w in o.windows.split(",") {

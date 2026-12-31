@@ -22,6 +22,8 @@ Tables are written as CSV and pictures as SVG. Every table has a line of names o
   map TABLE OUT [options]      maps of the head from a table that bands, average or ica wrote
   compare FILE OUT [options]   whether the epochs of two or more events differ, and roughly where (cluster permutation
                                test on t, with three or more events on F of an analysis of variance)
+  group OUT TABLE TABLE ... [options]
+                               test over people, from a table of average or bands for each person. The result comes first
   ica FILE OUT.csv [options]   take the recording apart into components: their maps, and which are blinks or heartbeats
   ica FILE OUT.edf --remove blinks|1,4 [--heartbeat]
                                a copy without these components, everything else untouched
@@ -93,6 +95,16 @@ Options for ica, which finds the components in what --from, --seconds, --low (1)
 Options for svg:
   --scale UV                   microvolts per row (100)
   --width PX, --row PX, --positive-up
+Options for group:
+  --events A,B                 set two events of every table against each other, or choose one
+  --against TABLE TABLE ...    set the first tables against these: the same people in the same order
+  --separate                   these are other people
+  --window A:B,A:B             mean over these seconds from the event: one row per channel with the size of the difference,
+                               its 95 % interval, t and p
+  --clusters                   search all channels and moments instead (cluster permutation test); takes --threshold,
+                               --permutations and --seed as compare does
+  --channels A,B, --together   only these channels, and their mean as one
+  --column NAME, --log         of tables of bands: which one, and in dB
 Options for map:
   --column A,B                 which columns; by default the power in every band, or every component
   --at S,S                     which moments of a table of averages
@@ -104,7 +116,7 @@ Options for map:
 
 priv fn known(cmd: str) -> bool {
     match cmd {
-        "info" | "notes" | "csv" | "svg" | "clean" | "spectrum" | "bands" | "average" | "epochs" | "map" | "compare" | "trials" | "effect" | "ica" | "sample" | "measures" | "foretell" | "score" => true,
+        "info" | "notes" | "csv" | "svg" | "clean" | "spectrum" | "bands" | "average" | "epochs" | "map" | "compare" | "trials" | "effect" | "ica" | "sample" | "measures" | "foretell" | "score" | "group" => true,
         _ => false,
     }
 }
@@ -579,6 +591,12 @@ priv fn run(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fa
     }
     if cmd == "score" {
         score(a)?
+        return
+    }
+    if cmd == "group" {
+        if a[1].starts_with("--") { fail Wrong { why: "group needs a name for the result first, then the tables: bleeg group OUT TABLE TABLE ..." } }
+        fitting(a[1], false)?
+        group(a)?
         return
     }
     if cmd == "foretell" {
