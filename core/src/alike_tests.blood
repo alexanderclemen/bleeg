@@ -1,0 +1,26 @@
+namespace bleeg
+
+test "patterns alike within people" {
+    // Two people with opposite patterns, two rows each; strength and level differ and don't count.
+    let x: Vec<f64> = [1.0, 2.0, 3.0, 4.0, 10.0, 12.0, 14.0, 16.0, 4.0, 3.0, 2.0, 1.0, 0.0, -1.0, -2.0, -3.0]
+    let a = alike(x, 4, [7, 7, 3, 3], 200, 0)?
+    assert (a.r[1] - 1.0).abs() < 0.000000001
+    assert (a.r[2] + 1.0).abs() < 0.000000001
+    assert (a.within - 1.0).abs() < 0.000000001
+    assert (a.between + 1.0).abs() < 0.000000001
+    assert a.several == 2
+    // One of the three ways to make two pairs is the real one.
+    assert a.p > 0.2 && a.p < 0.47
+    // r worked out by hand: 1, 2, 3, 4 with 1, 3, 2, 4 is 0.8.
+    let b = alike([1.0, 2.0, 3.0, 4.0, 1.0, 3.0, 2.0, 4.0], 4, [0, 1], 10, 0)?
+    assert (b.between - 0.8).abs() < 0.000000001
+    assert b.within.is_nan()
+    assert b.p.is_nan()
+}
+
+test "patterns that can't be compared" {
+    assert (try alike([1.0, 1.0, 1.0, 1.0, 2.0, 3.0], 3, [0, 0], 0, 0)).err() is .Some(.Flat)
+    assert (try alike([0.1, 0.1, 0.1, 1.0, 2.0, 3.0], 3, [0, 0], 0, 0)).err() is .Some(.Flat)
+    assert (try alike([1.0, 2.0, 3.0, 4.0], 2, [0, 0], 0, 0)).err() is .Some(.TooFew)
+    assert (try alike([1.0, 2.0, 3.0], 3, [0, 0], 0, 0)).err() is .Some(.BadShape)
+}

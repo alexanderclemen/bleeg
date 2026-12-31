@@ -1,0 +1,82 @@
+namespace bleeg_cli
+
+// How alike the patterns over the head are in several tables of `bands`.
+
+/// alike OUT TABLE TABLE ... --people A,A,B,B --column NAME [--against TABLE TABLE ...] [options]
+fn alike(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+    let q = Asked { log: true }
+    let names = ""
+    let second = false
+    let i: u64 = 2
+    while i < a.len() {
+        let k = a[i].clone()
+        i += 1
+        if !k.starts_with("--") {
+            if second { q.second.push(k) } else { q.first.push(k) }
+            continue
+        }
+        if k == "--against" {
+            second = true
+            continue
+        }
+        match k {
+            "--people" => { names = word(a, i)? },
+            "--column" => { q.column = word(a, i)? },
+            "--channels" => { q.o.channels = word(a, i)? },
+            "--permutations" => { q.o.permutations = number(a, i)? },
+            "--seed" => { q.o.seed = whole(a, i, 0, 9007199254740991)? },
+            _ => fail Wrong { why: "alike doesn't know $k" },
+        }
+        i += 1
+    }
+    if q.first.len() < 2 { fail Wrong { why: "alike needs two tables or more" } }
+    let who: Vec<str> = if names.len() == 0 { [] } else { [t.trim().clone() for t in names.split(",")] }
+    if who.len() != q.first.len() { fail Wrong { why: "say with --people whose every table is, such as --people 1,1,2,2: there are ${q.first.len()} tables and ${who.len()} names" } }
+    if second && q.second.len() != q.first.len() { fail Wrong { why: "there are ${q.first.len()} tables on one side of --against and ${q.second.len()} on the other; give one for each, in the same order" } }
+    for k in 0..q.first.len() {
+        if q.first[k + 1..q.first.len()].to_vec().contains(q.first[k]) { fail Wrong { why: "${q.first[k]} is named twice" } }
+    }
+    let read = q.first.clone()
+    for p in q.second { read.push(p.clone()) }
+    spare(a[1], read)?
+    // Whoever forgets the name of the result would lose the first table.
+    if std.sys.Fs.exists(a[1]) catch { _ => false } {
+        let there = std.sys.Fs.read_text(a[1]) catch { _ => fail Wrong { why: "could not read ${a[1]}" } }
+        if !there.starts_with("table,") { fail Wrong { why: "${a[1]} is there already and isn't a result of alike; the name of the result comes first: bleeg alike OUT TABLE TABLE ..." } }
+    }
+    for p in read {
+        if (std.sys.Fs.read_text(p) catch { _ => "" }).starts_with("seconds") { fail Wrong { why: "$p holds averages; alike is for tables of bands" } }
+    }
+    let all = people(q.first, "", q)?
+    for p in people(q.second, "", q)? { all.push(p.clone()) }
+    let channels = shared_by(all, q.o)?
+    let size = channels.len()
+    let x = stacked(all, channels, q)?
+    let n = q.first.len()
+    if second {
+        for k in 0..n * size { x[k] = x[k] - x[n * size + k] }
+        x.truncate(n * size)
+    }
+    let number_of: Vec<u64> = [who.find_index { o => o == w } ?? 0 for w in who]
+    let got = bleeg.alike(x, size, number_of, q.o.permutations.to_u64(), q.o.seed) catch {
+        bleeg.Bad.TooFew => fail Wrong { why: "a pattern needs three channels or more" },
+        bleeg.Bad.Flat => fail Wrong { why: "in one of the tables all channels are the same, so it has no pattern" },
+        e => fail wrong(e),
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("table,person,other table,other person,same person,r\n")
+    for i in 0..n {
+        for j in i + 1..n { out.push_str("${cell(q.first[i])},${cell(who[i])},${cell(q.first[j])},${cell(who[j])},${if who[i] == who[j] { "yes" } else { "no" }},${got.r[i * n + j]}\n") }
+    }
+    save(a[1], std.bytes.Bytes.into_vec(move out))?
+    tell("$n patterns of $size channels; r is 1 for the same shape and 0 for none in common")
+    tell("same person: mean r ${two_digits(got.within)}, from ${got.several} with several; different people: ${two_digits(got.between)}")
+    if !got.p.is_nan() { tell("p = ${got.p}, from ${q.o.permutations.to_u64()} ways to deal the tables out to the people at random") }
+}
+
+/// With two digits, or a dash for nothing.
+priv fn two_digits(v: f64) -> str {
+    if v.is_nan() { return "-" }
+    let n = (v.abs() * 100.0).round().to_u64()
+    "${if v < 0.0 && n > 0 { "-" } else { "" }}${n / 100}.${n / 10 % 10}${n % 10}"
+}

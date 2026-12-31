@@ -1,0 +1,115 @@
+namespace bleeg
+
+// How alike the patterns of several recordings are, within one person and between people.
+
+pub struct Alike {
+    /// Pearson's r of every pattern with every other, rows × rows.
+    pub r: Vec<f64>
+    /// The mean r of two patterns of one person, every person with several counting the same. NaN when nobody has several.
+    pub within: f64
+    /// The mean r of two patterns of different people, every two people counting the same. NaN for one person.
+    pub between: f64
+    /// How often patterns dealt out to the people at random are as much more alike within than between.
+    pub p: f64
+    /// How many have several patterns.
+    pub several: u64
+}
+
+/// Within and between, for one way to deal the rows out. `who` holds numbers below `people`.
+priv fn halves(r: [f64], who: Vec<u64>, people: u64) -> (f64, f64) {
+    let n = who.len()
+    let sum: Vec<f64> = Vec.filled(people * people, 0.0)
+    let many: Vec<f64> = Vec.filled(people * people, 0.0)
+    for i in 0..n {
+        for j in i + 1..n {
+            let k = std.num.min(who[i], who[j]) * people + std.num.max(who[i], who[j])
+            sum[k] += r[i * n + j]
+            many[k] += 1.0
+        }
+    }
+    let same = 0.0f64
+    let sames = 0.0f64
+    let other = 0.0f64
+    let others = 0.0f64
+    for a in 0..people {
+        for b in a..people {
+            let k = a * people + b
+            if many[k] == 0.0 { continue }
+            if a == b {
+                same += sum[k] / many[k]
+                sames += 1.0
+            } else {
+                other += sum[k] / many[k]
+                others += 1.0
+            }
+        }
+    }
+    (same / sames, other / others)
+}
+
+/// Compare patterns of `size` values, one row after the other; `who` tells for every row whose it is. Only the shape counts:
+/// r leaves out how strong a pattern is and what all its values share.
+pub fn alike(x: [f64], size: u64, who: [u64], shuffles: u64, seed: u64) -> Alike fails { Bad } {
+    let n = who.len()
+    if size == 0 || x.len() != n * size { fail Bad.BadShape }
+    if size < 3 || n < 2 { fail Bad.TooFew }
+    let z: Vec<f64> = []
+    for i in 0..n {
+        let mean = 0.0f64
+        for k in 0..size { mean += x[i * size + k] / size.to_f64() }
+        let long = 0.0f64
+        let most = 0.0f64
+        for k in 0..size {
+            let v = x[i * size + k]
+            long += (v - mean) * (v - mean)
+            most = std.num.max(most, v.abs())
+        }
+        // Equal values leave a rest of rounding.
+        if !long.is_finite() || long.sqrt() <= most * 0.000000000001 { fail Bad.Flat }
+        for k in 0..size { z.push((x[i * size + k] - mean) / long.sqrt()) }
+    }
+    let r: Vec<f64> = Vec.filled(n * n, 1.0)
+    for i in 0..n {
+        for j in i + 1..n {
+            let sum = 0.0f64
+            for k in 0..size { sum += z[i * size + k] * z[j * size + k] }
+            r[i * n + j] = sum
+            r[j * n + i] = sum
+        }
+    }
+    // Number the people from 0.
+    let seen: Vec<u64> = []
+    let mine: Vec<u64> = []
+    for w in who {
+        let k = seen.find_index { s => s == w } ?? seen.len()
+        if k == seen.len() { seen.push(w) }
+        mine.push(k)
+    }
+    let several: u64 = 0
+    for k in 0..seen.len() {
+        let rows: u64 = 0
+        for m in mine {
+            if m == k { rows += 1 }
+        }
+        if rows > 1 { several += 1 }
+    }
+    let (within, between) = halves(r, mine, seen.len())
+    let p = 0.0f64 / 0.0
+    if several > 0 && seen.len() > 1 && shuffles > 0 {
+        let reached = 1.0f64
+        let drawn: u64 = 0
+        for _ in 0..shuffles {
+            for i in 0..n {
+                let j = i + std.rand.splitmix_word(seed, drawn) % (n - i)
+                drawn += 1
+                let w = mine[i]
+                mine[i] = mine[j]
+                mine[j] = w
+            }
+            let (a, b) = halves(r, mine, seen.len())
+            if a - b >= within - between - 0.000000000001 { reached += 1.0 }
+        }
+        p = reached / (shuffles.to_f64() + 1.0)
+    }
+    Alike { r, within, between, p, several }
+}

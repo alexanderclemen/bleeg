@@ -201,4 +201,21 @@ for want, *a in (("two people or more", "p1.csv"), ("both sides", *ps, "--agains
                  ("not every table has the channel Cz", *bs, "--column", "alpha (µV²)", "--channels", "Cz"), ("isn't a table from average or bands", "days.csv", "fits.csv"), ("group doesn't know --low", *ps, "--low", 1)):
     says(want, "group", "o", *a)
 says("group needs a name", "group", "--window", "0:0.1", *ps)
+# Patterns alike within people: two people whose patterns are opposite.
+def pattern(name, values, channels=("Fz", "Cz", "Pz", "O1")):
+    with open(name, "w") as f: f.write("channel,alpha (µV²)\n" + "".join(f"{c},{v}\n" for c, v in zip(channels, values)))
+pattern("a1.csv", (1, 10, 100, 1000)); pattern("a2.csv", (2000, 200, 20, 2), ("O1", "Pz", "Cz", "Fz"))
+pattern("a3.csv", (1000, 100, 10, 1)); pattern("a4.csv", (10, 1000, 100, 10000)); pattern("even.csv", (5, 5, 5, 5))
+A, COLUMN = ("a1.csv", "a2.csv", "a3.csv"), ("--column", "alpha (µV²)")
+says("same person: mean r 1.00, from 1 with several; different people: -1.00", "alike", "r.csv", *A, "--people", "1,1,2", *COLUMN, code=0)
+g = table("r.csv")
+check("r of every two tables", [r[:5] for r in g[1:]] == [["a1.csv", "1", "a2.csv", "1", "yes"], ["a1.csv", "1", "a3.csv", "2", "no"], ["a2.csv", "1", "a3.csv", "2", "no"]] and all(abs(float(r[5]) - v) < 1e-9 for r, v in zip(g[1:], (1, -1, -1))), g)
+says("different people: 0.80", "alike", "r.csv", "a1.csv", "a4.csv", "--people", "1,2", *COLUMN, code=0)
+says("different people: -0.80", "alike", "r.csv", "a3.csv", "a4.csv", "--people", "1,2", *COLUMN, "--against", "even.csv", "even.csv", code=0)
+for want, *a in (("3 tables and 2 names", *A, "--people", "1,1", *COLUMN), ("3 tables and 0 names", *A, *COLUMN), ("two tables or more", "a1.csv", "--people", "1", *COLUMN), ("named twice", "a1.csv", "a1.csv", "--people", "1,1", *COLUMN),
+                 ("one for each", *A, "--people", "1,1,2", *COLUMN, "--against", "even.csv"), ("no pattern", "a1.csv", "even.csv", "--people", "1,2", *COLUMN), ("three channels or more", *A, "--people", "1,1,2", *COLUMN, "--channels", "Fz,Cz"),
+                 ("say with --column", *A, "--people", "1,1,2"), ("tables of bands", "p1.csv", "p2.csv", "--people", "1,2", *COLUMN), ("alike doesn't know --low", *A, "--low", 1)):
+    says(want, "alike", "o", *a)
+says("the name of the result comes first", "alike", *A, "--people", "1,2", *COLUMN)
+says("alike needs a name", "alike", "--people", "1,2", *A)
 sys.exit(bad > 0)

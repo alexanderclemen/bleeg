@@ -3,7 +3,7 @@ namespace bleeg_cli
 // Tests over people: one table of `average` or `bands` per person.
 
 /// What one person's table holds: channels × moments, or one value per channel.
-priv struct Person {
+struct Person {
     /// With their units.
     names: Vec<str>
     /// Seconds from the event; empty for a table of bands.
@@ -11,7 +11,7 @@ priv struct Person {
     data: Vec<f64>
 }
 
-priv struct Asked {
+struct Asked {
     /// Tables of the first and of the second list.
     first: Vec<str> = []
     second: Vec<str> = []
@@ -58,7 +58,7 @@ priv fn person(path: str, t: Vec<Vec<str>>, event: str, q: Asked) -> Person fail
     out
 }
 
-priv fn people(paths: Vec<str>, event: str, q: Asked) -> Vec<Person> needs { std.sys.Fs } fails { Wrong } {
+fn people(paths: Vec<str>, event: str, q: Asked) -> Vec<Person> needs { std.sys.Fs } fails { Wrong } {
     let out: Vec<Person> = []
     for p in paths {
         length(p)?
@@ -71,10 +71,10 @@ priv fn people(paths: Vec<str>, event: str, q: Asked) -> Vec<Person> needs { std
 }
 
 /// "O1" of "O1 (µV)".
-priv fn bare(name: str) -> str { unit_of(name).0 }
+fn bare(name: str) -> str { unit_of(name).0 }
 
 /// The channels that everyone has, or those of --channels.
-priv fn shared_by(all: Vec<Person>, o: Options) -> Vec<str> needs { std.sys.Stdio } fails { Wrong } {
+fn shared_by(all: Vec<Person>, o: Options) -> Vec<str> needs { std.sys.Stdio } fails { Wrong } {
     let names = all[0].names.clone()
     if o.channels.len() > 0 {
         names = []
@@ -96,7 +96,7 @@ priv fn shared_by(all: Vec<Person>, o: Options) -> Vec<str> needs { std.sys.Stdi
 }
 
 /// People × channels × moments.
-priv fn stacked(all: Vec<Person>, names: Vec<str>, q: Asked) -> Vec<f64> fails { Wrong } {
+fn stacked(all: Vec<Person>, names: Vec<str>, q: Asked) -> Vec<f64> fails { Wrong } {
     if all.len() == 0 { return [] }
     let n = std.num.max(all[0].times.len(), 1)
     let out: Vec<f64> = []

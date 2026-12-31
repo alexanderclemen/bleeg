@@ -20,6 +20,7 @@ each function are the reference.
 | `stats.blood`, `effect.blood`, `anova.blood` | `t_test`, `fdr`, `cluster_test`; `effects`; `anova`, `anova_clusters` |
 | `measures.blood` | many measures of a long recording at once: `measure`, `measure_names` |
 | `tangents.blood` | a line against its own past and its rhythms against each other: `tangents` |
+| `alike.blood` | how alike patterns are within people and between them: `alike` |
 | `forecast.blood` | whether measures foretell seizures, and how good a forecast is: `foretell`, `score_forecast` |
 | `ica.blood` | independent components: `ica` |
 | `places.blood`, `topography.blood` | electrode places, `neighbours`, and maps of the head: `topography` |
@@ -67,6 +68,16 @@ bleeg group result.csv patients-*.csv --against others-*.csv --separate --events
 
 A row holds the mean difference with its 95 % interval, d, g, t and p, and in how many people it is above 0. The p isn't corrected for the number of rows; `--clusters` takes care of
 that. Choose the window first here too. [Example](../examples/README.md#a-test-over-people)
+
+`alike OUT TABLE TABLE ... --people 1,1,2,2` tells how alike the patterns over the head are, within one person and between people, such as those of several seizures. It takes tables of
+`bands`, one per recording or stretch of time, and `--against` the tables of a calm time to look at the change:
+
+```
+bleeg alike result.csv seizure-*.csv --against calm-*.csv --people 1,1,1,2,2,2 --column "alpha (µV²)"
+```
+
+It works in dB, and r is 1 for the same shape and 0 for none in common, however strong the two are. The table has a row for every two recordings; the means and p are shown on the terminal. For p the recordings are
+dealt out to the people at random, 1000 times or `--permutations`.
 
 `ica FILE OUT.csv` writes the components with their maps, `ica FILE OUT.edf --remove blinks` a copy without them. A copy keeps its format,
 so its name has to end like the original's: `.edf` or `.bdf`. `map` draws the tables of `bands`, `average` and `ica`.
