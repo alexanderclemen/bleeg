@@ -1,0 +1,357 @@
+namespace bleeg
+
+// Sleep stages. Every half minute of the night is described by numbers from its spectrum, and a small network that has
+// learned from nights scored by experts says how likely each stage is.
+
+/// Seconds that get one stage.
+pub const EPOCH: f64 = 30.0
+/// Seconds of the pieces in which an epoch is looked at; each begins two seconds after the last.
+pub const LOOK: f64 = 4.0
+
+const FINE_BANDS: [f64; 13] = [0.5, 1.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 20.0, 25.0, 30.0]
+/// Delta, theta, alpha, spindles and beta as runs of the fine bands.
+const WIDE_BANDS: [(u64, u64); 5] = [(0, 3), (3, 5), (5, 7), (7, 9), (9, 12)]
+/// Numbers for each epoch of a line.
+pub const SLEEP_NUMBERS: u64 = 27
+
+/// Describe one epoch of a line by the pieces `from` up to `to` of its waves.
+pub fn Waves.sleep_numbers(w: Waves, line: u64, from: u64, to: u64) -> Vec<f64> {
+    let step = w.rate / w.size.to_f64()
+    let scale = 2.0 / (w.rate * 0.375 * w.size.to_f64())
+    let edges: Vec<(u64, u64)> = [w.band(FINE_BANDS[b], FINE_BANDS[b + 1]) for b in 0..12]
+    let total: Vec<f64> = Vec.filled(12, 0.0)
+    // Of the wide bands: the sum of the logarithms, of their squares, and the largest.
+    let sum: Vec<f64> = Vec.filled(5, 0.0)
+    let squares: Vec<f64> = Vec.filled(5, 0.0)
+    let largest: Vec<f64> = Vec.filled(5, -100.0)
+    let speed = 0.0
+    let all = 0.0
+    for p in from..to {
+        let one: Vec<f64> = Vec.filled(12, 0.0)
+        for b in 0..12 {
+            for k in edges[b].0..edges[b].1 {
+                let re = w.re[line][p * w.bins + k].to_f64()
+                let im = w.im[line][p * w.bins + k].to_f64()
+                let v = (re * re + im * im) * scale * step
+                one[b] += v
+                let hz = (w.first + k).to_f64() * step
+                speed += v * hz * hz
+            }
+            total[b] += one[b]
+            all += one[b]
+        }
+        for g in 0..5 {
+            let v = 0.0
+            for b in WIDE_BANDS[g].0..WIDE_BANDS[g].1 { v += one[b] }
+            let l = (v + 0.0001).ln()
+            sum[g] += l
+            squares[g] += l * l
+            largest[g] = std.f64.max(largest[g], l)
+        }
+    }
+    let n = (to - from).to_f64()
+    let out: Vec<f64> = [((t + 0.0001) / (all + 0.0001)).ln() for t in total]
+    out.push((all / n + 0.0001).ln())
+    out.push(0.5 * ((speed + 0.0001) / (all + 0.0001)).ln())
+    for g in 0..5 { out.push(largest[g] - sum[g] / n) }
+    for g in 0..5 { out.push(std.f64.max(squares[g] / n - sum[g] / n * (sum[g] / n), 0.0).sqrt()) }
+    // Slow against fast, slow against middle, and spindles against what lies around them.
+    out.push(sum[0] / n - sum[4] / n)
+    out.push(sum[1] / n - sum[2] / n)
+    out.push(sum[3] / n - 0.5 * (sum[2] + sum[4]) / n)
+    out
+}
+
+/// Inputs of the network for one line: its numbers against the rest of the night, the same smoothed over a few minutes
+/// and over a quarter of an hour, and those that don't depend on how strong a recorder shows things as they are.
+pub const SLEEP_INPUTS: u64 = 112
+
+/// The value below which this share lies, between two neighbours in proportion.
+priv fn share_of(sorted: Vec<f64>, share: f64) -> f64 {
+    if sorted.len() == 0 { return 0.0 }
+    let at = share * (sorted.len() - 1).to_f64()
+    let a = at.floor().to_u64()
+    let b = std.num.min(a + 1, sorted.len() - 1)
+    sorted[a] + (sorted[b] - sorted[a]) * (at - a.to_f64())
+}
+
+/// Epochs × `SLEEP_INPUTS`. An epoch without numbers counts as an ordinary one, but not for its neighbours.
+pub fn sleep_inputs(x: Vec<Option<Vec<f64>>>) -> Vec<f32> {
+    let n = x.len()
+    let out: Vec<f32> = Vec.filled(n * SLEEP_INPUTS, 0.0)
+    let known: Vec<bool> = [v.is_some() for v in x]
+    for q in 0..SLEEP_NUMBERS {
+        let one: Vec<f64> = []
+        for v in x { one.push(if v is .Some(a) { a[q] } else { 0.0 }) }
+        let sorted: Vec<f64> = [one[i] for i in 0..n if known[i]]
+        sorted.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+        let middle = share_of(sorted, 0.5)
+        let wide = std.f64.max(share_of(sorted, 0.9) - share_of(sorted, 0.1), 0.05)
+        let z: Vec<f64> = [if known[i] { std.f64.clamp(2.0 * (one[i] - middle) / wide, -4.0, 4.0) } else { 0.0 } for i in 0..n]
+        for i in 0..n { out[i * SLEEP_INPUTS + q] = z[i].to_f32() }
+        for (reach, to) in [(7u64, SLEEP_NUMBERS), (2, 2 * SLEEP_NUMBERS)] {
+            for i in 0..n {
+                let sum = 0.0
+                let weight = 0.0
+                for k in std.num.max(i, reach) - reach..std.num.min(i + reach + 1, n) {
+                    if !known[k] { continue }
+                    let far = if k > i { k - i } else { i - k }
+                    let w = 1.0 - far.to_f64() / (reach + 1).to_f64()
+                    sum += w * z[k]
+                    weight += w
+                }
+                if weight > 0.0 { out[i * SLEEP_INPUTS + to + q] = (sum / weight).to_f32() }
+            }
+        }
+        // The 13th number is the strength.
+        if q == 12 { continue }
+        let to = 3 * SLEEP_NUMBERS + (if q > 12 { q - 1 } else { q })
+        for i in 0..n { out[i * SLEEP_INPUTS + to] = (if known[i] { one[i] } else { middle }).to_f32() }
+    }
+    out
+}
+
+/// A network with one hidden layer. The brain, the eyes and the chin have weights of their own, and any of the last two may be missing.
+pub struct Sleeper {
+    pub hidden: u64
+    /// Three parts × hidden × inputs.
+    pub weights: Vec<f32>
+    /// What each part adds to every hidden unit whatever its inputs are.
+    pub shifts: Vec<f32>
+    pub bias: Vec<f32>
+    /// Stages × hidden.
+    pub ends: Vec<f32>
+    pub end_bias: Vec<f32>
+}
+
+/// Wake, N1, N2, N3 and REM.
+pub const STAGES: [str; 5] = ["W", "N1", "N2", "N3", "R"]
+
+@overflow(wrap)
+pub fn weighed(w: [f32], at: u64, x: [f32], from: u64) -> f32 {
+    let a = std.simd.f32x8.splat(0.0)
+    let i: u64 = 0
+    while i < SLEEP_INPUTS {
+        a = a + std.simd.f32x8.load_slice(w, at + i) * std.simd.f32x8.load_slice(x, from + i)
+        i += 8
+    }
+    std.simd.f32x8.reduce_add(a)
+}
+
+/// How likely each stage is, epochs × 5; the mean over the lines of the brain. `eyes` and `chin` may be empty.
+pub fn Sleeper.stages(s: Sleeper, brain: Vec<Vec<f32>>, eyes: Vec<f32>, chin: Vec<f32>) -> Vec<f64> {
+    if brain.len() == 0 { return [] }
+    let n = brain[0].len() / SLEEP_INPUTS
+    let out: Vec<f64> = Vec.filled(n * 5, 0.0)
+    for x in brain {
+        for i in 0..n {
+            let up: Vec<f64> = []
+            for h in 0..s.hidden {
+                let v = s.bias[h] + s.shifts[h] + weighed(s.weights, h * SLEEP_INPUTS, x, i * SLEEP_INPUTS)
+                if eyes.len() > 0 { v += s.shifts[s.hidden + h] + weighed(s.weights, (s.hidden + h) * SLEEP_INPUTS, eyes, i * SLEEP_INPUTS) }
+                if chin.len() > 0 { v += s.shifts[2 * s.hidden + h] + weighed(s.weights, (2 * s.hidden + h) * SLEEP_INPUTS, chin, i * SLEEP_INPUTS) }
+                up.push(std.f64.max(v.to_f64(), 0.0))
+            }
+            let ends: Vec<f64> = []
+            for q in 0..5 {
+                let v = s.end_bias[q].to_f64()
+                for h in 0..s.hidden { v += s.ends[q * s.hidden + h].to_f64() * up[h] }
+                ends.push(v)
+            }
+            let p = chances(ends)
+            for q in 0..5 { out[i * 5 + q] += p[q] / brain.len().to_f64() }
+        }
+    }
+    out
+}
+
+/// Numbers as parts of 1, each e times as large for every 1 more.
+pub fn chances(v: Vec<f64>) -> Vec<f64> {
+    let top = std.f64.NEG_INFINITY
+    for x in v { top = std.f64.max(top, x) }
+    let e: Vec<f64> = [(x - top).exp() for x in v]
+    let sum = 0.0
+    for x in e { sum += x }
+    [x / sum for x in e]
+}
+
+/// The network as it was taught.
+pub fn sleeper() -> Sleeper {
+    Sleeper { hidden: SLEEP_HIDDEN, weights: unpacked_numbers(SLEEP_WEIGHTS), shifts: unpacked_numbers(SLEEP_SHIFTS), bias: unpacked_numbers(SLEEP_BIAS), ends: unpacked_numbers(SLEEP_ENDS), end_bias: unpacked_numbers(SLEEP_END_BIAS) }
+}
+
+priv fn unpacked_numbers(from: (f64, str)) -> Vec<f32> {
+    let (top, text) = from.clone()
+    let d = std.enc.base64_decode_vec(text, .Standard) ?? []
+    [((d[2 * i].to_u32() + 256 * d[2 * i + 1].to_u32()).to_u16().to_i16().to_f64() / 32767.0 * top).to_f32() for i in 0..d.len() / 2]
+}
+
+/// Lines that show a night: up to six of the brain, the eyes and the chin.
+pub struct NightLines {
+    pub brain: Vec<Trace>
+    pub eyes: Option<Trace>
+    pub chin: Option<Trace>
+}
+
+/// "C3" for "EEG C3-A2" and for "PSG_C3".
+priv fn site_in(label: str) -> str {
+    let s = std.text.ascii_upper_str(short_name(label)).split("-")[0].trim().clone()
+    for i in 0..s.len() {
+        let k = s.len() - 1 - i
+        if s.byte(k) == '_' || s.byte(k) == ' ' { return s[k + 1..s.len()].clone() }
+    }
+    s
+}
+
+/// The lines that sleep is scored from, by their names. An electrode without a reference of its own is set against the ear of the
+/// other side when the recording has both and `plain` is false.
+pub fn Recording.night_lines(r: Recording, plain: bool) -> NightLines {
+    let out = NightLines { brain: [], eyes: .None, chin: .None }
+    let ears = r.ears()
+    for want in ["C4", "C3", "F4", "F3", "O2", "O1", "CZ", "FPZ", "FZ", "PZ", "OZ"] {
+        if out.brain.len() == 6 { break }
+        for i in 0..r.channels.len() {
+            let c = r.channels[i].clone()
+            if !(c.kind is .Scalp | .Bipolar) || c.bad || site_in(c.label) != want { continue }
+            if out.brain.len() > 0 && r.channels[out.brain[0].plus.to_u64()].count != c.count { continue }
+            let alone = !(c.kind is .Bipolar) && !c.label.contains("-")
+            let left = want.ends_with("1") || want.ends_with("3")
+            let minus = if alone && !plain && ears.len() == 2 && r.channels[ears[0].to_u64()].count == c.count { if left { ears[1] } else { ears[0] } } else { NOTHING }
+            out.brain.push(Trace { plus: i.to_u32(), minus: minus })
+            break
+        }
+    }
+    if out.brain.len() == 0 {
+        for i in 0..r.channels.len() {
+            if r.channels[i].kind is .Scalp && !r.channels[i].bad && out.brain.len() < 6 && r.channels[i].count == r.channels[if out.brain.len() > 0 { out.brain[0].plus.to_u64() } else { i }].count { out.brain.push(Trace { plus: i.to_u32() }) }
+        }
+    }
+    let eyes: Vec<u32> = []
+    // On a net of numbered electrodes E1 is no eye.
+    let net = r.find("E3").is_some()
+    for i in 0..r.channels.len() {
+        let s = std.text.ascii_upper_str(r.channels[i].label)
+        let site = site_in(s)
+        if !(r.channels[i].kind is .Volts | .Scalp | .Bipolar) || r.channels[i].bad { continue }
+        if s.contains("EOG") || (site == "E1" || site == "E2") && !net || site == "LOC" || site == "ROC" { eyes.push(i.to_u32()) }
+        if out.chin is .None && (s.contains("CHIN") || s.contains("EMG") && !["LEG", "TIB", "LAT", "RAT", "PLM", "ARM", "FDS"].any({ x => s.contains(x) })) && r.rate(i) >= 64.0 { out.chin = .Some(Trace { plus: i.to_u32() }) }
+    }
+    if eyes.len() > 1 && r.channels[eyes[0].to_u64()].count == r.channels[eyes[1].to_u64()].count { out.eyes = .Some(Trace { plus: eyes[0], minus: eyes[1] }) } else if eyes.len() > 0 { out.eyes = .Some(Trace { plus: eyes[0] }) }
+    if out.eyes is .Some(t) && r.rate(t.plus.to_u64()) < 64.0 { out.eyes = .None }
+    out
+}
+
+/// What a night was like, in epochs.
+pub struct NightSum {
+    /// Of W, N1, N2, N3 and REM.
+    pub count: Vec<u64>
+    /// From the start to sleep that lasts, and from there to the first REM. Single epochs are too often mistaken to count as the beginning.
+    pub asleep: Option<u64> = .None
+    pub dreaming: Option<u64> = .None
+    /// Awake after that and before the last sleep.
+    pub awake: u64 = 0
+}
+
+pub fn night_sum(stages: Vec<Option<u64>>) -> NightSum {
+    let s = NightSum { count: [0, 0, 0, 0, 0] }
+    let between: u64 = 0
+    for i in 0..stages.len() {
+        let .Some(q) = stages[i] else { continue }
+        s.count[q] += 1
+        if s.asleep is .None && q > 0 {
+            // Nine of the ten epochs that begin here are sleep.
+            let ahead = [k for k in i..std.num.min(i + 10, stages.len()) if (stages[k] ?? 0) > 0].len()
+            if ahead >= 9 {
+                s.asleep = .Some(i)
+                between = 0
+            }
+        }
+        if q == 0 {
+            between += 1
+            continue
+        }
+        if s.asleep.is_some() { s.awake += between }
+        between = 0
+        if q == 4 && s.dreaming is .None && s.asleep is .Some(from) { s.dreaming = .Some(i - from) }
+    }
+    s
+}
+
+/// The course of the night as an SVG picture: the stages as steps, REM thick, and below how sure each is. `start` is the time of day in seconds.
+pub fn hypnogram(stages: Vec<Option<u64>>, chance: Vec<f64>, start: Option<f64>, title: str) -> str {
+    let n = stages.len()
+    let left = 52.0
+    let wide = 1000.0
+    let inner = wide - left - 16.0
+    let top = 34.0
+    let row = 30.0
+    let under = top + 5.0 * row + 14.0
+    let sure = 46.0
+    // From the top: wake, REM, N1, N2, N3.
+    let place: Vec<f64> = [0.0, 2.0, 3.0, 4.0, 1.0]
+    let o = std.bytes.Bytes.with_capacity(32768)
+    o.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1000\" height=\"${px(under + sure + 30.0)}\" font-family=\"sans-serif\" font-size=\"12\" fill=\"#1b1e23\"><rect width=\"100%\" height=\"100%\" fill=\"#fff\"/>\n<text x=\"${px(left)}\" y=\"19\" font-size=\"14\">${escaped(title)}</text>\n")
+    for q in 0..5 {
+        let y = top + (place[q] + 0.5) * row
+        o.push_str("<path d=\"M${px(left)} ${px(y)}h${px(inner)}\" stroke=\"#e3e6ea\"/><text x=\"${px(left - 8.0)}\" y=\"${px(y + 4.0)}\" text-anchor=\"end\">${if q == 0 { "Wake" } else if q == 4 { "REM" } else { STAGES[q] }}</text>\n")
+    }
+    let each = inner / std.num.max(n, 1).to_f64()
+    let line = std.bytes.Bytes.new()
+    let rem = std.bytes.Bytes.new()
+    let last: Option<u64> = .None
+    for i in 0..n {
+        let x = left + i.to_f64() * each
+        if stages[i] is .Some(q) {
+            let y = top + (place[q] + 0.5) * row
+            if last is .None { line.push_str("M${px(x)} ${px(y)}") } else if last != stages[i] { line.push_str("H${px(x)}V${px(y)}") }
+            if i + 1 == n || stages[i + 1] is .None { line.push_str("H${px(x + each)}") }
+            if q == 4 { rem.push_str("M${px(x)} ${px(y)}h${px(each + 0.3)}") }
+        }
+        last = stages[i]
+    }
+    o.push_str("<path d=\"${line.to_str() ?? ""}\" fill=\"none\" stroke=\"#1b1e23\" stroke-width=\"1.2\"/><path d=\"${rem.to_str() ?? ""}\" fill=\"none\" stroke=\"#b2182b\" stroke-width=\"5\"/>\n")
+    o.push_str("<path d=\"M${px(left)} ${px(under + sure)}")
+    for i in 0..n {
+        let v = if stages[i] is .Some(q) { chance[i * 5 + q] } else { 0.0 }
+        o.push_str("L${px(left + (i.to_f64() + 0.5) * each)} ${px(under + sure * (1.0 - v))}")
+    }
+    o.push_str("L${px(left + inner)} ${px(under + sure)}Z\" fill=\"#a9c1de\"/><path d=\"M${px(left)} ${px(under)}h${px(inner)}M${px(left)} ${px(under + sure)}h${px(inner)}\" stroke=\"#e3e6ea\"/><g text-anchor=\"end\"><text x=\"${px(left - 8.0)}\" y=\"${px(under + 5.0)}\">sure</text><text x=\"${px(left - 8.0)}\" y=\"${px(under + sure + 4.0)}\">0 %</text></g>\n<g text-anchor=\"middle\">")
+    let long = n.to_f64() * EPOCH
+    let step = if long > 57600.0 { 7200.0 } else if long > 7200.0 { 3600.0 } else { 600.0 }
+    let from = start ?? 0.0
+    let t = (from / step).ceil() * step
+    while t <= from + long {
+        let x = left + (t - from) / std.f64.max(long, 1.0) * inner
+        let day = (t / 60.0).round().to_u64() % (if start.is_some() { 1440 } else { 1000000 })
+        o.push_str("<path d=\"M${px(x)} ${px(under + sure)}v4\" stroke=\"#1b1e23\"/><text x=\"${px(x)}\" y=\"${px(under + sure + 18.0)}\">${day / 60}:${two(day % 60)}</text>")
+        t += step
+    }
+    o.push_str("</g>\n</svg>\n")
+    o.to_str() ?? ""
+}
+
+/// The stages as an EDF+ file that holds nothing but annotations, one for each stretch of a stage, with the names that scoring programs use.
+pub fn stages_edf(stages: Vec<Option<u64>>, from: f64, date: str, time: str) -> Vec<u8> {
+    let t = std.bytes.Bytes.new()
+    t.push_str("+0")
+    t.push_bytes([20, 20, 0])
+    let i: u64 = 0
+    while i < stages.len() {
+        let end = i + 1
+        while end < stages.len() && stages[end] == stages[i] { end += 1 }
+        if stages[i] is .Some(q) {
+            t.push_str("+${from + i.to_f64() * EPOCH}")
+            t.push_byte(21)
+            t.push_str("${(end - i).to_f64() * EPOCH}")
+            t.push_byte(20)
+            t.push_str("Sleep stage ${STAGES[q]}")
+            t.push_bytes([20, 0])
+        }
+        i = end
+    }
+    if t.len() % 2 == 1 { t.push_byte(0) }
+    let b = std.bytes.Bytes.new()
+    for (s, n) in [("0", 8u64), ("X X X X", 80), ("Startdate X X X X", 80), (if date.len() == 8 { date.clone() } else { "01.01.85" }, 8), (if time.len() == 8 { time.clone() } else { "00.00.00" }, 8), ("512", 8), ("EDF+C", 44), ("1", 8), ("${from + stages.len().to_f64() * EPOCH}", 8), ("1", 4), ("EDF Annotations", 16), ("", 80), ("", 8), ("-1", 8), ("1", 8), ("-32768", 8), ("32767", 8), ("", 80), ("${t.len() / 2}", 8), ("", 32)] { put(mut b, s, n) }
+    b.push_bytes(t.view_of())
+    std.bytes.Bytes.into_vec(move b)
+}

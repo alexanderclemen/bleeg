@@ -25,6 +25,7 @@ each function are the reference.
 | `forecast.blood` | whether measures foretell seizures, and how good a forecast is: `foretell`, `score_forecast` |
 | `ica.blood` | independent components: `ica` |
 | `links.blood` | which channels go together: `waves`, `Waves.row` with the squared wPLI, the coherence and its delayed part, `luck`, and the picture `nets` |
+| `sleep.blood`, `sleep_weights.blood` | stages of sleep: `Recording.night_lines`, `Waves.sleep_numbers`, `sleep_inputs`, `sleeper().stages`, `hypnogram`, `stages_edf` |
 | `timefreq.blood` | all frequencies over time with Morlet wavelets, and the picture of them: `Grid.measure`, `Grid.decibels`, `Grid.page` |
 | `repair.blood` | bad electrodes: `signs` and `odd_ones` find them, `Recording.mend` and `Recording.repair` make them up |
 | `places.blood`, `topography.blood` | electrode places, `neighbours`, and maps of the head: `topography` |
@@ -100,6 +101,22 @@ bleeg timefreq task.edf hands.svg --events T1,T2 --before 1 --after 3 --channels
 It lays Morlet wavelets of five cycles (`--cycles`) on the signal, from 2 to 45 Hz (`--frequencies`). They need signal on both sides, 1.6 s at 2 Hz. Epochs without it are left out, and moments too close to an end or a pause stay white, or empty in the table.
 Around events the power is averaged over the epochs first and then set against the time before the event, or `--baseline A:B`. Without events, and without `--baseline`, the map shows the power itself in dB of 1 µV² per Hz.
 `--mean` averages the decibels of all chosen channels. The colours end at the 99th percentile, unless you set `--limit`. A map tells nothing about chance: `compare --power 8:12` tests one band.
+
+`sleep` gives every half minute of a night its stage: wake, N1, N2, N3 or REM.
+
+```
+bleeg sleep night.edf stages.svg                                              # a picture
+bleeg sleep night.edf stages.csv --channels C4-M1,C3-M2 --eog E1,E2 --emg Chin  # a table with how likely each stage is
+bleeg sleep night.edf stages.edf                                              # annotations, which other commands take:
+bleeg bands night.edf bands.csv --each-note --notes stages.edf
+```
+
+![The course of a night: wake, REM, N1, N2 and N3 as steps](sleep.svg)
+
+*Patient 1 of the [Haaglanden Medisch Centrum sleep staging database](https://physionet.org/content/hmc-sleep-staging/), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).*
+
+It takes up to six electrodes of the head (one is enough), the eyes and the chin, and says which it chose. Give it the whole night, because each half minute is judged against the rest. A small network that learned from 209 nights scored by
+experts does that. On 150 other nights it agreed with the experts on 78 to 85 % of the half minutes, [about as much as other programs](COMPARED.md#sleep). Experts agree with each other on about 83 %. N1 is mistaken most of the time.
 
 `connect` shows which channels go together in each band: a head with a line for every pair that does, or a table with a row for every pair.
 
@@ -206,4 +223,4 @@ pytest python/tests                          # the Python package, after pip ins
 
 The viewer's tests need `playwright-core` and a Chromium, and the outside checks need Python; they say how at the top:
 [`js/test/viewer.test.mjs`](../js/test/viewer.test.mjs), and the `compare_*.py` in
-[`tests`](../tests). `compare_forecast.py` sets `measures`, `foretell` and `score` against the Python package, and `compare_gallery.py` the [worked examples](../examples/gallery/README.md) against MNE. `compare_links.py` sets `connect` against MNE-Connectivity and looks for connections where there are none. `compare_timefreq.py` sets `timefreq` against MNE's wavelets. `compare_repair.py` sets `repair` against MNE and plants faults in recordings. Whole questions on public recordings, answered by MNE and by bleeg, are in [`demos`](../demos).
+[`tests`](../tests). `compare_forecast.py` sets `measures`, `foretell` and `score` against the Python package, and `compare_gallery.py` the [worked examples](../examples/gallery/README.md) against MNE. `sleep_nights.py` fetches the nights from which `sleep` learned and those on which it is judged; `build/tools learn` and `build/tools judge` do the rest. `compare_links.py` sets `connect` against MNE-Connectivity and looks for connections where there are none. `compare_timefreq.py` sets `timefreq` against MNE's wavelets. `compare_repair.py` sets `repair` against MNE and plants faults in recordings. Whole questions on public recordings, answered by MNE and by bleeg, are in [`demos`](../demos).

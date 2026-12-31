@@ -38,6 +38,20 @@ BrainVision files, up to 24 MB of each. On 30 December 2026 these were 338 datas
 Both refuse the other 15: in 14 the BrainVision header names a data file that was renamed since, and one BDF header is damaged. The first run, before some fixes,
 found that bleeg refused files with an empty channel and left the electrodes of numbered caps out of the average reference.
 
+### Sleep
+
+How often `bleeg sleep` and the experts give a half minute the same stage. None of these people were among the 209 nights that it learned from, and of the third set it has seen no night at all: other electrodes, another recorder and older rules of scoring. Experts agree with each other on about 83 % ([Rosenberg and Van Hout 2013](https://doi.org/10.5664/jcsm.2350)).
+The middle night of each set, and Cohen's kappa:
+
+| Nights | One to six electrodes | with the eyes | with eyes and chin |
+|---|---|---|---|
+| 38 patients of a sleep clinic ([HMC](https://physionet.org/content/hmc-sleep-staging/), CC BY 4.0) | 77 %, 0.65 | 80 %, 0.72 | 82 %, 0.74 |
+| 35 nights at home ([BOAS](https://openneuro.org/datasets/ds005555), CC0; three experts) | 81 %, 0.68 | 84 %, 0.71 | 85 %, 0.73 |
+| 77 nights ([Sleep-EDF](https://physionet.org/content/sleep-edfx/), ODC-BY 1.0; Fpz-Cz and Pz-Oz) | 74 %, 0.63 | 78 %, 0.69 | |
+
+[YASA](https://github.com/raphaelvallat/yasa) 0.8, a much used program that learned from other nights than these, had 79 % on 16 of the Sleep-EDF nights, on which bleeg had 79 % as well, and 74 % on 19 of the HMC nights with one electrode, eyes and chin, on which bleeg had 84 %, but
+bleeg knows that clinic. Of N1 it finds a quarter to a third, and in the home nights only 40 % of N3 when it sees the eyes too.
+
 **On EEGLAB files:** of one `.set` file from each of 152 OpenNeuro datasets, bleeg reads all but four on 31 December 2026: three name a `.fdt` file that isn't there under that name, and one is cut off.
 Four that MNE stumbles over are among those it reads. For most of them only the header was compared, because their samples are large.
 
@@ -128,6 +142,7 @@ Repeat it with [`bench/compare.py`](../bench/compare.py). EDFbrowser and EEGLAB 
 | Regression, threshold-free clusters (TFCE) | no | yes | no | no |
 | Maps of the head | yes | yes | no | no |
 | Connections between electrodes | yes, three measures with a test | yes, many more, in MNE-Connectivity | no | no |
+| Stages of sleep | yes | in YASA | no | no |
 | Time-frequency maps | yes, Morlet wavelets | yes, more methods | no | no |
 | Connectivity, decoding | no | yes, partly in sister packages | no | no |
 | Source localisation | no | yes | no | no |
@@ -174,6 +189,9 @@ noise to be symmetric. In 1000 maps of noise it gave 4.6 % false alarms, three g
 
 **Connections.** They are between electrodes and not between places in the brain. A muscle or a loose electrode with a rhythm of its own can make many of them, above all beyond 20 Hz, so clean first. The reference matters: a
 single electrode as reference is part of every channel. Two sources with a steady delay that both reach many electrodes give many lines, not one. Around events the response itself is part of what channels share.
+
+**Sleep.** It learned from adults only; children sleep differently, and so do mice. A short nap or half a night is judged worse, because there is less to compare with. Medicines, epilepsy and
+damage to the brain can change the waves that it looks for. It is no replacement for an expert, least of all for a diagnosis.
 
 **ICA.** Without an EOG channel, sideways eye movements are mostly missed. Blinks can be split over several components, and then some stay. Look at the
 maps before you remove anything. Only blinks and heartbeats are proposed. The fit uses data above 1 Hz and the removal applies to everything, so slow drifts change too.

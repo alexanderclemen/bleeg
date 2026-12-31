@@ -29,7 +29,7 @@ pub struct Waves {
 
 /// For pieces of `size` samples, which `segment` gives, and frequencies from `low` up to but without `high`.
 pub fn waves(lines: u64, rate: f64, size: u64, low: f64, high: f64) -> Waves fails { Bad } {
-    if lines < 2 || size < 4 || size % 2 != 0 || !(rate > 0.0) { fail .BadShape }
+    if lines == 0 || size < 4 || size % 2 != 0 || !(rate > 0.0) { fail .BadShape }
     let step = rate / size.to_f64()
     let first = std.num.max((low / step - 0.000001).ceil().to_u64(), 1)
     let end = std.num.min((high / step - 0.000001).ceil().to_u64(), size / 2)

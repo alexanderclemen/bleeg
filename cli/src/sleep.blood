@@ -1,0 +1,144 @@
+namespace bleeg_cli
+
+// Stages of sleep: a table, a picture, or an EDF+ file with annotations.
+
+/// The numbers of every epoch of these lines, or nothing where a pause or the end leaves too little of it.
+priv fn night(path: str, r: bleeg.Recording, m: bleeg.Montage, o: Options, epochs: u64) -> Vec<Vec<Option<Vec<f64>>>> needs { std.sys.Fs, std.tasks.Tasks } fails { Wrong } {
+    let c = m.traces[0].plus.to_u64()
+    let rate = r.rate(c)
+    let size = bleeg.segment(rate, bleeg.LOOK)
+    let out: Vec<Vec<Option<Vec<f64>>>> = [[] for _ in m.traces]
+    let runs = r.runs(c)
+    let at: u64 = 0
+    while at < epochs {
+        let to = std.num.min(at + 20, epochs)
+        let a = o.from + at.to_f64() * bleeg.EPOCH
+        let b = std.f64.min(o.from + to.to_f64() * bleeg.EPOCH, r.seconds())
+        let x = values(path, r, m, a, b, o.look)?
+        let first = r.sample_at(c, a).to_i64()
+        let w = bleeg.waves(m.traces.len(), rate, size, 0.5, 30.0) catch { e => fail wrong(e) }
+        let starts: Vec<u64> = []
+        let parts: Vec<(u64, u64)> = []
+        for e in at..to {
+            let from = starts.len()
+            for k in 0..14u64 {
+                let s = r.sample_at(c, o.from + e.to_f64() * bleeg.EPOCH + 2.0 * k.to_f64()).to_i64()
+                if s >= first && (s - first).to_u64() + size <= x[0].len() && runs.any({ q => s >= q.0 && s + size.to_i64() <= q.1 }) { starts.push((s - first).to_u64()) }
+            }
+            parts.push((from, starts.len()))
+        }
+        w.add(x, starts) catch { e => fail wrong(e) }
+        for (from, end) in parts {
+            for l in 0..m.traces.len() { out[l].push(if end - from >= 7 { .Some(w.sleep_numbers(l, from, end)) } else { .None }) }
+        }
+        at = to
+    }
+    out
+}
+
+/// One line named with --eog or --emg; two are taken as their difference.
+priv fn body_line(r: bleeg.Recording, s: str, option: str) -> Option<bleeg.Trace> fails { Wrong } {
+    if s == "none" { return .None }
+    let p = s.split(",")
+    let a = r.find_trace(p[0]) ?? fail Wrong { why: "no channel called ${p[0].trim()}" }
+    if p.len() > 1 {
+        let b = r.find_trace(p[1]) ?? fail Wrong { why: "no channel called ${p[1].trim()}" }
+        if p.len() > 2 || a.minus != bleeg.NOTHING || b.minus != bleeg.NOTHING || r.channels[a.plus.to_u64()].count != r.channels[b.plus.to_u64()].count { fail Wrong { why: "$option takes one channel or two of the same sample rate" } }
+        a.minus = b.plus
+    }
+    if r.rate(a.plus.to_u64()) < 64.0 { fail Wrong { why: "${p[0].trim()} has too few samples per second; it takes 64" } }
+    .Some(a)
+}
+
+priv fn spoken(epochs: u64) -> str {
+    let m = (epochs.to_f64() * bleeg.EPOCH / 60.0).round().to_u64()
+    if m >= 60 { "${m / 60} h ${m % 60} min" } else { "$m min" }
+}
+
+priv fn part(n: u64, of: u64) -> str { "${(100.0 * n.to_f64() / of.to_f64()).round().to_u64()} %" }
+
+fn sleep(path: str, to: str, file: Opened, m: bleeg.Montage, o: Options) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let r = file.r.clone()
+    let name = std.text.ascii_lower_str(to)
+    let end = if o.seconds > 0.0 { std.f64.min(o.from + o.seconds, r.seconds()) } else { r.seconds() }
+    let epochs = ((end - o.from) / bleeg.EPOCH + 0.001).floor().to_u64()
+    if epochs < 40 { fail Wrong { why: "sleep stages need the night around them; this is less than 20 minutes" } }
+    if name.ends_with(".edf") && r.pauses.len() > 0 { fail Wrong { why: "the times of an interrupted recording can't be told in such a file; write a table (.csv) instead" } }
+    let lines = r.night_lines(o.reference.len() > 0)
+    if o.channels.len() > 0 || o.montage.len() > 0 { lines.brain = [bleeg.Trace { plus: t.plus, minus: t.minus } for t in m.traces] }
+    let gone = bad(r, o)?
+    lines.brain = lines.brain.filter { t => !gone.contains(t.plus) && !gone.contains(t.minus) }
+    if o.eog.len() > 0 { lines.eyes = body_line(r, o.eog, "--eog")? }
+    if o.emg.len() > 0 { lines.chin = body_line(r, o.emg, "--emg")? }
+    if lines.brain.len() == 0 || !lines.brain.all({ t => r.trace_kind(t) is .Scalp | .Bipolar | .Volts }) { fail Wrong { why: "sleep stages need electrodes on the head; choose some with --channels, such as C4-M1,C3-M2" } }
+    let c = lines.brain[0].plus.to_u64()
+    if lines.brain.any({ t => r.channels[t.plus.to_u64()].count != r.channels[c].count }) { fail Wrong { why: "these channels have different sample rates; choose some of one rate with --channels" } }
+    if r.rate(c) < 64.0 { fail Wrong { why: "sleep stages need 64 samples per second or more, and this has ${r.rate(c)}" } }
+    // Against the reference if one was named, but the eyes and the chin always as they are.
+    let head = bleeg.Montage { traces: lines.brain.clone(), average: m.average, refs: m.refs.clone() }
+    let brain = night(path, r, head, o, epochs)?
+    let eyes: Vec<Option<Vec<f64>>> = []
+    let chin: Vec<Option<Vec<f64>>> = []
+    if lines.eyes is .Some(t) { eyes = night(path, r, bleeg.Montage { traces: [t] }, o, epochs)?[0].clone() }
+    if lines.chin is .Some(t) { chin = night(path, r, bleeg.Montage { traces: [t] }, o, epochs)?[0].clone() }
+
+    if o.numbers {
+        let out = std.bytes.Bytes.new()
+        let all: Vec<(str, str, Vec<Option<Vec<f64>>>)> = [(r.trace_name(lines.brain[i]), "brain", brain[i].clone()) for i in 0..brain.len()]
+        if lines.eyes is .Some(t) { all.push((r.trace_name(t), "eyes", eyes.clone())) }
+        if lines.chin is .Some(t) { all.push((r.trace_name(t), "chin", chin.clone())) }
+        for (channel, what, x) in all {
+            for e in 0..x.len() {
+                out.push_str("${cell(channel)},$what,$e,-1")
+                if x[e] is .Some(v) {
+                    for q in v { out.push_str(",${bleeg.brief(q)}") }
+                }
+                out.push_str("\n")
+            }
+        }
+        save(to, std.bytes.Bytes.into_vec(move out))?
+        return
+    }
+
+    let p = bleeg.sleeper().stages([bleeg.sleep_inputs(x) for x in brain], if eyes.len() > 0 { bleeg.sleep_inputs(eyes) } else { [] }, if chin.len() > 0 { bleeg.sleep_inputs(chin) } else { [] })
+    let stages: Vec<Option<u64>> = []
+    for e in 0..epochs {
+        let best: u64 = 0
+        for q in 1..5u64 {
+            if p[e * 5 + q] > p[e * 5 + best] { best = q }
+        }
+        stages.push(if brain.any({ x => x[e].is_some() }) { .Some(best) } else { .None })
+    }
+    let used = std.text.join([r.trace_name(t) for t in lines.brain], ", ")
+    tell("Judged by $used; eyes: ${if lines.eyes is .Some(t) { r.trace_name(t) } else { "none" }}; chin: ${if lines.chin is .Some(t) { r.trace_name(t) } else { "none" }}")
+    if lines.eyes is .None { tell("Without a channel of the eyes, N1 and REM are often mistaken; name one with --eog if there is any") }
+    let s = bleeg.night_sum(stages)
+    let slept = s.count[1] + s.count[2] + s.count[3] + s.count[4]
+    let known = slept + s.count[0]
+    if slept == 0 { tell("No sleep was found") } else {
+        tell("Slept ${spoken(slept)} of ${spoken(known)} (${part(slept, known)})${if s.asleep is .Some(a) { ", for good after ${spoken(a)}, awake for ${spoken(s.awake)} in between" } else { ", never for five minutes" }}")
+        tell("N1 ${part(s.count[1], slept)}, N2 ${part(s.count[2], slept)}, N3 ${part(s.count[3], slept)}, REM ${part(s.count[4], slept)}${if s.dreaming is .Some(d) { ", REM first ${spoken(d)} after falling asleep" } else { "" }}")
+    }
+    if name.ends_with(".edf") {
+        save(to, bleeg.stages_edf(stages, o.from, r.date, r.time))?
+        return
+    }
+    if name.ends_with(".svg") {
+        let clock = r.time.split(".")
+        let start: Option<f64> = if clock.len() == 3 { .Some((std.num.parse_f64(clock[0]) ?? 0.0) * 3600.0 + (std.num.parse_f64(clock[1]) ?? 0.0) * 60.0 + (std.num.parse_f64(clock[2]) ?? 0.0) + o.from) } else { .None }
+        save(to, std.bytes.of_str(bleeg.hypnogram(stages, p, start, "Stages of sleep, judged by $used${if lines.eyes is .Some(_) { ", the eyes" } else { "" }}${if lines.chin is .Some(_) { ", the chin" } else { "" }}")))?
+        return
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("from,to,stage,W,N1,N2,N3,R\n")
+    for e in 0..epochs {
+        let a = o.from + e.to_f64() * bleeg.EPOCH
+        out.push_str("$a,${a + bleeg.EPOCH},")
+        if stages[e] is .Some(q) {
+            out.push_str(bleeg.STAGES[q])
+            for k in 0..5 { out.push_str(",${(1000.0 * p[e * 5 + k]).round() / 1000.0}") }
+        } else { out.push_str(",,,,,") }
+        out.push_str("\n")
+    }
+    save(to, std.bytes.Bytes.into_vec(move out))?
+}

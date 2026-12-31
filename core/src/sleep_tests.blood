@@ -1,0 +1,75 @@
+namespace bleeg
+
+test "what a night was like" {
+    let w: Option<u64> = .Some(0)
+    let night: Vec<Option<u64>> = [w, .Some(4), w, w]
+    for _ in 0..20 { night.push(.Some(2)) }
+    for _ in 0..3 { night.push(w) }
+    night.push(.None)
+    for _ in 0..5 { night.push(.Some(4)) }
+    for _ in 0..7 { night.push(w) }
+    let s = night_sum(night)
+    assert(s.count == [13, 0, 20, 0, 6] && s.awake == 3)
+    // A single epoch of REM while lying awake isn't the beginning.
+    assert((s.asleep ?? 99) == 4 && (s.dreaming ?? 99) == 24)
+    assert(night_sum([w, w]).asleep is .None)
+}
+
+test "stages written as annotations read the same" {
+    let stages: Vec<Option<u64>> = [.Some(0), .Some(0), .Some(2), .None, .Some(4)]
+    let d = stages_edf(stages, 60.0, "24.12.25", "23.05.00")
+    let r = parse(d[0..512], d.len())?
+    let n = r.notes(d[512..d.len()], false)
+    assert([a.text.clone() for a in n] == ["Sleep stage W", "Sleep stage N2", "Sleep stage R"])
+    assert([a.at for a in n] == [60.0, 120.0, 180.0] && n[0].lasts == 60.0 && r.time == "23.05.00")
+}
+
+test "a strange epoch is told from the rest of the night, and a missing one from nothing" {
+    let random: u64 = 3
+    let x: Vec<Option<Vec<f64>>> = [.Some([random_unit(mut random) for _ in 0..SLEEP_NUMBERS]) for _ in 0..60]
+    x[30] = .Some(Vec.filled(SLEEP_NUMBERS, 50.0))
+    x[10] = .None
+    let v = sleep_inputs(x)
+    assert(v.len() == 60 * SLEEP_INPUTS && v[30 * SLEEP_INPUTS] == 4.0f32 && v[10 * SLEEP_INPUTS] == 0.0f32)
+    assert(v[31 * SLEEP_INPUTS + SLEEP_NUMBERS] > v[36 * SLEEP_INPUTS + SLEEP_NUMBERS])
+    assert(v.all({ a => a.to_f64().is_finite() }))
+}
+
+test "the network tells slow waves from fast ones, and its chances add up" {
+    // Half a night of large slow waves, half of small fast ones with alpha.
+    let rate = 100.0
+    let random: u64 = 5
+    let x: Vec<f64> = []
+    for i in 0..60 * 3000 {
+        let t = i.to_f64() / rate
+        let slow = 60.0 * (std.f64.TAU * 0.9 * t).sin() + 25.0 * (std.f64.TAU * 1.7 * t).sin()
+        let fast = 14.0 * (std.f64.TAU * 10.0 * t).sin() + 10.0 * (std.f64.TAU * 21.0 * t).sin()
+        x.push((if t < 900.0 { slow } else { fast }) + 12.0 * (random_unit(mut random) - 0.5))
+    }
+    let w = waves(1, rate, segment(rate, LOOK), 0.5, 30.0)?
+    w.add([x], [i * 200 for i in 0..60 * 15 - 2])?
+    let night: Vec<Option<Vec<f64>>> = [.Some(w.sleep_numbers(0, 15 * e, std.num.min(15 * e + 14, 898))) for e in 0..60]
+    let p = sleeper().stages([sleep_inputs(night)], [], [])
+    for e in 0..60 {
+        let sum = p[e * 5] + p[e * 5 + 1] + p[e * 5 + 2] + p[e * 5 + 3] + p[e * 5 + 4]
+        assert((sum - 1.0).abs() < 0.000001)
+    }
+    // Waves so even are in no real night, so only the direction is sure.
+    assert(p[10 * 5 + 3] > 4.0 * p[50 * 5 + 3] && p[50 * 5] > 0.4)
+}
+
+test "channels of the night are found by their names" {
+    let r = Recording { family: .Edf, format: .Int16, layout: .Records, header: 0, records: 10, span: 1.0, size: 512, short: false, date: "", time: "", channels: [] }
+    for (l, k) in [("EEG C3", Kind.Scalp), ("EEG C4", .Scalp), ("A1", .Volts), ("A2", .Volts), ("LOC", .Volts), ("ROC", .Volts), ("EMG Leg", .Volts), ("EMG Chin", .Volts)] { r.channels.push(Channel { label: l.clone(), kind: k, unit: "µV", filters: "", count: 256, at: 0, gain: 1.0, offset: 0.0 }) }
+    let n = r.night_lines(false)
+    assert([r.trace_name(t) for t in n.brain] == ["C4-A1", "C3-A2"])
+    assert(n.eyes.is_some())
+    assert(site_in("ROC") == "ROC")
+    assert((n.eyes ?? Trace { plus: 0 }).minus == 5 && (n.chin ?? Trace { plus: 0 }).plus == 7)
+    assert(r.night_lines(true).brain[0].minus == NOTHING)
+}
+
+test "the picture of a night" {
+    let s = hypnogram([.Some(0), .Some(4), .None, .Some(3)], Vec.filled(20, 0.5), .Some(82800.0), "a <night>")
+    assert(s.contains("a &lt;night&gt;") && s.contains("23:00") && s.contains("REM"))
+}

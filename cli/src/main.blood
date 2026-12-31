@@ -39,6 +39,8 @@ Tables are written as CSV and pictures as SVG. Every table has a line of names o
                                annotations (--events); a picture (.svg) or a table (.csv)
   connect FILE OUT [options]   which channels go together in each band, beyond luck and beyond what spreads through the head:
                                a picture (.svg) or a table with a row for every pair (.csv)
+  sleep FILE OUT [options]     stages of sleep for every half minute of a night: a table (.csv), a picture (.svg) or
+                               annotations (.edf) that --notes takes. No replacement for an expert
   measures FILE OUT [options]  what a long recording does over time: 58 measures of each channel and 57 of all together, for
                                one piece after another. A run that stopped goes on where it was when you repeat it
   foretell TABLE OUT --seizures TABLE [options]
@@ -108,6 +110,8 @@ Options for connect, which also takes --bands, --during, --each-note, --notes an
   --measure WHAT               wpli: does one follow the other at a steady delay (weighted phase lag index, squared and without
                                bias); imcoh: coherence with a delay; coh: any coherence, also what only spreads through the head
   --permutations N, --seed N   how often to turn pieces around in time to see what luck does (1000)
+Options for sleep, which picks its channels by their names unless --channels names those of the head:
+  --eog A,B, --emg A           channels of the eyes and the chin, or none
 Options for trials and effect:
   --window A:B,C:D             seconds from the event over which to take the mean, both ends included
 Options for compare:
@@ -149,7 +153,7 @@ Options for map:
 
 priv fn known(cmd: str) -> bool {
     match cmd {
-        "info" | "notes" | "csv" | "svg" | "clean" | "spectrum" | "bands" | "average" | "epochs" | "map" | "compare" | "trials" | "effect" | "ica" | "sample" | "measures" | "foretell" | "score" | "group" | "alike" | "repair" | "timefreq" | "connect" => true,
+        "info" | "notes" | "csv" | "svg" | "clean" | "spectrum" | "bands" | "average" | "epochs" | "map" | "compare" | "trials" | "effect" | "ica" | "sample" | "measures" | "foretell" | "score" | "group" | "alike" | "repair" | "timefreq" | "connect" | "sleep" => true,
         _ => false,
     }
 }
@@ -279,6 +283,8 @@ struct Options {
     limit: f64 = 0.0
     size: u64 = 0
     measure: str = ""
+    emg: str = ""
+    numbers: bool = false
 }
 
 fn number(a: Vec<str>, i: u64) -> f64 fails { Wrong } {
@@ -379,6 +385,8 @@ priv fn options(cmd: str, a: Vec<str>, from: u64) -> Options fails { Wrong } {
             o.pairs = true
         } else if maps && k == "--mean" {
             o.mean = true
+        } else if cmd == "sleep" && k == "--numbers" {
+            o.numbers = true
         } else if ica && k == "--heartbeat" {
             o.heartbeat = true
         } else {
@@ -450,6 +458,8 @@ priv fn options(cmd: str, a: Vec<str>, from: u64) -> Options fails { Wrong } {
                 let seed = number(a, i)?
                 if seed > 9007199254740991.0 || seed != seed.floor() { fail Wrong { why: "--seed has to be a whole number" } }
                 o.seed = seed.to_u64()
+            } else if cmd == "sleep" && (k == "--eog" || k == "--emg") {
+                if k == "--eog" { o.eog = word(a, i)? } else { o.emg = word(a, i)? }
             } else if ica && (k == "--eog" || k == "--ecg" || k == "--remove") {
                 if k == "--eog" {
                     o.eog = word(a, i)?
@@ -529,7 +539,7 @@ priv fn choose(r: bleeg.Recording, o: Options, volts: bool) -> Vec<bleeg.Trace> 
 }
 
 /// The channels of --bad.
-priv fn bad(r: bleeg.Recording, o: Options) -> Vec<u32> fails { Wrong } {
+fn bad(r: bleeg.Recording, o: Options) -> Vec<u32> fails { Wrong } {
     let out: Vec<u32> = []
     if o.bad.len() == 0 { return out }
     for name in o.bad.split(",") {
@@ -677,14 +687,15 @@ priv fn run(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fa
     let power = cmd == "spectrum" || cmd == "bands"
     let windowed = cmd == "trials" || cmd == "effect"
     let cuts = cmd == "average" || cmd == "epochs" || cmd == "compare" || windowed
-    let writes = cmd == "measures" || cmd == "csv" || cmd == "svg" || cmd == "clean" || cmd == "ica" || cmd == "repair" || cmd == "timefreq" || cmd == "connect" || power || cuts
+    let writes = cmd == "measures" || cmd == "csv" || cmd == "svg" || cmd == "clean" || cmd == "ica" || cmd == "repair" || cmd == "timefreq" || cmd == "connect" || cmd == "sleep" || power || cuts
     if !writes && cmd != "info" && cmd != "notes" { fail Wrong { why: "no command called $cmd" } }
     if a[1].starts_with("--") { fail Wrong { why: "the recording comes first: bleeg $cmd FILE${if writes { " OUT [options]" } else { "" }}" } }
     if writes && (a.len() < 3 || a[2].starts_with("--")) { fail Wrong { why: "$cmd needs a name for the result, right after the recording" } }
     if !writes && a.len() > 2 { fail Wrong { why: "$cmd doesn't know ${a[2]}" } }
     if writes && a[1] == a[2] { fail Wrong { why: "the result can't replace the recording itself" } }
-    if writes { fitting(a[2], cmd == "svg" || cmd == "timefreq" || cmd == "connect")? }
+    if writes { fitting(a[2], cmd == "svg" || cmd == "timefreq" || cmd == "connect" || cmd == "sleep")? }
     if (cmd == "timefreq" || cmd == "connect") && !std.text.ascii_lower_str(a[2]).ends_with(".svg") && !std.text.ascii_lower_str(a[2]).ends_with(".csv") { fail Wrong { why: "the name of the result has to end in .svg for a picture or in .csv for a table" } }
+    if cmd == "sleep" && !([".svg", ".csv", ".edf"].any({ e => std.text.ascii_lower_str(a[2]).ends_with(e) })) { fail Wrong { why: "the name of the result has to end in .csv for a table, in .svg for a picture or in .edf for annotations" } }
     // Cleaning needs no times, so it also works when they make no sense.
     let file = if cmd == "clean" { opened(a[1])? } else { settled(a[1])? }
     let r = file.r.clone()
@@ -723,7 +734,7 @@ priv fn run(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fa
         save(a[2], move d)?
         return
     }
-    let m = montage(r, o, power || cuts || cmd == "ica" || cmd == "timefreq" || cmd == "connect" || cmd == "measures", cmd == "measures")?
+    let m = montage(r, o, power || cuts || cmd == "ica" || cmd == "timefreq" || cmd == "connect" || cmd == "sleep" || cmd == "measures", cmd == "measures")?
     if m.traces.len() == 0 { fail Wrong { why: if r.channels.any({ c => !(c.kind is .Notes) }) { "no channel of this file says that it is a voltage; choose some with --channels" } else { "this file has no signals" } } }
     // A high pass at or above half the sample rate would do nothing, although nothing should be left.
     let slow = m.traces.filter { t => o.look.low > 0.0 && o.look.low >= r.rate(t.plus.to_u64()) / 2.0 }
@@ -732,6 +743,10 @@ priv fn run(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fa
     if o.from >= r.seconds() { fail Wrong { why: "the recording is only ${bleeg.clock(r.seconds())} long" } }
     if cmd == "measures" {
         measures(a[1], a[2], file, m, o)?
+        return
+    }
+    if cmd == "sleep" {
+        sleep(a[1], a[2], file, m, o)?
         return
     }
     if cmd == "connect" {

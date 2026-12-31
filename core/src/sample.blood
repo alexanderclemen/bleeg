@@ -11,7 +11,7 @@ const SAMPLE_RATE: u64 = 256
 const SAMPLE_SECONDS: u64 = 120
 const NOTE_BYTES: u64 = 64
 
-priv fn put(mut b: std.bytes.Bytes, s: str, width: u64) {
+fn put(mut b: std.bytes.Bytes, s: str, width: u64) {
     b.push_str(s)
     for _ in s.len()..width { b.push_byte(' ') }
 }

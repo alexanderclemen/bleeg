@@ -1,0 +1,328 @@
+namespace bleeg_tools
+
+// Teaches the network of `bleeg sleep` from nights that experts scored, and counts how often it agrees with experts on other nights.
+// tests/sleep_nights.py fetches the nights. One CSV file for each: the channel, what it shows (brain, eyes or chin), the epoch, its stage from 0 to 4 or -1, and its numbers.
+
+struct Night {
+    name: str
+    stages: Vec<i64>
+    brain: Vec<Vec<f32>>
+    eyes: Vec<f32>
+    chin: Vec<f32>
+}
+
+priv fn night_from(path: str, name: str) -> Night needs { std.sys.Fs } fails { Wrong } {
+    let n = Night { name: name.clone(), stages: [], brain: [], eyes: [], chin: [] }
+    let channel = ""
+    let kind = ""
+    let rows: Vec<Option<Vec<f64>>> = []
+    let stages: Vec<i64> = []
+    let lines = read(path)?.split("\n")
+    lines.push("end,,,")
+    for l in lines {
+        if l.len() == 0 { continue }
+        let p = l.split(",")
+        if p[0] != channel {
+            if rows.len() > 0 {
+                let x = bleeg.sleep_inputs(rows)
+                match kind {
+                    "brain" => n.brain.push(move x),
+                    "eyes" => { n.eyes = move x },
+                    _ => { n.chin = move x },
+                }
+                n.stages = stages.clone()
+            }
+            rows.clear()
+            stages.clear()
+            channel = p[0].clone()
+            kind = p[1].clone()
+        }
+        if l == "end,,," { break }
+        stages.push(std.num.parse_i64(p[3]) ?? -1)
+        rows.push(if p.len() == 4 + bleeg.SLEEP_NUMBERS { .Some([std.num.parse_f64(v) ?? 0.0 for v in p[4..p.len()]]) } else { .None })
+    }
+    n
+}
+
+priv fn nights(folder: str) -> Vec<Night> needs { std.sys.Fs, std.tasks.Tasks } fails { Wrong } {
+    let names: Vec<str> = [e.name.clone() for e in std.sys.Fs.list(folder) catch { _ => fail Wrong { why: "could not read $folder" } } if e.name.ends_with(".csv")]
+    names.sort()
+    let texts: Vec<Night> = []
+    let got = std.tasks.par_map_dynamic(names, 1, { n => try night_from("$folder/$n", n[0..n.len() - 4].clone()) })
+    for g in move got {
+        match move g {
+            .Ok(n) => texts.push(move n),
+            .Err(e) => fail e,
+        }
+    }
+    texts
+}
+
+const HIDDEN: u64 = 64
+const ROUNDS: u64 = 16
+const BATCH: u64 = 512
+const PARTS: u64 = 3
+
+/// Every number that is learned, in one row: weights, bias, ends, end_bias.
+priv fn all_numbers() -> u64 { PARTS * HIDDEN * bleeg.SLEEP_INPUTS + HIDDEN + 5 * HIDDEN + 5 }
+
+struct Seen {
+    night: u64
+    epoch: u64
+    seed: u64
+}
+
+/// The slope of the error for these epochs, added up, and last the error itself.
+@overflow(wrap)
+priv fn slopes(all: Vec<Night>, w: Vec<f32>, middle: Vec<f32>, by: Vec<f32>, some: [Seen]) -> Vec<f32> {
+    let wide = bleeg.SLEEP_INPUTS
+    let n = all_numbers()
+    let out: Vec<f32> = Vec.filled(n + 1, 0.0)
+    let bias = PARTS * HIDDEN * wide
+    let ends = bias + HIDDEN
+    let end_bias = ends + 5 * HIDDEN
+    let x: Vec<f32> = Vec.filled(PARTS * wide, 0.0)
+    for s in some {
+        let seed = s.seed
+        let night = all[s.night]
+        let line = (bleeg.random_unit(mut seed) * night.brain.len().to_f64()).to_u64()
+        let there: Vec<bool> = [true, night.eyes.len() > 0 && bleeg.random_unit(mut seed) > 0.4, night.chin.len() > 0 && bleeg.random_unit(mut seed) > 0.4]
+        for p in 0..PARTS {
+            if !there[p] { continue }
+            for i in 0..wide {
+                let v = match p {
+                    0 => night.brain[line][s.epoch * wide + i],
+                    1 => night.eyes[s.epoch * wide + i],
+                    _ => night.chin[s.epoch * wide + i],
+                }
+                // A little noise, so that no single number becomes too important.
+                x[p * wide + i] = (v - middle[p * wide + i]) * by[p * wide + i] + (0.35 * (bleeg.random_unit(mut seed) - 0.5)).to_f32()
+            }
+        }
+        let up: Vec<f32> = Vec.filled(HIDDEN, 0.0)
+        for h in 0..HIDDEN {
+            // Three in ten units rest.
+            if bleeg.random_unit(mut seed) < 0.3 { continue }
+            let v = w[bias + h]
+            for p in 0..PARTS {
+                if there[p] { v += bleeg.weighed(w, (p * HIDDEN + h) * wide, x, p * wide) }
+            }
+            if v > 0.0 { up[h] = v / 0.7 }
+        }
+        let last: Vec<f64> = []
+        for q in 0..5 {
+            let v = w[end_bias + q]
+            for h in 0..HIDDEN { v += w[ends + q * HIDDEN + h] * up[h] }
+            last.push(v.to_f64())
+        }
+        let p = bleeg.chances(last)
+        let stage = night.stages[s.epoch].to_u64()
+        out[n] += (0.0 - (p[stage] + 0.000000001).ln()).to_f32()
+        let back: Vec<f32> = Vec.filled(HIDDEN, 0.0)
+        for q in 0..5 {
+            // Experts err as well, so nothing is quite sure.
+            let d = (p[q] - (if q == stage { 0.96 } else { 0.01 })).to_f32()
+            out[end_bias + q] += d
+            for h in 0..HIDDEN {
+                out[ends + q * HIDDEN + h] += d * up[h]
+                back[h] += d * w[ends + q * HIDDEN + h]
+            }
+        }
+        for h in 0..HIDDEN {
+            if up[h] == 0.0 { continue }
+            let d = back[h] / 0.7
+            out[bias + h] += d
+            let by8 = std.simd.f32x8.splat(d)
+            for p in 0..PARTS {
+                if !there[p] { continue }
+                let at = (p * HIDDEN + h) * wide
+                let i: u64 = 0
+                while i < wide {
+                    std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(out, at + i) + by8 * std.simd.f32x8.load_slice(x, p * wide + i), mut out, at + i)
+                    i += 8
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn shuffled(mut x: Vec<(u64, u64)>, mut seed: u64) {
+    let i = x.len()
+    while i > 1 {
+        i -= 1
+        let j = (bleeg.random_unit(mut seed) * (i + 1).to_f64()).to_u64()
+        let a = x[i]
+        x[i] = x[j]
+        x[j] = a
+    }
+}
+
+fn learn(folder: str, to: str) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let all = nights(folder)?
+    let wide = bleeg.SLEEP_INPUTS
+    let list: Vec<(u64, u64)> = []
+    for n in 0..all.len() {
+        for e in 0..all[n].stages.len() {
+            if all[n].stages[e] >= 0 && all[n].brain.len() > 0 { list.push((n, e)) }
+        }
+    }
+    if list.len() < BATCH { fail Wrong { why: "too few scored epochs in $folder" } }
+    std.sys.Stdio.write_out("${all.len()} nights, ${list.len()} epochs\n") catch { _ => {} }
+
+    // Middle and spread of every input.
+    let middle: Vec<f32> = Vec.filled(PARTS * wide, 0.0)
+    let by: Vec<f32> = Vec.filled(PARTS * wide, 0.0)
+    for p in 0..PARTS {
+        let sum: Vec<f64> = Vec.filled(wide, 0.0)
+        let squares: Vec<f64> = Vec.filled(wide, 0.0)
+        let count = 0.0
+        for n in all {
+            let x: Vec<Vec<f32>> = if p == 0 { n.brain.clone() } else if p == 1 { Vec.filled(1, n.eyes.clone()) } else { Vec.filled(1, n.chin.clone()) }
+            for l in x {
+                for i in 0..l.len() {
+                    let v = l[i].to_f64()
+                    sum[i % wide] += v
+                    squares[i % wide] += v * v
+                }
+                count += (l.len() / wide).to_f64()
+            }
+        }
+        for i in 0..wide {
+            let m = sum[i] / std.f64.max(count, 1.0)
+            let spread = std.f64.max(squares[i] / std.f64.max(count, 1.0) - m * m, 0.0).sqrt()
+            middle[p * wide + i] = m.to_f32()
+            by[p * wide + i] = (if spread > 0.000001 { 1.0 / spread } else { 0.0 }).to_f32()
+        }
+    }
+
+    let seed: u64 = 1
+    let size = all_numbers()
+    let bias = PARTS * HIDDEN * wide
+    let w: Vec<f32> = Vec.filled(size, 0.0)
+    for i in 0..bias { w[i] = (0.12 * (bleeg.random_unit(mut seed) - 0.5)).to_f32() }
+    for i in bias + HIDDEN..size - 5 { w[i] = (0.4 * (bleeg.random_unit(mut seed) - 0.5)).to_f32() }
+    // Adam with weights that fade a little (Loshchilov and Hutter 2019).
+    let first: Vec<f32> = Vec.filled(size, 0.0)
+    let second: Vec<f32> = Vec.filled(size, 0.0)
+    let steps = ROUNDS * (list.len() / BATCH)
+    let step: u64 = 0
+    let (keep1, keep2): (f64, f64) = (1.0, 1.0)
+    for round in 0..ROUNDS {
+        shuffled(mut list, mut seed)
+        let error = 0.0
+        let at: u64 = 0
+        while at + BATCH <= list.len() {
+            let some: Vec<Seen> = [Seen { night: list[at + k].0, epoch: list[at + k].1, seed: seed + 7919 * (step * BATCH + k) } for k in 0..BATCH]
+            let parts: Vec<u64> = [0, 1, 2, 3]
+            let got = std.tasks.par_map_dynamic(parts, 1, { k => slopes(all, w, middle, by, some[k * BATCH / 4..(k + 1) * BATCH / 4]) })
+            step += 1
+            // Faster until a quarter of the way, then slower and slower.
+            let t = step.to_f64() / steps.to_f64()
+            let speed = 0.004 * (if t < 0.25 { 0.04 + 0.96 * (0.5 - 0.5 * (std.f64.PI * t / 0.25).cos()) } else { 0.5 + 0.5 * (std.f64.PI * (t - 0.25) / 0.75).cos() })
+            keep1 *= 0.9
+            keep2 *= 0.999
+            let rate = (speed * (1.0 - keep2).sqrt() / (1.0 - keep1)).to_f32()
+            let fade = (1.0 - speed * 0.02).to_f32()
+            for i in 0..size {
+                let g = (got[0][i] + got[1][i] + got[2][i] + got[3][i]) / BATCH.to_f32()
+                first[i] = 0.9f32 * first[i] + 0.1f32 * g
+                second[i] = 0.999f32 * second[i] + 0.001f32 * g * g
+                w[i] = w[i] * fade - rate * first[i] / (second[i].sqrt() + 0.00000001f32)
+            }
+            for g in got { error += g[size].to_f64() }
+            at += BATCH
+        }
+        std.sys.Stdio.write_out("round ${round + 1}: error ${bleeg.brief(error / at.to_f64())}\n") catch { _ => {} }
+    }
+
+    // The middles and spreads go into the weights.
+    let s = bleeg.Sleeper { hidden: HIDDEN, weights: [], shifts: Vec.filled(PARTS * HIDDEN, 0.0), bias: w[bias..bias + HIDDEN].to_vec(), ends: w[bias + HIDDEN..size - 5].to_vec(), end_bias: w[size - 5..size].to_vec() }
+    for p in 0..PARTS {
+        for h in 0..HIDDEN {
+            for i in 0..wide {
+                let v = w[(p * HIDDEN + h) * wide + i] * by[p * wide + i]
+                s.weights.push(v)
+                s.shifts[p * HIDDEN + h] -= v * middle[p * wide + i]
+            }
+        }
+    }
+    let o = "namespace bleeg\n\n// Written by `tools learn`. What the network of sleep.blood has learned: 16 bits for each number, as base64, and how large the largest is.\n\nconst SLEEP_HIDDEN: u64 = $HIDDEN\n"
+    for (name, v) in [("WEIGHTS", s.weights.clone()), ("SHIFTS", s.shifts.clone()), ("BIAS", s.bias.clone()), ("ENDS", s.ends.clone()), ("END_BIAS", s.end_bias.clone())] {
+        let top = 0.000001
+        for x in v { top = std.f64.max(top, x.to_f64().abs()) }
+        let b = std.bytes.Bytes.new()
+        for x in v { b.push_u16_le((x.to_f64() / top * 32767.0).round().to_i32().to_u32().to_u16()) }
+        o.push("const SLEEP_$name: (f64, str) = ($top, \"${std.enc.base64_str(std.bytes.Bytes.into_vec(move b), .Standard)}\")\n")
+    }
+    write(to, o)?
+}
+
+/// How well the shipped network agrees with the experts on the nights of a folder: for each kind of night and for what a recording may lack.
+fn judge(folder: str) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let all = nights(folder)?
+    let s = bleeg.sleeper()
+    let kinds: Vec<str> = []
+    for n in all {
+        let k = n.name.split("_")[0].clone()
+        if !kinds.contains(k) { kinds.push(k) }
+    }
+    for kind in kinds {
+        for (what, eyes, chin) in [("brain", false, false), ("brain and eyes", true, false), ("brain, eyes and chin", true, true)] {
+            let some: Vec<u64> = [i for i in 0..all.len() if all[i].name.starts_with("${kind}_") && (!eyes || all[i].eyes.len() > 0) && (!chin || all[i].chin.len() > 0)]
+            if some.len() == 0 { continue }
+            let agree: Vec<f64> = []
+            let kappa: Vec<f64> = []
+            let table: Vec<f64> = Vec.filled(25, 0.0)
+            for i in some {
+                let p = s.stages(all[i].brain, if eyes { all[i].eyes.clone() } else { [] }, if chin { all[i].chin.clone() } else { [] })
+                let one: Vec<f64> = Vec.filled(25, 0.0)
+                for e in 0..all[i].stages.len() {
+                    if all[i].stages[e] < 0 { continue }
+                    let best: u64 = 0
+                    for q in 1..5u64 {
+                        if p[e * 5 + q] > p[e * 5 + best] { best = q }
+                    }
+                    one[all[i].stages[e].to_u64() * 5 + best] += 1.0
+                }
+                let (a, k): (f64, f64) = agreement(one)
+                agree.push(a)
+                kappa.push(k)
+                for q in 0..25 { table[q] += one[q] }
+            }
+            let (a, k): (f64, f64) = agreement(table)
+            std.sys.Stdio.write_out("$kind, ${some.len()} nights, $what: median night ${percent(half(agree))} (kappa ${two(half(kappa))}), all epochs ${percent(a)} (kappa ${two(k)}); found of W, N1, N2, N3, R: ${std.text.join([percent(table[q * 6] / std.f64.max(table[q * 5] + table[q * 5 + 1] + table[q * 5 + 2] + table[q * 5 + 3] + table[q * 5 + 4], 1.0)) for q in 0..5], ", ")}\n") catch { _ => {} }
+        }
+    }
+}
+
+priv fn percent(x: f64) -> str { "${(1000.0 * x).round() / 10.0} %" }
+
+priv fn two(x: f64) -> str { "${(100.0 * x).round() / 100.0}" }
+
+priv fn half(x: Vec<f64>) -> f64 {
+    let s = x.clone()
+    s.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    0.5 * (s[(s.len() - 1) / 2] + s[s.len() / 2])
+}
+
+/// The share on which both agree, and Cohen's kappa.
+priv fn agreement(t: Vec<f64>) -> (f64, f64) {
+    let all = 0.0
+    let same = 0.0
+    let luck = 0.0
+    for v in t { all += v }
+    for q in 0..5 {
+        same += t[q * 6]
+        let one = 0.0
+        let two = 0.0
+        for k in 0..5 {
+            one += t[q * 5 + k]
+            two += t[k * 5 + q]
+        }
+        luck += one * two / all / all
+    }
+    (same / all, if luck < 1.0 { (same / all - luck) / (1.0 - luck) } else { 1.0 })
+}
+
+fn taught(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } { if a[0] == "learn" { learn(a[1], a[2])? } else { judge(a[1])? } }
