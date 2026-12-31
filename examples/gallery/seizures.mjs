@@ -9,7 +9,8 @@ import { readFileSync } from 'node:fs';
 import { bandPower, place, topography } from '../../js/dist/index.js';
 import { againstZero, BLUE, figure, files, GREY, mean, middle, moving, numbers, opened, range, RED, run, save, savePage, sum } from './common.mjs';
 
-const BEFORE = 180, AFTER = 60, STEP = 4;
+/** The longest seizure lasts 171 seconds, and the lines go on for 15 more. */
+const BEFORE = 180, AFTER = 188, STEP = 4;
 /** Whose seizure is shown spreading over the head. Of the 22 it is one where this shows well; in many the power rises everywhere at once. */
 const SHOWN = 'chb05', WINDOW = 2, SPAN = 15;
 /** The pairs of electrodes: from front to back along the left, the middle and the right, then below the temples. */
@@ -65,7 +66,7 @@ await run(import.meta.url, {
     console.log(`${got.length} people, seizures of ${range(got.map(g => g.long))} seconds`);
     await againstZero('power in the first 20 seconds of the seizure, against 3 to 1 minutes before', over(0, 20), 'dB');
     await againstZero('the same for the last 20 seconds before it', over(-20, 0), 'dB');
-    numbers([0, 11].map(i => ({ path: paths[i], start: got[i].start, values: got[i].course })));
+    numbers([0, 11].map(i => ({ path: paths[i], start: got[i].start, values: got[i].course.slice(0, 60) })));
     save(figure([{ title: `Grey: each of ${got.length} people. Red: their mean. Blue: person ${parseInt(SHOWN.slice(3))}, shown below`, xlabel: 'Time after the marked start of the seizure, s', zero: true, xlim: [-BEFORE, AFTER],
       draw: [...all.map(y => ({ x: t, y, color: GREY, width: 1, opacity: .55 })), { x: t, y: t.map((_, i) => mean(all.map(x => x[i]).filter(Number.isFinite))), color: RED, width: 3 }, { x: t, y: all[paths.findIndex(p => p.includes(`/${SHOWN}/`))], color: BLUE, width: 2 }] }], { ylabel: 'Power 1 to 30 Hz, dB' }), 'seizures');
     savePage(await drawMoving(got, t), 'seizure-moving');

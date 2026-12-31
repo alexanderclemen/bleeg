@@ -167,7 +167,7 @@ export function moving(people, { times, places, frame, start, limit, chosen, tit
   const all = times.map((_, i) => mean(people.map(p => p.course[i]).filter(Number.isFinite)));
   const ticks = (a, b, step) => Array.from({ length: Math.floor(b / step) - Math.ceil(a / step) + 1 }, (_, i) => (Math.ceil(a / step) + i) * step);
   const chart = `<svg viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true">${ticks(low, high, 10).map(v => `<path d="M0 ${down(v)}H1000" stroke="${GRID}"/>`).join('')}<path d="M${across(0)} 0V1000" stroke="${LINE}"/>`
-    + `${people.map(p => `<path d="${line(p.course)}" stroke="${GREY}" opacity=".45"/>`).join('')}<path d="${line(all)}" stroke="${RED}" stroke-width="3"/><path id="own" stroke="${BLUE}" stroke-width="2.5"/></svg><i id="now"></i>`
+    + `${people.map(p => `<path d="${line(p.course)}" stroke="${GREY}" opacity=".45"/>`).join('')}<path d="${line(all)}" stroke="${RED}" stroke-width="3"/><path id="own" stroke="${BLUE}" stroke-width="2.5"/></svg><i id="lasts"></i><i id="now"></i>`
     + ticks(low, high, 10).map(v => `<span class="y" style="top:${down(v) / 10}%">${v}</span>`).join('') + ticks(from, to, 60).map(t => `<span class="x" style="left:${across(t) / 10}%">${t} s</span>`).join('');
   const data = people.map(({ name, long, rows, course }) => {
     const colours = rows.map((r, i) => `${shade(mean(r.filter(Number.isFinite)) / limit)} ${+(100 * i / (rows.length - 1)).toFixed(1)}%`).join(',');
@@ -187,6 +187,7 @@ h1,h2{font-size:19px;line-height:1.3;font-weight:600;margin:0}h2{font-size:16px;
 #course{grid-column:1/-1}#course p{margin:0;font-size:14px;color:${SOFT}}#course p b{font-weight:400;color:#ff5a70}#course p b:first-child{color:${BLUE}}
 #chart{position:relative;height:220px;margin:12px 14px 26px 34px;cursor:pointer}#chart svg{position:absolute;width:100%;height:100%}#chart path{fill:none;vector-effect:non-scaling-stroke;stroke-linejoin:round}
 #chart span{position:absolute;font-size:13px;color:${SOFT};white-space:nowrap;pointer-events:none}#chart .y{right:100%;margin-right:8px;transform:translateY(-50%)}#chart .x{top:100%;margin-top:4px;transform:translateX(-50%)}
+#lasts{position:absolute;top:0;bottom:0;background:${BLUE};opacity:.13;pointer-events:none}
 #now{position:absolute;top:0;bottom:0;width:2px;margin-left:-1px;background:${INK};pointer-events:none}
 #time{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin-top:10px}
 #second{white-space:nowrap;font-size:40px;line-height:1.1;font-variant-numeric:tabular-nums}
@@ -209,7 +210,7 @@ button{font:inherit;border:0;border-radius:4px;cursor:pointer}button:focus-visib
 #list span:last-child{position:relative;display:block;height:16px}#list i{position:absolute;top:-3px;bottom:-3px;width:2px;background:${RED}}
 #note{color:${SOFT};font-size:14px;max-width:76ch;margin:0;grid-column:1/-1}
 </style></head><body><main>
-<div id="course"><h2>Power around the start of the seizure, dB</h2><p><b id="whose"></b>, <b>the mean of all ${people.length} in red</b>, everyone else in grey. Click a line to choose it.</p><div id="chart">${chart}</div></div>
+<div id="course"><h2>Power around the start of the seizure, dB</h2><p><b id="whose"></b>, <b>the mean of all ${people.length} in red</b>, everyone else in grey. The seizures end at different times, but the lines go on. Click a line to choose it.</p><div id="chart">${chart}</div></div>
 <div><div id="stage"><h1>${text(title)}</h1>
 <div id="time"><span id="second"></span><span id="phase"></span></div>
 <div id="head"><span>left</span><span>right</span>${head}</div>
@@ -251,7 +252,8 @@ function choose(p) {
   bar.min = START; bar.max = START + p.rows.length - 1; bar.value = START;
   bar.style.background = p.colours;
   $('own').setAttribute('d', p.line);
-  $('whose').textContent = 'Person ' + p.name + ' in blue';
+  $('whose').textContent = 'Person ' + p.name + ' in blue, the seizure shaded';
+  $('lasts').style.left = 100 * -FROM / (TO - FROM) + '%'; $('lasts').style.width = 100 * Math.min(p.long, TO) / (TO - FROM) + '%';
   document.querySelectorAll('#bar i, #bar b').forEach((e, i) => { e.style.left = at(i % 2 ? p.long : 0, p.rows.length); });
   [...$('list').children].forEach((b, i) => b.setAttribute('aria-pressed', PEOPLE[i] === p));
   show();
