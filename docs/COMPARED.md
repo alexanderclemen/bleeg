@@ -153,6 +153,7 @@ maps before you remove anything. Only blinks and heartbeats are proposed. The fi
 other scanners. Nothing in MEG can be written or de-identified. The projections in the file are the only way here to take out noise from outside. Maxwell filtering (SSS, tSSS) isn't there, and neither is
 moving the head to one place. A recording made with MaxShield can't be trusted without that filter, and bleeg says so: run MaxFilter or `mne.preprocessing.maxwell_filter` first and open what it
 writes. CTF signals keep the noise compensation with which they were stored. In a head map, the two gradiometers at one place become one strength without a sign.
+ICA of 102 magnetometers over eight minutes at 1100 Hz took five minutes and ended before it had settled. With `components` at 30 it settled in 50 seconds and found the heartbeat as well.
 
 **BrainVision.** Text data, big-endian and UINT_16 samples are refused, and so are frequency data. Electrode positions and impedances aren't read. A break without dates, or with dates that contradict the samples, has an unknown length, and no time of day
 is shown after it. Cleaned or de-identified copies can only be written of EDF and BDF.
