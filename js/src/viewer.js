@@ -46,6 +46,8 @@ export function canvas(c, w, h) {
   g.setTransform(k, 0, 0, k, 0, 0); g.clearRect(0, 0, w, h); g.font = '12px system-ui, sans-serif'; g.textBaseline = 'middle';
   return g;
 }
+/** A table with the events of a recording. */
+const isTable = f => /_events\.tsv$/i.test(f.name);
 /** The files that were dropped, and for a folder, as CTF recordings are, those directly inside. */
 async function dropped({ items, files }) {
   // Both lists are empty again after the first wait.
@@ -148,12 +150,13 @@ function mount(host, root) {
       rec.clock = !example && [h, m, s].every(Number.isFinite) ? h * 3600 + m * 60 + s : null;
       for (const id of ['top', 'view', 'foot']) $(id).hidden = false;
       $('start').hidden = true;
-      const files = [source].flat(), heads = files.filter(f => /\.(vhdr|res4|set)$/i.test(f.name));
+      const files = [source].flat().filter(f => !isTable(f)), heads = files.filter(f => /\.(vhdr|res4|set)$/i.test(f.name));
       $('name').textContent = name || r.files?.[0] || (heads[0] ?? files.find(f => !/\.(eeg|vmrk)$/i.test(f.name)) ?? files[0]).name?.replace(/\.res4$/i, '') || 'Recording';
       const rates = [...new Set(r.signals.map(c => +c.rate.toFixed(2)))];
       $('facts').textContent = `${r.format}, ${r.signals.length} channels, ${rates.length > 3 ? `${Math.min(...rates)} to ${Math.max(...rates)}` : rates.join(' / ')} Hz, ${clock(rec.total)}${r.date && !example ? `, recorded ${r.date} at ${r.time}` : ''}`;
       if (r.cutShort) say('This file is shorter than its header says. Showing the part that is there.');
       else if (r.missing) say(`There are no annotations and no date, because they are in ${r.missing}. Open that file together with the others.`);
+      else if (r.unused) say(r.unused);
       else if (r.shielded) say('Recorded with MaxShield, which distorts the signals. Run MaxFilter or MNE\'s Maxwell filter on the file before you trust what you see.');
       else if (r.continues) say(`This is only a part: the recording goes on in ${r.continues}. Open all of its files together.`);
       else if (r.files ? files.length > r.files.length : files.length > 1 && heads.length !== 1) say(`Only ${$('name').textContent} is shown. Recordings are opened one at a time.`);

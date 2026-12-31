@@ -49,7 +49,7 @@ Click a picture for its axes, numbers and script. All [ten worked examples](exam
 
 In the viewer all of these are under **Analyse**. The [command line](docs/BLOOD.md#the-command-line) has the same with more to choose, and tests over people.
 
-A BrainVision recording has three files: open them together. The same goes for an EEGLAB `.set` with its `.fdt`. Of a CTF recording drop the whole folder (.ds).
+A BrainVision recording has three files: open them together. The same goes for an EEGLAB `.set` with its `.fdt`. Of a CTF recording drop the whole folder (.ds). Events come from the annotations, the trigger channel, or a table (BIDS `events.tsv`) that you open together with the recording.
 
 ## Command line
 

@@ -273,7 +273,7 @@ priv fn beside(path: str, head: Vec<u8>) -> Beside {
     Beside { data: if data.len() > 0 { "$folder$data" } else { "" }, markers: if markers.len() > 0 { "$folder$markers" } else { "" } }
 }
 
-priv fn last(path: str) -> str {
+fn last(path: str) -> str {
     let from: u64 = 0
     for i in 0..path.len() {
         if path.byte(i) == '/' { from = i + 1 }
@@ -282,15 +282,16 @@ priv fn last(path: str) -> str {
 }
 
 /// Every file that belongs to a recording, so that none is written over.
-fn parts_of(path: str, o: Opened) -> Vec<str> {
+fn parts_of(path: str, o: Opened) -> Vec<str> needs { std.sys.Fs } {
     if o.r.files.len() > 0 { 
         let all: Vec<str> = [f.0.clone() for f in o.r.files]
         for p in o.beside { all.push(p.clone()) }
+        all.push(table_of(path))
         return all
     }
-    if o.r.layout is .Records { return Vec.filled(1, path.clone()) }
+    if o.r.layout is .Records { return [path.clone(), table_of(path)] }
     let b = beside(path, o.head)
-    [path.clone(), b.data, b.markers]
+    [path.clone(), b.data, b.markers, table_of(path)]
 }
 
 /// Records `first` to `first + n` as the library wants them.
@@ -356,9 +357,67 @@ fn annotations(path: str, file: Opened, notes: str) -> Vec<bleeg.Note> needs { s
 
 priv fn found(path: str, file: Opened, notes: str) -> Vec<bleeg.Note> needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
     if notes.len() > 0 { return foreign(notes, file.r)? }
+    let beside = beside_it(path, file.r)
+    if beside.len() == 0 { return held(path, file)? }
+    tell("The events are from ${last(table_of(path))}.")
+    beside
+}
+
+/// The annotations of the recording itself, or the events on its trigger channel.
+fn held(path: str, file: Opened) -> Vec<bleeg.Note> needs { std.sys.Fs } fails { Wrong } {
     if file.r.files.len() > 0 { return coded(path, file.r)? }
     if !(file.r.layout is .Records) { return file.marks.notes.clone() }
-    file.r.notes(records(path, file.r, 0, file.r.records)?, false)
+    let out: Vec<bleeg.Note> = []
+    let codes: Vec<f64> = []
+    let step = std.num.max(8388608 / file.r.size, 1)
+    let k: u64 = 0
+    while k < file.r.records {
+        let n = std.num.min(step, file.r.records - k)
+        let part = records(path, file.r, k, n)?
+        for x in file.r.notes(part, false) { out.push(x.clone()) }
+        // Programs that copy the codes into annotations often leave the channel there.
+        if file.r.trigger is .Some(c) && out.len() == 0 {
+            for x in file.r.codes(part, c.to_u64()) catch { e => fail wrong(e) } { codes.push(x) }
+        }
+        k += n
+    }
+    if out.len() == 0 && file.r.trigger is .Some(c) { return bleeg.status_events(codes, file.r.rate(c.to_u64())) }
+    out
+}
+
+/// The table with the events of this recording that lies beside it; empty when there is none.
+fn table_of(path: str) -> str needs { std.sys.Fs } {
+    let whole = path.clone()
+    while whole.len() > 1 && whole.ends_with("/") { whole = whole[0..whole.len() - 1].clone() }
+    let own = last(whole)
+    let name = bleeg.events_name(own)
+    if name.len() == 0 { return "" }
+    let there = "${whole[0..whole.len() - own.len()]}$name"
+    let found = std.sys.Fs.exists(there) catch { _ => false }
+    if found { there } else { "" }
+}
+
+/// The events of the table that lies beside a recording. None, and a word about it, when it can't be used; a table without
+/// events, as for a recording at rest, takes nothing away either.
+fn beside_it(path: str, r: bleeg.Recording) -> Vec<bleeg.Note> needs { std.sys.Fs, std.sys.Stdio } {
+    let table = table_of(path)
+    if table.len() == 0 { return [] }
+    tabled(table, r) catch {
+        e => {
+            tell("${last(table)} isn't used. ${e.why}")
+            []
+        },
+    }
+}
+
+fn is_table(path: str) -> bool { std.text.ascii_lower_str(path).ends_with(".tsv") }
+
+/// The events of a table.
+fn tabled(path: str, r: bleeg.Recording) -> Vec<bleeg.Note> needs { std.sys.Fs } fails { Wrong } {
+    let size = length(path)?
+    if size > bleeg.MOST_EVENTS { fail Wrong { why: "this table is too long" } }
+    let d = piece(path, 0, size)?
+    r.event_table(d) catch { e => fail wrong(e) }
 }
 
 /// What the file tells itself, and the events on its trigger channel.

@@ -68,3 +68,32 @@ def inside():
     head = f"{0:<8}{'X X X X':<80}{'Startdate X X X X':<80}01.01.0100.00.00{256 * 11:<8}{'':44}{20:<8}{1:<8}{10:<4}"
     head += "".join(f"{v:<{n}}" for n, column in fields for v in (column if len(column) > 1 else column * len(INSIDE)))
     return head.encode() + x.tobytes()
+
+
+def biosemi(path, codes, rate=16, notes=()):
+    """A BDF file as BioSemi writes it: one electrode, and a Status channel with these codes in the lower 16 bits. The state of the
+    amplifier stands in the others. ``notes`` are annotations in the first record."""
+    codes = np.asarray(codes)
+    seconds, names = len(codes) // rate, ["Cz", "Status"] + ["BDF Annotations"] * bool(notes)
+    ns, counts = len(names), [rate, rate, 40][: len(names)]
+    field = lambda values, n: "".join(f"{v:<{n}}" for v in values).encode()
+    low, high = [-8388608] * ns, [8388607] * ns
+    head = b"\xffBIOSEMI" + field(["", ""], 80) + b"01.02.0304.05.06" + field([256 * (ns + 1)], 8) + field(["BDF+C" if notes else "24BIT"], 44) + field([seconds, 1], 8) + field([ns], 4)
+    head += field(names, 16) + field([""] * ns, 80) + field(["uV", "Boolean", ""][:ns], 8) + field([-262144, low[0], -1][:ns], 8) + field([262143, high[0], 1][:ns], 8) + field(low, 8) + field(high, 8)
+    head += field([""] * ns, 80) + field(counts, 8) + field([""] * ns, 32)
+    three = lambda x: np.asarray(x, "<i4").view(np.uint8).reshape(-1, 4)[:, :3].tobytes()
+    body = b""
+    for k in range(seconds):
+        body += three(np.arange(rate) * 32) + three(codes[k * rate : (k + 1) * rate] | -0x680000)
+        if notes:
+            body += (f"+{k}\x14\x14\0" + "".join(f"+{at}\x14{text}\x14\0" for at, text in notes if k == 0)).encode().ljust(120, b"\0")
+    path.write_bytes(head + body)
+    return path
+
+
+def pulses(at, seconds=10, rate=16, idle=0):
+    """Codes that stand for two samples: {second: code}."""
+    x = np.full(seconds * rate, idle)
+    for t, code in at.items():
+        x[round(t * rate) : round(t * rate) + 2] = code | idle
+    return x

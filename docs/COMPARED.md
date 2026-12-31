@@ -29,6 +29,7 @@ The scripts are in [`tests`](../tests); each fails when the tools disagree.
 | BrainVision, 19 headers | MNE | rounding |
 | EEGLAB, 14 public recordings from different labs: names, samples, events | MNE | rounding |
 | MEG: samples, projections and events of FIF and CTF, two public recordings of 1 GB and made ones | MNE | rounding |
+| Events on the trigger channel of EDF and BDF, 47 public recordings | MNE | none of MNE's missing |
 | MEG: averages with a limit for the epochs | MNE | 1e-12 of the value, the same epochs |
 | t-tests, adjusted p | SciPy | 1e-13 |
 | Clusters and their exact p | MNE, SciPy | the same |
@@ -156,7 +157,6 @@ Repeat it with [`bench/compare.py`](../bench/compare.py). EDFbrowser and EEGLAB 
 | Decoding from single trials | yes | with scikit-learn | no | no |
 | Stages of sleep | yes | in YASA | no | no |
 | Time-frequency maps | yes, Morlet wavelets | yes, more methods | no | no |
-| Connectivity, decoding | no | yes, partly in sister packages | no | no |
 | Source localisation | no | yes | no | no |
 | Years of use in published research | no | yes | yes | some |
 
@@ -232,5 +232,9 @@ name. Samples packed inside the file are unpacked in memory. The Python package 
 
 **Interrupted recordings.** No public EDF+D file with a real pause was found, so this was checked on made-up files and on a real recording with 30 seconds cut out.
 
-**Events in a separate table** (BIDS `events.tsv`) or in the trigger channel of an EEG recording (BioSemi's Status) aren't read by themselves. In Python and JavaScript give them as `notes`;
-the [gallery](../examples/gallery/README.md) shows both.
+**Events on the trigger channel** of EDF and BDF files (Status, Trigger) are read when the file holds no annotations. Checked against MNE and the authors' tables on the first 16 MB of a recording from each of 47 public datasets, 38 of which had events there
+([`compare_events.py`](../tests/compare_events.py)). bleeg finds every event that MNE's `find_events` does when that is told which inputs count, and some more: a code that follows a higher one directly, and codes that stay until the next one, where MNE
+has to be told. It leaves out the upper eight inputs that are always on. A switch or light sensor on inputs of its own changes the number, so such events can have odd names.
+
+**Events in a separate table** (BIDS `events.tsv`) are found only beside the recording and by its name, not in a folder above it. They are named by the first of these columns that says something: `trial_type`, `event_type`, `event_name`, `value`, `event_value`, `type`. For other columns
+give the events as `notes` in Python and JavaScript; the [gallery](../examples/gallery/README.md) shows how. A table whose times aren't in seconds is refused when most of them lie after the end of the recording. In an interrupted recording the times are taken to leave out the pauses.

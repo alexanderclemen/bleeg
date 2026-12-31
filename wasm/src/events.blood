@@ -1,0 +1,24 @@
+namespace bleeg_wasm
+
+priv fn listed(list: Vec<bleeg.Note>, mut out: [u8]) -> i32 { give(std.json.encode([NoteFacts { at: n.at, lasts: n.lasts, text: n.text.clone() } for n in list]), mut out) }
+
+/// The codes in a run of records, see `Recording.codes`. Returns how many.
+@export("eeg_codes") pub fn eeg_codes(d: [u8], size: f64, part: [u8], c: u32, mut out: [f64]) -> i32 {
+    let r = recall(d, size) catch { e => return code(e) }
+    let x = r.codes(part, c.to_u64()) catch { e => return code(e) }
+    if x.len() > out.len() { return -7 }
+    for i in 0..x.len() { out[i] = x[i] }
+    x.len().to_i32()
+}
+
+/// The events in all codes of a recording, as JSON.
+@export("eeg_status") pub fn eeg_status(x: [f64], rate: f64, mut out: [u8]) -> i32 { listed(bleeg.status_events(x, rate), mut out) }
+
+/// The name of the table that belongs to a recording with this name; empty when there can't be one.
+@export("eeg_events_name") pub fn eeg_events_name(name: [u8], mut out: [u8]) -> i32 { give(bleeg.events_name(std.text.from_utf8_slice(name) ?? ""), mut out) }
+
+/// The events of a table as JSON.
+@export("eeg_event_table") pub fn eeg_event_table(d: [u8], size: f64, table: [u8], mut out: [u8]) -> i32 {
+    let r = recall(d, size) catch { e => return code(e) }
+    listed(r.event_table(table) catch { e => return code(e) }, mut out)
+}

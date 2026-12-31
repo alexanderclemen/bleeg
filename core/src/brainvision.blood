@@ -23,7 +23,7 @@ priv fn titled(d: [u8], what: str) -> bool {
 
 /// A line as text. Newer files are UTF-8 and older ones Latin-1, and not all name the right one; Latin-1 text with a
 /// micro sign or an umlaut is never valid UTF-8.
-priv fn decoded(b: [u8]) -> str {
+fn decoded(b: [u8]) -> str {
     let from: u64 = if b.len() >= 3 && b[0] == 239 && b[1] == 187 && b[2] == 191 { 3 } else { 0 }
     let end = b.len()
     while end > from && (b[end - 1] == 13 || b[end - 1] == 0) { end -= 1 }

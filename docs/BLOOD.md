@@ -17,6 +17,7 @@ each function are the reference.
 | `brainvision.blood` | BrainVision headers and markers: `is_brainvision`, `brainvision_files`, `Recording.markers` |
 | `eeglab.blood`, `matlab.blood`, `hdf.blood`, `known.blood` | EEGLAB: `eeglab` finds the samples, channels and events in a MATLAB 5 or 7.3 (HDF5) file and asks for the parts of the file that it needs |
 | `fif.blood`, `ctf.blood`, `meg.blood` | MEG: headers and places of the samples in FIF files and CTF folders, trigger codes, projections |
+| `events.blood` | codes on a trigger channel and tables of events: `Recording.codes`, `status_events`, `events_name`, `Recording.event_table` |
 | `epochs.blood` | epochs and their mean: `plan_epochs`, `epochs`, `Mean`, `window_means` |
 | `stats.blood`, `effect.blood`, `anova.blood` | `t_test`, `fdr`, `cluster_test`; `effects`; `anova`, `anova_clusters` |
 | `measures.blood` | many measures of a long recording at once: `measure`, `measure_names` |
@@ -48,6 +49,9 @@ average the powers. Bands are delta 1 to 4, theta 4 to 8, alpha 8 to 13, beta 13
 
 `average` and `epochs` cut around annotations: `--events T1,T2`. `average` gives one mean per text, or one of all with `--together`. The number of
 epochs kept and dropped, and why, appears on the terminal and not in the table.
+
+Annotations come from the file, or else from its trigger channel (BioSemi's Status). A table with a name of the BIDS standard beside the recording (`sub-01_task-x_events.tsv` for `sub-01_task-x_eeg.bdf`) goes before both.
+`--notes` takes any other table that ends in `.tsv`; with the recording itself it takes the events that are in there.
 
 `--reference ears` finds A1 and A2, M1 and M2, LM and RM, or EARL and EARR.
 
@@ -272,4 +276,4 @@ pytest python/tests                          # the Python package, after pip ins
 
 The viewer's tests need `playwright-core` and a Chromium, and the outside checks need Python; they say how at the top:
 [`js/test/viewer.test.mjs`](../js/test/viewer.test.mjs), and the `compare_*.py` in
-[`tests`](../tests). `compare_decode.py` sets `decode` against scikit-learn and pyRiemann, `compare_rhythms.py` sets `rhythms` against specparam, `compare_microstates.py` sets `microstates` against pycrostates, `compare_forecast.py` sets `measures`, `foretell` and `score` against the Python package, and `compare_gallery.py` the [worked examples](../examples/gallery/README.md) against MNE. `sleep_nights.py` fetches the nights from which `sleep` learned and those on which it is judged; `build/tools learn` and `build/tools judge` do the rest. `compare_links.py` sets `connect` against MNE-Connectivity and looks for connections where there are none. `compare_timefreq.py` sets `timefreq` against MNE's wavelets. `compare_repair.py` sets `repair` against MNE and plants faults in recordings. Whole questions on public recordings, answered by MNE and by bleeg, are in [`demos`](../demos).
+[`tests`](../tests). `compare_decode.py` sets `decode` against scikit-learn and pyRiemann, `compare_rhythms.py` sets `rhythms` against specparam, `compare_microstates.py` sets `microstates` against pycrostates, `compare_forecast.py` sets `measures`, `foretell` and `score` against the Python package, and `compare_gallery.py` the [worked examples](../examples/gallery/README.md) against MNE. `sleep_nights.py` fetches the nights from which `sleep` learned and those on which it is judged; `build/tools learn` and `build/tools judge` do the rest. `compare_links.py` sets `connect` against MNE-Connectivity and looks for connections where there are none. `compare_events.py` sets the events on trigger channels against MNE. `compare_timefreq.py` sets `timefreq` against MNE's wavelets. `compare_repair.py` sets `repair` against MNE and plants faults in recordings. Whole questions on public recordings, answered by MNE and by bleeg, are in [`demos`](../demos).

@@ -78,9 +78,9 @@ test "numbered caps are electrodes throughout" {
     for i in 0..128 { assert b.channels[i].kind is .Scalp }
     assert b.channels[128].kind is .Volts
     assert b.ears().len() == 0
-    // Neuromag's trigger channel is no electrode.
+    // Neuromag's trigger channel is no electrode, and its codes are no voltage.
     let n = made(["EEG001", "EEG002", "STI101"], ("-100", "100"), "uV")
-    assert parse(n, n.len())?.channels[2].kind is .Volts
+    assert parse(n, n.len())?.channels[2].kind is .Other
     // Two ears and a few contacts called A1, B1 ... are no such cap.
     let f = made(["Fp1", "A1", "A2", "B1", "E1"], ("-100", "100"), "uV")
     let s = parse(f, f.len())?

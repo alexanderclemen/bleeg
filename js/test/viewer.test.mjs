@@ -552,3 +552,18 @@ test('more analyses work without workers, as an element, and on recordings of se
     await p.close();
   }
 });
+
+test('a table of events goes with its recording', async () => {
+  const p = await page(new URL('eeg-viewer.html', dist).href), file = (name, buffer) => ({ name, mimeType: '', buffer });
+  const rows = Array.from({ length: 12 }, (_, i) => `${3 + i * 4}\t0\tgo`).join('\n'), table = Buffer.from(`onset\tduration\ttrial_type\n${rows}\n`);
+  await p.setInputFiles('#pick', [file('sub-1_events.tsv', table), file('sub-1_eeg.edf', made())]);
+  await p.locator('#marks button').nth(11).waitFor();
+  assert.equal(await p.locator('#marks button').count(), 12);
+  assert.equal(await inner(p, 'name'), 'sub-1_eeg.edf');
+  assert.ok(await p.locator('#say').isHidden());
+  assert.match(await command(p, 'timefreq', { around: 'at go' }), /The events are from sub-1_events\.tsv/); await drawn(p);
+  await p.keyboard.press('Escape');
+  await p.setInputFiles('#pick', [file('sub-2_events.tsv', table), file('sub-1_eeg.edf', made())]);
+  await p.waitForFunction(() => /belongs to another recording/.test(document.querySelector('eeg-viewer').shadowRoot.getElementById('say').textContent));
+  assert.deepEqual(p.faults, []);
+});

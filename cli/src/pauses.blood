@@ -58,10 +58,12 @@ priv fn unsure(what: str, r: bleeg.Recording) needs { std.sys.Stdio } {
 /// The annotations of another file, such as a scoring, in the recorded time of this recording. Both are taken to have
 /// started at the same moment.
 fn foreign(path: str, r: bleeg.Recording) -> Vec<bleeg.Note> needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+    if is_table(path) { return tabled(path, r)? }
     unsure("the recording", r)
-    if !(opened(path)?.r.family is .Edf) {
+    let kept = opened(path)?.r
+    if !(kept.family is .Edf) || kept.trigger is .Some(_) {
         let other = settled(path)?
-        if other.r.files.len() > 0 { other.marks.notes = coded(path, other.r)? }
+        other.marks.notes = held(path, other)?
         unsure(path, other.r)
         let late = r.begin - other.r.begin
         let half = other.r.span / 2.0

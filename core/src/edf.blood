@@ -36,6 +36,8 @@ pub enum Bad {
     Wanted
     OddMatlab
     NotEeglab
+    NotEvents
+    LateEvents
 }
 
 pub fn Bad.message(b: Bad) -> str {
@@ -70,6 +72,8 @@ pub fn Bad.message(b: Bad) -> str {
         .Wanted => "More of this file is needed.",
         .OddMatlab => "This MATLAB file is stored in a way that isn't supported. Open it in EEGLAB and save it again.",
         .NotEeglab => "This MATLAB file holds no EEGLAB recording with its samples.",
+        .NotEvents => "This is not a table of events: it needs tabs between its columns and one called onset.",
+        .LateEvents => "Most events of this table lie after the end of the recording. The column onset has to be in seconds.",
     }
 }
 
@@ -191,7 +195,7 @@ pub struct Recording {
     pub projections: Vec<Projection> = []
     /// Annotations that stand in the header, in recorded time.
     pub told: Vec<Note> = []
-    /// The channel whose codes mark events, see `triggers`.
+    /// The channel whose codes mark events, see `triggers` and, for EDF and BDF, `status_events`.
     pub trigger: Option<u32> = .None
     /// Recorded with MaxShield: the signals are distorted until MaxFilter or the like has been at them.
     pub shielded: bool = false
@@ -408,6 +412,7 @@ pub fn parse(d: [u8], size: u64) -> Recording fails { Bad } {
         channels: []
     }
     let blank: Vec<u64> = []
+    let triggers: Vec<u32> = []
     for i in 0..ns {
         let label = field(d, 256 + 16 * i, 16)
         let unit = field(d, 256 + 96 * ns + 8 * i, 8)
@@ -425,7 +430,10 @@ pub fn parse(d: [u8], size: u64) -> Recording fails { Bad } {
             // scale, so they keep the stored numbers and aren't voltages.
             let scaled = dlo != dhi
             if !scaled { blank.push(i) }
-            let uv = if !scaled { 0.0 } else if unit == "" && !(kind_of(label) is .Volts) { 1.0 } else { microvolts(unit) }
+            // Codes of events aren't a voltage, whatever unit a program gave them.
+            let codes = scaled && n > 0 && holds_codes(label)
+            if codes { triggers.push(i.to_u32()) }
+            let uv = if !scaled || codes { 0.0 } else if unit == "" && !(kind_of(label) is .Volts) { 1.0 } else { microvolts(unit) }
             let k: Kind = if uv == 0.0 { .Other } else { kind_of(label) }
             let by = if uv == 0.0 { 1.0 } else { uv }
             let gain = if scaled { (hi - lo) / (dhi - dlo) } else { 1.0 }
@@ -443,6 +451,7 @@ pub fn parse(d: [u8], size: u64) -> Recording fails { Bad } {
         r.size += n * r.width()
     }
     r.unnamed(blank)
+    r.trigger = main_trigger(r, triggers)
     // A file of annotations alone, such as a sleep scoring, has records without a length.
     if span == 0.0 {
         for c in r.channels {

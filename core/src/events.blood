@@ -1,0 +1,179 @@
+namespace bleeg
+
+// Events that a recording doesn't hold as annotations: codes on the trigger channel of an EDF or BDF file, such as BioSemi's
+// Status, and tables beside a recording as the BIDS standard has them (events.tsv).
+
+/// The longest table that anybody should load.
+pub const MOST_EVENTS: u64 = 67108864
+
+/// Is this the name of a channel that holds the codes of events?
+fn holds_codes(label: str) -> bool {
+    let s = std.text.ascii_upper_str(label.trim())
+    for x in ["STATUS", "TRIGGER", "STI101", "STI 014", "STI014"] {
+        if s == x { return true }
+    }
+    false
+}
+
+/// The codes in a run of whole records of an EDF or BDF file: the lower 16 bits, because BioSemi tells the state of its
+/// amplifier in the others.
+pub fn Recording.codes(r: Recording, d: [u8], c: u64) -> Vec<f64> fails { Bad } {
+    if !(r.layout is .Records) || c >= r.channels.len() { fail .BadWindow }
+    let x = r.samples(d, 0, c, 0, d.len() / r.size * r.channels[c].count)?
+    let step = r.channels[c].gain.abs() * 1.000001
+    for v in mut x {
+        // Programs that write a Status channel as EDF give it a scale on which 0 falls between two steps.
+        if !(v.abs() < 1000000000000.0) || v < 0.0 && v >= 0.0 - step { v = 0.0 }
+        v = (v.round().to_i64() & 65535).to_f64()
+    }
+    x
+}
+
+/// Inputs that are on in all samples.
+priv fn always(x: [f64]) -> i64 {
+    let on: i64 = 65535
+    for v in x { on = on & v.to_i64() }
+    on
+}
+
+/// The events in all `codes` of a recording. One begins where an input goes on, and is named by the number that then stands there.
+/// Some setups keep a code until the next one comes. There the channel is never at 0, and every change is an event.
+/// Most inputs of the upper eight have nothing connected and are on all the time in some setups; these don't count.
+pub fn status_events(x: [f64], rate: f64) -> Vec<Note> {
+    let out: Vec<Note> = []
+    if x.len() == 0 || !(rate > 0.0) { return out }
+    let on = always(x)
+    let idle = on & 65280
+    let held = on == 0 && !x.any({ v => v == 0.0 })
+    let before = x[0].to_i64() - idle
+    let changes: u64 = 0
+    let i: u64 = 1
+    while i < x.len() {
+        let v = x[i].to_i64() - idle
+        if v == before {
+            i += 1
+            continue
+        }
+        changes += 1
+        let end = i + 1
+        while end < x.len() && x[end].to_i64() - idle == v { end += 1 }
+        // While several inputs switch, a wrong number can stand there for one sample.
+        let passing = end == i + 1 && end < x.len() && v != 0 && x[end].to_i64() != idle
+        if !passing {
+            if held || (v & (before ^ 65535)) != 0 {
+                // A shorter code is a pulse, whose length says nothing about the event.
+                let lasts = (end - i).to_f64() / rate
+                out.push(Note { at: i.to_f64() / rate, lasts: if lasts >= 1.0 { lasts } else { 0.0 }, text: "$v" })
+            }
+            before = v
+        }
+        i = end
+    }
+    // What changes that often is a signal, or codes that were filtered or resampled.
+    if changes > 40 && changes > x.len() / 3 { [] } else { out }
+}
+
+/// The name of the table with the events of a recording: `sub-01_task-rest_events.tsv` for `sub-01_task-rest_eeg.bdf`.
+/// Empty when the recording isn't named by the BIDS standard.
+pub fn events_name(name: str) -> str {
+    let cut = name.len()
+    for i in 0..name.len() {
+        if name.byte(i) == '.' { cut = i }
+        if name.byte(i) == '/' || name.byte(i) == '\\' { return "" }
+    }
+    let stem = name[0..cut]
+    for kind in ["_eeg", "_ieeg", "_meg"] {
+        if !stem.ends_with(kind) { continue }
+        // The parts of a long recording share one table.
+        let out = ""
+        let rest = stem[0..stem.len() - kind.len()].clone()
+        for p in rest.split("_") {
+            if !p.starts_with("split-") { out.push("${p}_") }
+        }
+        return "${out}events.tsv"
+    }
+    ""
+}
+
+/// Columns that can say what an event is, the best first. Only the first is in the standard with this meaning; the others are
+/// what public datasets use.
+const NAMING: [str; 6] = ["trial_type", "event_type", "event_name", "value", "event_value", "type"]
+
+priv fn bare(s: str) -> str {
+    let t = s.trim()
+    if t.len() > 1 && t.starts_with("\"") && t.ends_with("\"") { t[1..t.len() - 1].trim().clone() } else { t.clone() }
+}
+
+/// Programs that copy a trigger channel into a table write its name there for every event.
+priv fn says_nothing(s: str) -> bool {
+    let t = std.text.ascii_lower_str(s)
+    t == "" || t == "n/a" || t == "nan" || t == "status" || t == "trigger"
+}
+
+/// The fields of a line. It is cut before it becomes text, because old encodings lose their tabs on the way.
+priv fn columns(d: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..d.len() + 1 {
+        if i < d.len() && d[i] != 9 { continue }
+        out.push(bare(decoded(d[from..i])))
+        from = i + 1
+    }
+    out
+}
+
+/// The events of a table (BIDS `events.tsv`) in recorded time. Its times count from the first sample.
+pub fn Recording.event_table(r: Recording, d: [u8]) -> Vec<Note> fails { Bad } {
+    let out: Vec<Note> = []
+    let onset: u64 = 0
+    // None until the heading names one.
+    let length: u64 = 18446744073709551615
+    let naming: Vec<u64> = []
+    let first = true
+    let late: u64 = 0
+    let at: u64 = 0
+    while at < d.len() {
+        let end = at
+        while end < d.len() && d[end] != 10 { end += 1 }
+        let cells = columns(d[at..end])
+        at = end + 1
+        if !cells.any({ c => c.len() > 0 }) { continue }
+        if first {
+            first = false
+            let heads: Vec<str> = [std.text.ascii_lower_str(c) for c in cells]
+            let found = false
+            for i in 0..heads.len() {
+                if heads[i] == "onset" && !found {
+                    onset = i
+                    found = true
+                }
+                if heads[i] == "duration" { length = i }
+            }
+            if !found { fail .NotEvents }
+            for want in NAMING {
+                for i in 0..heads.len() {
+                    if heads[i] == want { naming.push(i) }
+                }
+            }
+            continue
+        }
+        if onset >= cells.len() { continue }
+        let t = std.num.parse_f64(cells[onset]) ?? std.f64.NAN
+        if !(t.abs() < LONGEST) { continue }
+        let lasts = if length < cells.len() { std.num.parse_f64(cells[length]) ?? 0.0 } else { 0.0 }
+        let text = "event"
+        for i in naming {
+            if i < cells.len() && !says_nothing(cells[i]) {
+                text = cells[i].clone()
+                break
+            }
+        }
+        if t > r.seconds() { late += 1 }
+        out.push(Note { at: nano(t), lasts: if lasts > 0.0 && lasts < LONGEST { nano(lasts) } else { 0.0 }, text: move text })
+    }
+    if first { fail .NotEvents }
+    // Some tables count samples or milliseconds, and nothing in them says so.
+    // Of a copy that broke off, the later events lie after the end for another reason.
+    if out.len() > 0 && (if r.short { late == out.len() } else { 2 * late > out.len() }) { fail .LateEvents }
+    out
+}

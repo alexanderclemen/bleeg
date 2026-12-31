@@ -143,6 +143,8 @@ arrays from anywhere. MNE's are in volts, so for a spectrum in µV²: `bleeg.spe
 
 - **BrainVision** is three files. Open the header (`.vhdr`) by its path; the samples and markers have to lie beside it under the names that the header
   gives. Without the marker file there is a warning, and no annotations and no date.
+- **Events** come from the annotations of a file, or else from its trigger channel (BioSemi's Status), as texts: "5". A table named by the BIDS standard beside the
+  recording (`sub-01_task-x_events.tsv` for `sub-01_task-x_eeg.bdf`) goes before both; `rec.events` is then its name. `bleeg.open(path, events=False)` leaves it alone.
 - **One call, one sample rate.** `{rate: rec.samples(lines) for rate, lines in rec.by_rate().items()}` reads a recording that has several.
 - **Interrupted recordings** count recorded time, without the pauses. `rec.pauses` lists them and `rec.elapsed(t)` gives the time that had really
   passed. Filters, spectra and epochs never reach across a pause. A BrainVision file may not tell how long one was; then `lasts` is NaN.

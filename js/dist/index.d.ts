@@ -106,8 +106,12 @@ export class Recording {
   readonly shielded: boolean;
   /** Patterns of outside noise that a MEG recording describes, to take out with `projections: true`; `channels` are indices, and with `done` the file is without them already. */
   readonly projections: readonly { readonly name: string; readonly channels: readonly number[]; readonly done: boolean }[];
-  /** The channel whose codes mark the events of a MEG recording. */
+  /** The channel whose codes mark the events of an EDF, BDF or MEG recording, such as BioSemi's Status. */
   readonly trigger?: Channel;
+  /** The name of the table (BIDS `events.tsv`) from which the annotations come, if they do. */
+  readonly events?: string;
+  /** Why such a table that was given isn't used. */
+  readonly unused?: string;
   readonly channels: readonly Channel[];
   /** The channels that hold signals and not annotations. */
   readonly signals: readonly Channel[];

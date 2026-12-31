@@ -6,6 +6,7 @@ import json
 import math
 import operator
 import os
+import warnings
 from collections.abc import Iterator, Sequence
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any, BinaryIO
@@ -27,7 +28,7 @@ from ._epochs import (
     units_of,
 )
 from ._errors import EegError
-from ._files import gather, read_blocks
+from ._files import MOST_MARKERS, Source, gather, read_blocks
 from ._ica import Ica, Without, take_apart
 from ._measures import Measures, measure_recording
 from ._spectrum import Spectrum, Welch
@@ -152,14 +153,17 @@ class Samples:
         return (round(self.start * self.rate) + np.arange(self.data.shape[1])) / self.rate
 
 
-def open(source: str | os.PathLike[str] | BinaryIO | bytes | bytearray | memoryview) -> Recording:
+def open(source: str | os.PathLike[str] | BinaryIO | bytes | bytearray | memoryview, events: bool = True) -> Recording:
     """Open a recording from a path, a file open in binary mode, or bytes. Only the parts that are needed are read.
 
     Of a BrainVision recording give the path of its header (.vhdr). The samples (.eeg) and markers (.vmrk) have to lie
     beside it, under the names that the header gives. Of a CTF recording give the path of its folder (.ds). When a FIF
     recording goes on in further files, give the first; the others have to lie beside it.
+
+    When a table with the events lies beside a recording named by the BIDS standard (``..._events.tsv`` for ``..._eeg.bdf``),
+    ``notes()`` gives these events in place of those in the recording. ``events=False`` leaves the table alone.
     """
-    return Recording(source)
+    return Recording(source, events)
 
 
 def open_sample() -> Recording:
@@ -175,7 +179,7 @@ def _chosen(lines: Sequence[Channel | Difference]) -> NDArray[np.uint32]:
 class Recording:
     """An EEG recording. Made by ``bleeg.open``."""
 
-    def __init__(self, source: Any) -> None:
+    def __init__(self, source: Any, events: bool = True) -> None:
         self._engine = boot()
         self._source, head, facts = gather(source)
         self._header, self._records, self._size, self._span = facts["header"], facts["records"], facts["size"], facts["span"]
@@ -219,7 +223,7 @@ class Recording:
         #: The file holds less than its header promises.
         self.cut_short: bool = facts["short"]
         self.channels = [Channel(i, *(c[k] for k in ("label", "name", "unit", "filters", "kind", "rate", "shaft", "bad")), tuple(c["place"]) or None) for i, c in enumerate(facts["channels"])]
-        #: The channel whose codes mark the events of a MEG recording.
+        #: The channel whose codes mark the events of an EDF, BDF or MEG recording, such as BioSemi's Status.
         self.trigger: Channel | None = None if facts["trigger"] is None else self.channels[facts["trigger"]]
         #: The channels that hold signals and not annotations.
         self.signals = [c for c in self.channels if c.kind != "notes"]
@@ -228,6 +232,28 @@ class Recording:
         self.montages = {k: [Difference(self.channels[a], self.channels[b]) for a, b in facts[k]] for k in ("longitudinal", "transverse", "shafts")}
         #: Both ear or mastoid electrodes, or none.
         self.ears = [self.channels[i] for i in facts["ears"]]
+        #: The name of the table (BIDS ``events.tsv``) from which the annotations come, if they do.
+        self.events: str | None = None
+        if events and isinstance(source, (str, os.PathLike)):
+            self._beside(os.path.abspath(source))
+
+    def _beside(self, path: str) -> None:
+        """Take the events of the table that lies beside the recording. One without events takes nothing away."""
+        folder, own = os.path.split(os.path.dirname(path) if path.lower().endswith(".res4") else path)
+        name = self._engine.text("eeg_events_name", own.encode(errors="replace"))
+        table = os.path.join(folder, name)
+        if not name or not os.path.isfile(table):
+            return
+        try:
+            file = Source(table)
+            if file.size > MOST_MARKERS:
+                raise EegError("not-events", "This table is too long.")
+            found = [Note(n["at"], n["lasts"], n["text"]) for n in json.loads(self._engine.text("eeg_event_table", *self._file, file.read(0, file.size)))]
+        except (EegError, OSError) as e:
+            warnings.warn(f"{name} isn't used. {e.message if isinstance(e, EegError) else e}", stacklevel=4)
+            return
+        if found:
+            self.events, self._notes = name, sorted(found, key=lambda n: n.at)
 
     def _clock(self) -> NDArray[np.float64]:
         """When the first record starts, and three numbers for each pause. Every record tells its own start, so this
@@ -470,12 +496,19 @@ class Recording:
             found: list[Note] = []
             if self._facts["blocks"]:
                 found = self._coded()
-            elif len(self.signals) < len(self.channels):
+            elif len(self.signals) < len(self.channels) or self.trigger:
                 # The first record may start a fraction of a second after the time in the header.
                 # Of interrupted recordings the engine knows that already.
                 clocks = [] if self._interrupted else self._notes_in(self._read(0, 1), True)
                 base = clocks[0].at if clocks else 0.0
-                found = [Note(round(n.at - base, 9) if base else n.at, n.lasts, n.text) for part in self._pieces() for n in self._notes_in(part, False)]
+                c, codes = self.trigger, []
+                for part in self._pieces():
+                    found += [Note(round(n.at - base, 9) if base else n.at, n.lasts, n.text) for n in self._notes_in(part, False)]
+                    # Programs that copy the codes into annotations often leave the channel there.
+                    if c is not None and not found:
+                        codes.append(self._engine.sized(np.float64, round(len(part) // self._size * c.rate * self._span), "eeg_codes", *self._file, part, c.index))
+                if codes and not found:
+                    found = [Note(n["at"], n["lasts"], n["text"]) for n in json.loads(self._engine.text("eeg_status", np.concatenate(codes), c.rate))]
                 found.sort(key=lambda n: n.at)
             self._notes = found
         return list(self._notes)

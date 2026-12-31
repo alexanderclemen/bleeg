@@ -1,0 +1,64 @@
+namespace bleeg
+
+priv fn codes_seen(x: Vec<f64>) -> Vec<str> { [e.text.clone() for e in status_events(x, 1.0)] }
+
+test "codes on a Status channel become events" {
+    let n = status_events([0.0, 0.0, 5.0, 5.0, 0.0, 0.0, 7.0, 0.0], 100.0)
+    assert([e.text.clone() for e in n] == ["5", "7"])
+    assert([e.at for e in n] == [0.02, 0.06])
+    // A pulse has no length, a code that stays has one.
+    assert(n[0].lasts == 0.0)
+    assert(status_events([0.0, 5.0, 5.0, 0.0], 1.0)[0].lasts == 2.0)
+    // A button that is let go during a stimulus is no new stimulus, but another code right after one is.
+    assert(codes_seen([0.0, 5.0, 5.0, 261.0, 261.0, 5.0, 5.0, 0.0, 0.0]) == ["5", "261"])
+    assert(codes_seen([0.0, 23.0, 23.0, 12.0, 12.0, 0.0, 0.0]) == ["23", "12"])
+    // Not all inputs switch in the same moment.
+    assert(codes_seen([0.0, 4.0, 12.0, 12.0, 8.0, 0.0, 0.0]) == ["12"])
+    assert(codes_seen([]) == [])
+    assert(codes_seen([3.0]) == [])
+}
+
+test "inputs that are always on don't count, and codes that stay until the next are all found" {
+    assert(codes_seen([65280.0, 65280.0, 65302.0, 65302.0, 65280.0, 65280.0, 65283.0, 65283.0, 65280.0]) == ["22", "3"])
+    assert(codes_seen([255.0, 255.0, 511.0, 511.0, 255.0, 255.0]) == ["511"])
+    assert(codes_seen([2.0, 2.0, 23.0, 23.0, 3.0, 3.0, 15.0, 15.0, 13.0, 13.0, 16.0, 16.0]) == ["23", "3", "15", "13", "16"])
+    // What changes all the time is a signal.
+    assert(codes_seen([(i % 7 * 100).to_f64() for i in 0..400]) == [])
+}
+
+test "the table of a recording is found by its name" {
+    assert(events_name("sub-01_ses-2_task-rest_eeg.bdf") == "sub-01_ses-2_task-rest_events.tsv")
+    assert(events_name("sub-01_task-rest_ieeg.vhdr") == "sub-01_task-rest_events.tsv")
+    assert(events_name("sub-01_task-rest_split-01_meg.fif") == "sub-01_task-rest_events.tsv")
+    assert(events_name("sub-01_task-rest_meg.ds") == "sub-01_task-rest_events.tsv")
+    assert(events_name("night.edf") == "")
+    assert(events_name("a/b_eeg.edf") == "")
+    assert(events_name("") == "")
+}
+
+/// A recording of 100 seconds.
+priv fn long() -> Recording { Recording { format: .Int16, layout: .Records, header: 0, records: 100, span: 1.0, size: 2, short: false, date: "", time: "", channels: [] } }
+
+test "a table of events is read" {
+    let n = long().event_table(std.bytes.of_str("onset\tduration\ttrial_type\tvalue\r\n1.5\t0.25\tgo\t3\r\n2\tn/a\tn/a\t4\r\nn/a\t1\tgo\t3\r\n\r\n-0.5\t-1\tSTATUS\tn/a\r\n3\r\n"))?
+    assert([e.text.clone() for e in n] == ["go", "4", "event", "event"])
+    assert([e.at for e in n] == [1.5, 2.0, -0.5, 3.0])
+    assert([e.lasts for e in n] == [0.25, 0.0, 0.0, 0.0])
+    // Columns in any order, quotes, and an old encoding.
+    let q: Vec<u8> = [114, 101, 115, 116, 32, 252]
+    let d = std.bytes.of_str("Value\tOnset\n")
+    for b in q { d.push(b) }
+    for b in std.bytes.of_str("\t\"7\"\n") { d.push(b) }
+    let m = long().event_table(d)?
+    assert(m[0].at == 7.0)
+    assert(m[0].text == "rest ü")
+    assert(long().event_table(std.bytes.of_str("onset\tduration\n"))?.len() == 0)
+}
+
+test "a table that can't be right is refused" {
+    let r = long()
+    assert((try r.event_table(std.bytes.of_str("time\ttype\n1\tgo\n"))) is .Err(.NotEvents))
+    assert((try r.event_table([])) is .Err(.NotEvents))
+    // Samples or milliseconds in place of seconds.
+    assert((try r.event_table(std.bytes.of_str("onset\ttrial_type\n40\tgo\n2215\tgo\n4711\tgo\n"))) is .Err(.LateEvents))
+}

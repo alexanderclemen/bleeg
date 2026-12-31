@@ -8,7 +8,8 @@ recording, name the folder (.ds). A FIF recording that goes on in further files 
 Tables are written as CSV and pictures as SVG. Every table has a line of names on top.
 
   info FILE                    what is in the file
-  notes FILE                   its annotations: start, length, text, separated by tabs
+  notes FILE                   its annotations: start, length, text, separated by tabs. Without any, the codes on its trigger
+                               channel. A table named like the recording (BIDS: x_events.tsv for x_eeg.bdf) goes before both
                                (in recorded time, which leaves out the pauses of an interrupted recording)
   csv FILE OUT [options]       samples as a table, in µV, fT and fT/cm
   svg FILE OUT [options]       a page of traces as a picture
@@ -105,7 +106,8 @@ Options for average, epochs, compare, trials and effect:
   --baseline A:B               take away the mean between these seconds from the event (from --before to 0), or none
   --reject UV                  drop epochs in which a voltage varies by more than this from peak to peak; for MEG give
                                each kind its limit, in fT and fT/cm: mag=4000,grad=3000,eeg=100
-  --notes FILE                 annotations from another file
+  --notes FILE                 annotations from another file, a table of events (.tsv), or the recording itself when a table
+                               beside it would go first
   --power HZ:HZ                instead of the voltage, how strong these frequencies are, in dB (70:150 is high gamma);
                                csv takes it too
 Options for timefreq, which also takes --events, --before (0.5), --after (1), --reject and --notes from above:
@@ -630,7 +632,7 @@ priv fn kind(k: bleeg.Kind) -> str {
     }
 }
 
-priv fn info(r: bleeg.Recording) needs { std.sys.Stdio } {
+priv fn info(r: bleeg.Recording, table: str) needs { std.sys.Stdio } {
     let o = std.bytes.Bytes.new()
     let when = if r.date.len() > 0 { "recorded ${r.date} at ${r.time}" } else { "without a date" }
     o.push_str("${r.format_name()}, ${bleeg.clock(r.seconds())}, $when\n")
@@ -640,7 +642,9 @@ priv fn info(r: bleeg.Recording) needs { std.sys.Stdio } {
     if left.len() > 0 { o.push_str("Outside noise that --projections takes out: ${std.text.join([p.name.clone() for p in left], ", ")}\n") }
     if r.projections.len() > left.len() { o.push_str("Already taken out: ${std.text.join([p.name.clone() for p in r.projections.filter { p => p.done }], ", ")}\n") }
     if r.channels.any({ c => c.bad }) { o.push_str("Marked as bad and left out unless named: ${std.text.join([c.label.clone() for c in r.channels.filter { c => c.bad }], ", ")}\n") }
-    if r.trigger is .Some(c) { o.push_str("Events are read from ${r.channels[c.to_u64()].label}.\n") }
+    if table.len() > 0 { o.push_str("Events are read from $table.\n") } else if r.trigger is .Some(c) {
+        o.push_str("Events are read from ${r.channels[c.to_u64()].label}${if r.family is .Edf && r.keeper() is .Some(_) { ", unless there are annotations" } else { "" }}.\n")
+    }
     o.push_str(pauses(r))
     o.push_str("\nnumber\tname\tkind\tunit\tHz\tfilters\n")
     for i in 0..r.channels.len() {
@@ -746,7 +750,7 @@ priv fn run(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fa
     let file = if cmd == "clean" { opened(a[1])? } else { settled(a[1])? }
     let r = file.r.clone()
     if cmd == "info" {
-        info(r)
+        info(r, if beside_it(a[1], r).len() > 0 { last(table_of(a[1])) } else { "" })
         return
     }
     if cmd == "notes" {
@@ -762,7 +766,9 @@ priv fn run(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fa
     let o = options(cmd, a, 3)?
     let read = parts_of(a[1], file)
     if o.notes.len() > 0 {
-        for p in parts_of(o.notes, opened(o.notes)?) { read.push(p.clone()) }
+        if is_table(o.notes) { read.push(o.notes.clone()) } else {
+            for p in parts_of(o.notes, opened(o.notes)?) { read.push(p.clone()) }
+        }
     }
     spare(a[2], read)?
     if cmd == "clean" {

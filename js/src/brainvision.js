@@ -7,11 +7,20 @@ const MOST_MARKERS = 1 << 26;
 const asBlob = s => s instanceof Blob ? s : new Blob([s]);
 const lost = message => new EegError('missing-file', message);
 
+/** The recording among the files, and the table with its events if that was given too. */
+async function gather(engine, source) {
+  const tables = [source].flat().filter(s => /_events\.tsv$/i.test(s.name ?? '')), rest = [source].flat().filter(s => !tables.includes(s));
+  if (!tables.length || !rest.length) return gatherSignals(engine, source);
+  const wanted = new Set(rest.map(s => engine.text('eeg_events_name', new TextEncoder().encode(s.name ?? '')).toLowerCase()));
+  const table = tables.find(t => wanted.has(t.name.toLowerCase()));
+  return { ...await gatherSignals(engine, rest), table: { name: (table ?? tables[0]).name, blob: table } };
+}
+
 /**
  * Sort out what the caller gave: one file, or the header, markers and data of a BrainVision recording in any order.
  * Files are found by the names in the header; bytes without a name by what they are.
  */
-async function gather(engine, source) {
+async function gatherSignals(engine, source) {
   const all = await Promise.all([source].flat().map(async s => { const blob = asBlob(s); return { blob, name: s.name ?? '', part: engine.call('eeg_part', await bytesOf(blob, 0, 200)) }; }));
   if (all.some(f => f.part === 5)) return gatherSet(engine, all);
   if (all.some(f => f.part === 4)) return gatherCtf(engine, all);

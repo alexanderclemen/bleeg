@@ -12,6 +12,8 @@ What bleeg does by itself, and what can trip you up. The limits of each analysis
 - **MEG** is read from FIF files (Elekta, MEGIN, and whatever MNE wrote) and CTF folders, in fT and fT/cm. The codes on the trigger channel become annotations named by their number,
   channels that the file marks as bad stay out unless you name them, and `mag`, `grad` and `eeg` stand for all good channels of a kind. `--projections` takes out the outside noise that a FIF file
   describes; the viewer does so by itself and says it. [What this can't do](COMPARED.md#limits).
+- **Events** come from the annotations of a file, or else from its trigger channel, such as BioSemi's Status, where they are named by their number. When a table with the events lies beside a recording named by the BIDS standard
+  (`sub-01_task-x_events.tsv` for `sub-01_task-x_eeg.bdf`), they come from there instead, and bleeg says so. In the viewer open both files together. [What to know about both](COMPARED.md#limits).
 - **Days of recording** go through `bleeg measures`, which writes 58 numbers per channel and 57 for all together, for every piece, about rhythms, spikes, ripples and how lines go together, and
   goes on where it stopped. [What it measures](BLOOD.md#days-of-recording).
 - **Interrupted recordings** (EDF+D, breaks in BrainVision, EEGLAB, FIF and CTF) are read with their pauses. All times count recorded signal only. No filter, spectrum

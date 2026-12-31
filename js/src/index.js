@@ -7,15 +7,26 @@ import { takeApart } from './ica.js';
 /** Start the engine. `open` does this by itself. */
 export async function load() { await boot(); }
 
-/** Open a recording from a File, a Blob or bytes, or from a list with the files of a BrainVision, EEGLAB, CTF or divided FIF recording. Only the parts that are needed are read. */
+/** Open a recording from a File, a Blob or bytes, or from a list with the files of a BrainVision, EEGLAB, CTF or divided FIF recording, and the table with its events (BIDS `events.tsv`). Only the parts that are needed are read. */
 export async function open(source) {
-  const engine = await boot(), { blob, start, facts: more } = await gather(engine, source);
+  const engine = await boot(), { blob, start, facts: more, table } = await gather(engine, source);
   const facts = { ...JSON.parse(engine.text('eeg_open', start, blob.size)), ...more }, head = more ? start : start.slice(0, facts.header);
   const clock = facts.interrupted ? await clockOf(engine, blob, head, facts) : facts.pauses ? Float64Array.from([facts.begin, ...facts.pauses.flat()], v => v ?? NaN) : facts.blocks.length ? Float64Array.from([facts.begun, ...facts.stops.flat()], v => v ?? NaN) : null;
-  const recording = new Recording(engine, blob, clock && !facts.blocks.length ? await bytesOf(new Blob(more ? [head, '\0bleeg pauses\0', clock] : [head, clock])) : head, facts, clock);
+  const whole = clock && !facts.blocks.length ? await bytesOf(new Blob(more ? [head, '\0bleeg pauses\0', clock] : [head, clock])) : head;
+  const recording = new Recording(engine, blob, whole, facts, clock, table && await eventsOf(engine, whole, blob.size, table));
   /** What was opened, to open it once more somewhere else, such as in a worker. */
   recording.source = source;
   return recording;
+}
+
+/** The events of a table, or why it can't be used. One without events takes nothing away. */
+async function eventsOf(engine, head, size, { name, blob }) {
+  try {
+    if (!blob) throw new EegError('not-events', 'Its name belongs to another recording.');
+    if (blob.size > 1 << 26) throw new EegError('not-events', 'This table is too long.');
+    const notes = JSON.parse(engine.text('eeg_event_table', head, size, await bytesOf(blob, 0, blob.size)));
+    return notes.length ? { name, notes: notes.sort((a, b) => a.at - b.at) } : undefined;
+  } catch (e) { if (!(e instanceof EegError)) throw e; return { unused: `${name} isn't used. ${e.message}` }; }
 }
 
 /**
@@ -65,9 +76,9 @@ const pairs = list => Array.from({ length: list.length / 2 }, (_, i) => [list[2 
 function flat(list) { const n = list[0].length, out = new Float64Array(n * list.length); list.forEach((v, i) => out.set(v, i * n)); return out; }
 
 export class Recording {
-  #engine; #blob; #head; #facts; #held = null; #base = null; #codes = null; #jumps = [];
-  constructor(engine, blob, head, facts, clock) {
-    this.#engine = engine; this.#blob = blob; this.#facts = facts; this.#head = head;
+  #engine; #blob; #head; #facts; #held = null; #base = null; #codes = null; #table = null; #jumps = [];
+  constructor(engine, blob, head, facts, clock, table) {
+    this.#engine = engine; this.#table = table?.notes ?? null; this.#blob = blob; this.#facts = facts; this.#head = head;
     this.format = facts.format; this.date = facts.date; this.time = facts.time; this.cutShort = facts.short; this.missing = facts.missing;
     /** Of a divided FIF recording the next file, when it wasn't given: then this is only the part before it. */
     this.continues = facts.continues;
@@ -77,9 +88,11 @@ export class Recording {
     this.shielded = facts.shielded;
     /** Patterns of outside noise that a MEG recording describes, to take out with `projections: true`; `done` when the file is without them already. */
     this.projections = facts.projections;
+    /** The name of the table from which the annotations come, if they do, or why one that was given isn't used. */
+    this.events = table?.name; this.unused = table?.unused;
     this.seconds = facts.records * facts.span;
     this.channels = facts.channels.map((c, index) => ({ index, ...c, place: c.place.length ? { x: c.place[0], y: c.place[1], z: c.place[2] } : null }));
-    /** The channel whose codes mark the events of a MEG recording. */
+    /** The channel whose codes mark the events of an EDF, BDF or MEG recording, such as BioSemi's Status. */
     this.trigger = facts.trigger === null ? undefined : this.channels[facts.trigger];
     /** The channels that hold signals and not annotations. */
     this.signals = this.channels.filter(c => c.kind !== 'notes');
@@ -212,19 +225,29 @@ export class Recording {
   /** All annotations: { at, lasts, text }, in recorded seconds from the first sample. `found` hears of them piece by piece. */
   async notes(found) {
     let all = [];
+    if (this.#table) { all = this.#table.map(n => ({ ...n })); found?.(all); return all; }
     // BrainVision markers were read when the recording was opened.
     if (this.#facts.blocks.length) { all = await this.#coded(); if (all.length) found?.(all); return all; }
     if (this.#facts.notes) { all = this.#facts.notes.map(n => ({ ...n })).sort((a, b) => a.at - b.at); if (all.length) found?.(all); return all; }
-    if (this.signals.length === this.channels.length) return all;
+    const c = this.trigger, codes = [];
+    if (this.signals.length === this.channels.length && !c) return all;
     // The first record may start a fraction of a second after the time in the header.
     // Of interrupted recordings the engine knows that already.
     this.#base ??= this.#facts.interrupted ? 0 : this.#notes(await this.#records(0, 1), true)[0]?.at ?? 0;
     for await (const part of piecesOf(this.#blob, this.#facts)) {
       // In whole nanoseconds, so that 8.204 - 0.25 is 7.954 and falls on the same sample as in the command line.
       const got = this.#notes(part, false).map(n => ({ ...n, at: this.#base ? Math.round((n.at - this.#base) * 1e9) / 1e9 : n.at }));
-      if (!got.length) continue;
+      // Programs that copy the codes into annotations often leave the channel there.
+      if (c && !all.length && !got.length) codes.push(this.#engine.sized(Float64Array, Math.round(part.length / this.#facts.size * c.rate * this.#facts.span), 'eeg_codes', this.#head, this.#blob.size, part, c.index));
+      if (!got.length) { if (c && found?.(all) === false) return all; continue; }
       all = all.concat(got).sort((a, b) => a.at - b.at);
       if (found?.(all) === false) break;
+    }
+    if (codes.length && !all.length) {
+      const x = new Float64Array(codes.reduce((n, p) => n + p.length, 0));
+      codes.reduce((at, p) => { x.set(p, at); return at + p.length; }, 0);
+      all = JSON.parse(this.#engine.text('eeg_status', x, c.rate));
+      if (all.length) found?.(all);
     }
     return all;
   }

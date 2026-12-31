@@ -5,7 +5,7 @@ Two ways in: ES modules (`index.js`, `viewer.js`) or plain script tags (`index.s
 
 ## Library
 
-`open(source)` takes a File, a Blob or bytes and gives a `Recording`. For BrainVision give a list of the three files (.vhdr, .vmrk, .eeg) in any order, for EEGLAB the `.set` file, with its `.fdt` if there is one, for CTF a list of the files in its folder, and for a FIF recording in several files a list of these. Of a
+`open(source)` takes a File, a Blob or bytes and gives a `Recording`. For BrainVision give a list of the three files (.vhdr, .vmrk, .eeg) in any order, for EEGLAB the `.set` file, with its `.fdt` if there is one, for CTF a list of the files in its folder, and for a FIF recording in several files a list of these. A table with the events (BIDS `…_events.tsv`) can be in the list too. Of a
 File only the parts that are needed are read, so long recordings don't have to fit in memory. An EDF+D file is read once when it is opened, to find its pauses. `openSample()` gives a made-up one.
 
 | `Recording` | |
@@ -13,12 +13,13 @@ File only the parts that are needed are read, so long recordings don't have to f
 | `format`, `date`, `time`, `seconds`, `cutShort` | from the header; `cutShort` when the file holds less than it promises |
 | `channels`, `signals` | all channels, and those that aren't annotations: `label`, `unit`, `filters`, `kind`, `rate`, for a contact inside the skull `shaft`, its electrode, `bad` when the file says so, and for MEG `place`. Bad channels only take part when they are named |
 | `missing` | the name of a BrainVision marker file that wasn't given; then there are no annotations and no date |
-| `projections`, `trigger`, `shielded`, `files`, `continues` | of MEG and EEGLAB: patterns of outside noise that the file describes, the channel with the event codes, whether MaxShield distorts the signals, the files that were used, and the next one when it wasn't given |
+| `trigger`, `events`, `unused` | the channel with the event codes; the name of the table from which the annotations come; why a table that was given isn't used |
+| `projections`, `shielded`, `files`, `continues` | of MEG and EEGLAB: patterns of outside noise that the file describes, whether MaxShield distorts the signals, the files that were used, and the next one when it wasn't given |
 | `pauses`, `runs(rate?)`, `elapsed(t)` | where an interrupted recording stood still, its continuous runs, and the seconds that had really passed at a recorded time |
 | `montages`, `ears` | bipolar lines to give as `channels` (`longitudinal`, `transverse`, and `shafts` along each electrode inside the skull), and both ear electrodes; empty when the file lacks them |
 | `samples({ channels, from, to, ...filters })` | the samples of a stretch of time, voltages in µV, magnetometers in fT, gradiometers in fT/cm |
 | `lines({ channels, from, to, columns, ...filters })` | the same made ready for painting, at most two numbers per column of pixels |
-| `notes(found?)` | the annotations. Reads the whole file, in pieces; `found` hears of each piece and may return `false` to stop |
+| `notes(found?)` | the annotations: from the table of events if there is one, else from the file, else the codes on its trigger channel. Reads the whole file, in pieces; `found` hears of each piece and may return `false` to stop |
 | `spectrum({ channels, from, to, during, notes, segment, ...filters })` | power per frequency (Welch) in µV²/Hz, and `bands` in µV² (NaN for a band above half the sample rate); `during` keeps to the time while an annotation holds |
 | `stretches(text, notes?)` | when the annotations with this text hold, as pairs of start and end |
 | `epochs({ events, before, after, baseline, reject, channels, notes, ...filters })` | the time around every annotation with one of these texts, epochs × lines × samples; 0.2 s before to 0.8 s after |

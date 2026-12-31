@@ -148,5 +148,19 @@ with tempfile.TemporaryDirectory() as tmp:
             got = run("info", "lost.set")
             if got.returncode not in (0, 1): good = False; print(kind, k, got.returncode, got.stderr[-200:])
         check(f"150 damaged copies of {kind} end in an answer", good)
+    # The table with the events of a recording lies beside it under a name of the BIDS standard.
+    edf("sub-1_eeg.edf", ["Fp1", "Cz"], b"+1\x14T1\x14\0")
+    def table(text):
+        with open("sub-1_events.tsv", "wb") as f: f.write(text)
+        return run("notes", "sub-1_eeg.edf")
+    got = table(b"onset\tduration\ttrial_type\n2\t0.5\tgo\n3\tn/a\tstop\n")
+    check("events come from the table beside a recording", got.stdout == b"2.0\t0.5\tgo\n3.0\t0.0\tstop\n" and b"sub-1_events.tsv" in got.stderr and b"read from sub-1_events.tsv" in run("info", "sub-1_eeg.edf").stdout)
+    whole = bytes_of("sub-1_events.tsv")
+    check("which nothing replaces", b"can't replace" in run("average", "sub-1_eeg.edf", "./sub-1_events.tsv", "--events", "go").stderr and bytes_of("sub-1_events.tsv") == whole)
+    check("--notes takes the recording's own events, or any table", run("average", "sub-1_eeg.edf", "t.csv", "--events", "T1", "--notes", "sub-1_eeg.edf").returncode == 0
+          and run("average", "a.edf", "t.csv", "--events", "stop", "--notes", "sub-1_events.tsv").returncode == 0)
+    for text in (b"", b"onset\n", b"time\n1\n", b"onset\ttype\n2215\tgo\n4711\tgo\n", bytes(random.randrange(256) for _ in range(3000))):
+        got = table(text)
+        check(f"a table that is no use takes nothing away: {text[:12]}", got.returncode == 0 and got.stdout == b"1.0\t0.0\tT1\n")
     os.chdir("/")
 sys.exit(int(bad > 0))
