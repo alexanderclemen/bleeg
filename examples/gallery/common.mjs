@@ -7,7 +7,7 @@ import { isMainThread, parentPort, Worker, workerData } from 'node:worker_thread
 import { effectSize, open, tTest } from '../../js/dist/index.js';
 
 // Near black with one red: red is what a figure is about, bone what it is compared with, grey the rest.
-export const PAPER = '#0a0a0a', INK = '#f2efe9', SOFT = '#a3a19b', GRID = '#232220', LINE = '#5a5853', RED = '#dc1f3a', BONE = '#f2efe9', GREY = '#8a8a8a', BLUE = '#4d9dff';
+export const PAPER = '#0a0a0a', INK = '#f2efe9', SOFT = '#a3a19b', GRID = '#232220', LINE = '#5a5853', RED = '#dc1f3a', BONE = '#f2efe9', GREY = '#8a8a8a', BLUE = '#7d9fc4';
 
 /** The folder with the recordings, and the files in it that fit a pattern, in order. */
 export const DATA = process.argv[2];
@@ -167,7 +167,7 @@ export function moving(people, { times, places, frame, start, limit, chosen, tit
   const all = times.map((_, i) => mean(people.map(p => p.course[i]).filter(Number.isFinite)));
   const ticks = (a, b, step) => Array.from({ length: Math.floor(b / step) - Math.ceil(a / step) + 1 }, (_, i) => (Math.ceil(a / step) + i) * step);
   const chart = `<svg viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true">${ticks(low, high, 10).map(v => `<path d="M0 ${down(v)}H1000" stroke="${GRID}"/>`).join('')}<path d="M${across(0)} 0V1000" stroke="${LINE}"/>`
-    + `${people.map(p => `<path d="${line(p.course)}" stroke="${GREY}" opacity=".45"/>`).join('')}<path d="${line(all)}" stroke="${RED}" stroke-width="3"/><path id="own" stroke="${BLUE}" stroke-width="2.5"/></svg><i id="lasts"></i><i id="now"></i>`
+    + `${people.map(p => `<path d="${line(p.course)}" stroke="${GREY}" opacity=".45"/>`).join('')}<path d="${line(all)}" stroke="${RED}" stroke-width="3"/><path id="own" stroke="${BLUE}" stroke-width="2"/></svg><i id="lasts"></i><i id="now"></i>`
     + ticks(low, high, 10).map(v => `<span class="y" style="top:${down(v) / 10}%">${v}</span>`).join('') + ticks(from, to, 60).map(t => `<span class="x" style="left:${across(t) / 10}%">${t} s</span>`).join('');
   const data = people.map(({ name, long, rows, course }) => {
     const colours = rows.map((r, i) => `${shade(mean(r.filter(Number.isFinite)) / limit)} ${+(100 * i / (rows.length - 1)).toFixed(1)}%`).join(',');
@@ -187,7 +187,7 @@ h1,h2{font-size:19px;line-height:1.3;font-weight:600;margin:0}h2{font-size:16px;
 #course{grid-column:1/-1}#course p{margin:0;font-size:14px;color:${SOFT}}#course p b{font-weight:400;color:#ff5a70}#course p b:first-child{color:${BLUE}}
 #chart{position:relative;height:220px;margin:12px 14px 26px 34px;cursor:pointer}#chart svg{position:absolute;width:100%;height:100%}#chart path{fill:none;vector-effect:non-scaling-stroke;stroke-linejoin:round}
 #chart span{position:absolute;font-size:13px;color:${SOFT};white-space:nowrap;pointer-events:none}#chart .y{right:100%;margin-right:8px;transform:translateY(-50%)}#chart .x{top:100%;margin-top:4px;transform:translateX(-50%)}
-#lasts{position:absolute;top:0;bottom:0;background:${BLUE};opacity:.13;pointer-events:none}
+#lasts{position:absolute;top:0;bottom:0;background:${BLUE};opacity:.08;pointer-events:none}
 #now{position:absolute;top:0;bottom:0;width:2px;margin-left:-1px;background:${INK};pointer-events:none}
 #time{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin-top:10px}
 #second{white-space:nowrap;font-size:40px;line-height:1.1;font-variant-numeric:tabular-nums}
@@ -206,7 +206,7 @@ button{font:inherit;border:0;border-radius:4px;cursor:pointer}button:focus-visib
 #play{min-width:96px;min-height:44px;color:${PAPER};background:${INK}}
 #scale{flex:1 1 220px;font-size:13px;color:${SOFT}}#scale div{height:10px;background:linear-gradient(90deg,${scale})}#scale p{display:flex;justify-content:space-between;margin:4px 0 0}
 #list button{display:grid;grid-template-columns:3ch 5ch minmax(0,1fr);gap:10px;align-items:center;width:100%;height:30px;padding:0 8px;text-align:right;font-size:14px;color:${SOFT};background:none}
-#list button:hover{background:#1a1a1a}#list button[aria-pressed=true]{color:${PAPER};background:${BLUE}}
+#list button:hover{background:#1a1a1a}#list button[aria-pressed=true]{color:${INK};background:#22303f}
 #list span:last-child{position:relative;display:block;height:16px}#list i{position:absolute;top:-3px;bottom:-3px;width:2px;background:${RED}}
 #note{color:${SOFT};font-size:14px;max-width:76ch;margin:0;grid-column:1/-1}
 </style></head><body><main>
