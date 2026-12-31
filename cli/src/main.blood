@@ -16,6 +16,9 @@ Tables are written as CSV and pictures as SVG. Every table has a line of names o
                                remove patient, staff, equipment and date from the header (EDF and BDF)
   spectrum FILE OUT [options]  power per frequency, in the square of these units per Hz
   bands FILE OUT [options]     power in delta, theta, alpha, beta and gamma or in --bands, and the share of each
+  rhythms FILE OUT [options]   rhythms apart from the background of the spectrum, which falls steadily from slow to fast: how
+                               steeply it falls, and where, how high and how wide rhythms rise above it; a picture (.svg) or
+                               a table (.csv)
   average FILE OUT [options]   mean of the epochs around annotations (ERP), and its standard error
   epochs FILE OUT [options]    every epoch by itself
   trials FILE OUT [options]    one row per event with the mean over a window of time, ready for mixed models in R
@@ -62,13 +65,14 @@ Options for everything that writes a table or a picture:
   --projections                take out the patterns of outside noise that a MEG recording holds; info lists them
   --low HZ, --high HZ, --notch HZ,HZ
                                notch takes up to eight frequencies, such as 50,100,150
-Options for spectrum and bands:
+Options for spectrum, bands and rhythms:
   --segment S                  length of the pieces that are averaged (4)
   --during TEXT                only while this annotation holds: for its own length, or until the next one
-  --each-note                  bands: every annotation text by itself
-  --every S                    bands: one row per so many seconds
-  --bands high=70:150,...      bands: these instead of the usual ones, in Hz
+  --each-note                  not for spectrum: every annotation text by itself
+  --every S                    not for spectrum: one row per so many seconds
+  --bands high=70:150,...      not for spectrum: these instead of the usual ones, in Hz
   --notes FILE                 annotations for --during and --each-note from another file, such as a sleep scoring
+  --frequencies HZ:HZ          rhythms: where to look for the background (2:40)
 Options for measures (which needs no filters):
   --length S                   how long each piece is (60)
   --every S                    from the start of one piece to the next (as --length): --length 60 --every 600 looks at one
@@ -160,7 +164,7 @@ Options for map:
 
 priv fn known(cmd: str) -> bool {
     match cmd {
-        "info" | "notes" | "csv" | "svg" | "clean" | "spectrum" | "bands" | "average" | "epochs" | "map" | "compare" | "trials" | "effect" | "ica" | "sample" | "measures" | "foretell" | "score" | "group" | "alike" | "repair" | "timefreq" | "connect" | "decode" | "sleep" => true,
+        "info" | "notes" | "csv" | "svg" | "clean" | "spectrum" | "bands" | "rhythms" | "average" | "epochs" | "map" | "compare" | "trials" | "effect" | "ica" | "sample" | "measures" | "foretell" | "score" | "group" | "alike" | "repair" | "timefreq" | "connect" | "decode" | "sleep" => true,
         _ => false,
     }
 }
@@ -360,7 +364,8 @@ priv fn options(cmd: str, a: Vec<str>, from: u64) -> Options fails { Wrong } {
     let svg = cmd == "svg"
     let ica = cmd == "ica"
     if ica { o.look.low = 1.0 }
-    let bands = cmd == "bands"
+    let hills = cmd == "rhythms"
+    let bands = cmd == "bands" || hills
     let power = bands || cmd == "spectrum"
     let windowed = cmd == "trials" || cmd == "effect"
     let tells = cmd == "decode"
@@ -423,7 +428,7 @@ priv fn options(cmd: str, a: Vec<str>, from: u64) -> Options fails { Wrong } {
                 o.bands = word(a, i)?
             } else if !clean && k == "--bad" {
                 o.bad = word(a, i)?
-            } else if maps && k == "--frequencies" {
+            } else if (maps || hills) && k == "--frequencies" {
                 o.frequencies = word(a, i)?
             } else if maps && k == "--cycles" {
                 o.cycles = above(a, i)?
@@ -693,17 +698,17 @@ priv fn run(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fa
         foretell(a)?
         return
     }
-    let power = cmd == "spectrum" || cmd == "bands"
+    let power = cmd == "spectrum" || cmd == "bands" || cmd == "rhythms"
     let windowed = cmd == "trials" || cmd == "effect"
     let cuts = cmd == "average" || cmd == "epochs" || cmd == "compare" || windowed
-    let writes = cmd == "measures" || cmd == "csv" || cmd == "svg" || cmd == "clean" || cmd == "ica" || cmd == "repair" || cmd == "timefreq" || cmd == "connect" || cmd == "decode" || cmd == "sleep" || power || cuts
+    let writes = cmd == "measures" || cmd == "csv" || cmd == "svg" || cmd == "clean" || cmd == "ica" || cmd == "repair" || cmd == "timefreq" || cmd == "rhythms" || cmd == "connect" || cmd == "decode" || cmd == "sleep" || power || cuts
     if !writes && cmd != "info" && cmd != "notes" { fail Wrong { why: "no command called $cmd" } }
     if a[1].starts_with("--") { fail Wrong { why: "the recording comes first: bleeg $cmd FILE${if writes { " OUT [options]" } else { "" }}" } }
     if writes && (a.len() < 3 || a[2].starts_with("--")) { fail Wrong { why: "$cmd needs a name for the result, right after the recording" } }
     if !writes && a.len() > 2 { fail Wrong { why: "$cmd doesn't know ${a[2]}" } }
     if writes && a[1] == a[2] { fail Wrong { why: "the result can't replace the recording itself" } }
-    if writes { fitting(a[2], cmd == "svg" || cmd == "timefreq" || cmd == "connect" || cmd == "decode" || cmd == "sleep")? }
-    if (cmd == "timefreq" || cmd == "connect" || cmd == "decode") && !std.text.ascii_lower_str(a[2]).ends_with(".svg") && !std.text.ascii_lower_str(a[2]).ends_with(".csv") { fail Wrong { why: "the name of the result has to end in .svg for a picture or in .csv for a table" } }
+    if writes { fitting(a[2], cmd == "svg" || cmd == "timefreq" || cmd == "rhythms" || cmd == "connect" || cmd == "decode" || cmd == "sleep")? }
+    if (cmd == "timefreq" || cmd == "rhythms" || cmd == "connect" || cmd == "decode") && !std.text.ascii_lower_str(a[2]).ends_with(".svg") && !std.text.ascii_lower_str(a[2]).ends_with(".csv") { fail Wrong { why: "the name of the result has to end in .svg for a picture or in .csv for a table" } }
     if cmd == "sleep" && !([".svg", ".csv", ".edf"].any({ e => std.text.ascii_lower_str(a[2]).ends_with(e) })) { fail Wrong { why: "the name of the result has to end in .csv for a table, in .svg for a picture or in .edf for annotations" } }
     // Cleaning needs no times, so it also works when they make no sense.
     let file = if cmd == "clean" { opened(a[1])? } else { settled(a[1])? }
@@ -743,7 +748,7 @@ priv fn run(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fa
         save(a[2], move d)?
         return
     }
-    let m = montage(r, o, power || cuts || cmd == "ica" || cmd == "timefreq" || cmd == "connect" || cmd == "decode" || cmd == "sleep" || cmd == "measures", cmd == "measures")?
+    let m = montage(r, o, power || cuts || cmd == "ica" || cmd == "timefreq" || cmd == "rhythms" || cmd == "connect" || cmd == "decode" || cmd == "sleep" || cmd == "measures", cmd == "measures")?
     if m.traces.len() == 0 { fail Wrong { why: if r.channels.any({ c => !(c.kind is .Notes) }) { "no channel of this file says that it is a voltage; choose some with --channels" } else { "this file has no signals" } } }
     // A high pass at or above half the sample rate would do nothing, although nothing should be left.
     let slow = m.traces.filter { t => o.look.low > 0.0 && o.look.low >= r.rate(t.plus.to_u64()) / 2.0 }
@@ -768,6 +773,10 @@ priv fn run(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fa
     }
     if cmd == "timefreq" {
         timefreq(a[1], a[2], file, m, o)?
+        return
+    }
+    if cmd == "rhythms" {
+        rhythms(a[1], a[2], file, m, o)?
         return
     }
     if power {

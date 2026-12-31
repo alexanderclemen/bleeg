@@ -1,0 +1,67 @@
+namespace bleeg_cli
+
+// Rhythms apart from the background of the spectrum: a table with a row per channel, or a picture.
+
+fn rhythms(path: str, to: str, file: Opened, m: bleeg.Montage, given: Options) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+    let o = given.clone()
+    let r = file.r.clone()
+    let table = std.text.ascii_lower_str(to).ends_with(".csv")
+    let rate = r.rate(m.traces[0].plus.to_u64())
+    let (low, high): (f64, f64) = if o.frequencies.len() > 0 { span("--frequencies", o.frequencies)? } else { (2.0, 40.0) }
+    if high > rate / 2.0 { fail Wrong { why: "$rate samples per second show nothing above ${rate / 2.0} Hz; choose lower --frequencies" } }
+    if o.look.low > low || o.look.high > 0.0 && o.look.high < high { fail Wrong { why: "--low and --high would bend the background; keep them outside of --frequencies, which go from $low to $high Hz" } }
+    if o.segment < 2.0 / bleeg.HILL_WIDTHS.0 { fail Wrong { why: "--segment has to be 2 seconds or longer, to tell rhythms from the background" } }
+    if high / low < 3.0 { fail Wrong { why: "--frequencies need a wider range to show the background, such as 2:40" } }
+    let unit = squared(shared(r, m)?)
+    let bands = bands_of(o)?.filter { b => b.1 < high && b.2 > low }
+    let out = std.bytes.Bytes.new()
+    out.push_str("during,from,to,channel,segments,slope,offset,explained (%)")
+    for (name, _, _) in bands { out.push_str(",${cell("$name (Hz)")},${cell("$name (dB)")},${cell("$name width (Hz)")}") }
+    out.push_str("\n")
+    let all: Vec<bleeg.Hilly> = []
+    let poor: Vec<str> = []
+    for p in parts(path, file, o)? {
+        let s = spectra(path, r, m, o, p.spans)?
+        for k in 0..s.len() {
+            let name = r.trace_name(m.traces[k])
+            let title = if p.during.len() > 0 { "$name, ${p.during}" } else if o.every > 0.0 { "$name, ${bleeg.clock(p.from)}" } else { name.clone() }
+            out.push_str("${cell(p.during)},${p.from},${p.to},${cell(name)},${s[k].segments}")
+            let dead = false
+            let b = s[k].background(low, high) catch {
+                bleeg.Bad.Flat => {
+                    dead = true
+                    bleeg.Background { offset: 0.0, slope: 0.0, hills: [], fit: 0.0 }
+                },
+                e => fail wrong(e),
+            }
+            if dead {
+                if s[k].segments > 0 { tell("$title: a line without a signal; left empty") }
+                for _ in 0..3 + 3 * bands.len() { out.push_str(",") }
+                out.push_str("\n")
+                continue
+            }
+            if b.fit < 0.8 { poor.push(title.clone()) }
+            out.push_str(",${b.slope},${b.offset},${100.0 * b.fit}")
+            for (_, from, end) in bands { out.push_str(if b.highest(from, end) is .Some(h) { ",${h.at},${h.rise},${h.width}" } else { ",,," }) }
+            out.push_str("\n")
+            let hz: Vec<f64> = []
+            let power: Vec<f64> = []
+            for i in 0..s[k].power.len() {
+                let f = i.to_f64() * s[k].step
+                if f >= low - 0.000001 && f <= high + 0.000001 {
+                    hz.push(f)
+                    power.push(s[k].power[i])
+                }
+            }
+            all.push(bleeg.Hilly { title: title, hz: move hz, power: move power, back: b })
+        }
+    }
+    if all.len() == 0 { fail Wrong { why: "no stretch is as long as one segment; shorten it with --segment" } }
+    if poor.len() > 0 { tell("line and rhythms explain less than 80 % of the spectrum, so don't trust the numbers there: ${poor[0]}${if poor.len() > 1 { " and ${poor.len() - 1} more" } else { "" }}") }
+    if table {
+        save(to, std.bytes.Bytes.into_vec(move out))?
+        return
+    }
+    if all.len() > 100 { fail Wrong { why: "a picture of ${all.len()} spectra would be too full; choose some with --channels" } }
+    save(to, std.bytes.of_str(bleeg.hilly(all, unit) catch { e => fail wrong(e) }))?
+}

@@ -121,6 +121,18 @@ says("too short", "timefreq", "trials.edf", "o.svg", "--seconds", 1, "--frequenc
 says("calm part", "timefreq", "trials.edf", "o.svg", "--baseline", "20:90")
 says("too close to an end", "timefreq", "trials.edf", "o.svg", "--baseline", "0:1")
 
+says("", "rhythms", "s.edf", "back.csv", "--channels", "O1,Pz,Cz,Fz", "--each-note", code=0)
+rows = table("back.csv")
+alpha = {(r[0], r[3]): r[rows[0].index("alpha (Hz)")] for r in rows[1:]}
+check("alpha stands out with closed eyes", 8 < float(alpha["Eyes closed", next(r[3] for r in rows if "O1" in r[3])]) < 13, alpha)
+says("", "map", "back.csv", "back-map.svg", "--column", "slope", code=0)
+says("", "rhythms", "s.edf", "back.svg", code=0)
+says("above 30.0 Hz", "rhythms", "slow.edf", "o.csv", "--channels", "EMG")
+says("2 seconds or longer", "rhythms", "s.edf", "o.csv", "--segment", 1)
+says("bend the background", "rhythms", "s.edf", "o.csv", "--low", 5)
+says("wider range", "rhythms", "s.edf", "o.csv", "--frequencies", "8:12")
+says("has to end in .svg", "rhythms", "s.edf", "o")
+
 edf("two.edf", [("Cz", "uV", 100), ("Pz", "uV", 100)], 50, [(t + 0.3 * (t % 2), 0, "AB"[t % 2]) for t in range(1, 49)])
 says("in 100 % (50 is luck, p = 0.01)", "decode", "two.edf", "dec.csv", "--events", "A,B", "--baseline", "none", "--permutations", 100, "--window", "0:0.3", code=0)
 rows = table("dec.csv")

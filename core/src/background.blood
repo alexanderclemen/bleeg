@@ -1,0 +1,376 @@
+namespace bleeg
+
+// Rhythms apart from the background: a spectrum falls steadily from slow to fast, whether or not there is any rhythm. On double
+// logarithmic axes that fall is a straight line, and rhythms are hills on it. After Donoghue and others (2020): a robust line,
+// the hills one after the other as Gaussians, all hills fitted together, and the line once more without them.
+
+/// The widths that a hill may have, in Hz.
+pub const HILL_WIDTHS: (f64, f64) = (1.0, 8.0)
+const MOST_HILLS: u64 = 6
+/// A hill has to rise by this much, in powers of ten: a quarter more than the background.
+const LEAST_RISE: f64 = 0.1
+/// And by so many standard deviations of what is left.
+const CLEAR: f64 = 2.0
+
+@derive(Copy)
+pub struct Hill {
+    /// Its middle in Hz.
+    pub at: f64
+    /// How far it rises above the background, in dB.
+    pub rise: f64
+    /// Two standard deviations of the Gaussian, in Hz.
+    pub width: f64
+}
+
+pub struct Background {
+    /// Power at 1 Hz, as a power of ten.
+    pub offset: f64
+    /// The power falls with this power of the frequency: 1 for 1/f, 2 for 1/f².
+    pub slope: f64
+    /// Rhythms, from slow to fast.
+    pub hills: Vec<Hill>
+    /// The share of the spectrum's variance, in logarithms, that line and hills explain.
+    pub fit: f64
+}
+
+/// The power of the background at `hz`, in the spectrum's own unit.
+pub fn Background.power(b: Background, hz: f64) -> f64 { 10.0f64.pow(b.offset - b.slope * hz.log10()) }
+
+/// The highest hill whose middle lies in this band, the upper end not included.
+pub fn Background.highest(b: Background, low: f64, high: f64) -> Option<Hill> {
+    let out: Option<Hill> = .None
+    for h in b.hills {
+        if h.at < low || h.at >= high { continue }
+        if out is .Some(o) && o.rise >= h.rise { continue }
+        out = .Some(h)
+    }
+    out
+}
+
+/// Take a spectrum apart between two frequencies.
+pub fn Spectrum.background(s: Spectrum, low: f64, high: f64) -> Background fails { Bad } {
+    let hz: Vec<f64> = []
+    let y: Vec<f64> = []
+    for k in 1..s.power.len() {
+        let f = k.to_f64() * s.step
+        if f < low - 0.000001 || f > high + 0.000001 { continue }
+        // A dead line has no logarithm.
+        if !(s.power[k] > 0.0) || !s.power[k].is_finite() { fail .Flat }
+        hz.push(f)
+        y.push(s.power[k].log10())
+    }
+    let n = hz.len()
+    if n < 10 || s.step > HILL_WIDTHS.0 { fail .BadBand }
+    let x: Vec<f64> = [f.log10() for f in hz]
+    let everywhere: Vec<u64> = [i for i in 0..n]
+    let (o, e): (f64, f64) = straight(x, y, everywhere)
+    // Hills pull the line up, so the second line goes through the lowest points of what is left alone.
+    let left: Vec<f64> = [std.f64.max(y[i] - (o - e * x[i]), 0.0) for i in 0..n]
+    let sorted = left.clone()
+    sorted.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    let place = 0.025 * (n - 1).to_f64()
+    let at = place.floor().to_u64()
+    let edge = sorted[at] + (place - at.to_f64()) * (sorted[at + 1] - sorted[at])
+    let lowest: Vec<u64> = everywhere.filter { i => left[i] <= edge }
+    if lowest.len() >= 2 {
+        let (o2, e2): (f64, f64) = straight(x, y, lowest)
+        o = o2
+        e = e2
+    }
+    let flat: Vec<f64> = [y[i] - (o - e * x[i]) for i in 0..n]
+    // Middle, height and standard deviation of each hill, one after the other.
+    let p = hills_in(hz, flat, s.step)
+    if p.len() > 0 { p = settled_hills(hz, flat, p) }
+    let model: Vec<f64> = [hills_at(p, f) for f in hz]
+    let (o3, e3): (f64, f64) = straight(x, [y[i] - model[i] for i in 0..n], everywhere)
+    let mean = y.fold(0.0, { a, v => a + v }) / n.to_f64()
+    let bad: f64 = 0.0
+    let all: f64 = 0.0
+    for i in 0..n {
+        let d = y[i] - model[i] - (o3 - e3 * x[i])
+        bad += d * d
+        all += (y[i] - mean) * (y[i] - mean)
+    }
+    let out = Background { offset: o3, slope: e3, hills: [], fit: if all > 0.0 { 1.0 - bad / all } else { 0.0 } }
+    // Where hills overlap, each rises by what all together do at its middle.
+    for k in 0..p.len() / 3 { out.hills.push(Hill { at: p[3 * k], rise: 10.0 * hills_at(p, p[3 * k]), width: 2.0 * p[3 * k + 2] }) }
+    out.hills.sort_by { a, b => if a.at < b.at { .Less } else if a.at > b.at { .Greater } else { .Equal } }
+    out
+}
+
+/// The line through these points: its height at 0 and how steeply it falls.
+priv fn straight(x: Vec<f64>, y: Vec<f64>, who: Vec<u64>) -> (f64, f64) {
+    let n = who.len().to_f64()
+    let mx: f64 = 0.0
+    let my: f64 = 0.0
+    for i in who {
+        mx += x[i] / n
+        my += y[i] / n
+    }
+    let xx: f64 = 0.0
+    let xy: f64 = 0.0
+    for i in who {
+        xx += (x[i] - mx) * (x[i] - mx)
+        xy += (x[i] - mx) * (y[i] - my)
+    }
+    let slope = if xx > 0.0 { xy / xx } else { 0.0 }
+    (my - slope * mx, 0.0 - slope)
+}
+
+priv fn hills_at(p: Vec<f64>, hz: f64) -> f64 {
+    let sum: f64 = 0.0
+    for k in 0..p.len() / 3 {
+        let d = (hz - p[3 * k]) / p[3 * k + 2]
+        sum += p[3 * k + 1] * (0.0 - d * d / 2.0).exp()
+    }
+    sum
+}
+
+/// Take away the highest point's hill again and again, until nothing stands out.
+priv fn hills_in(hz: Vec<f64>, flat: Vec<f64>, step: f64) -> Vec<f64> {
+    let n = hz.len()
+    let left = flat.clone()
+    let all: Vec<(f64, f64, f64)> = []
+    let (thin, wide): (f64, f64) = HILL_WIDTHS
+    while all.len() < MOST_HILLS {
+        let top: u64 = 0
+        let mean: f64 = 0.0
+        for i in 0..n {
+            if left[i] > left[top] { top = i }
+            mean += left[i] / n.to_f64()
+        }
+        let spread: f64 = 0.0
+        for v in left { spread += (v - mean) * (v - mean) / n.to_f64() }
+        let height = left[top]
+        if height <= CLEAR * spread.sqrt() || height <= LEAST_RISE { break }
+        // The nearer side at which it has fallen to half tells its width.
+        let near: f64 = 0.0
+        for d in 1..n {
+            if top >= d && left[top - d] <= height / 2.0 || top + d < n && left[top + d] <= height / 2.0 {
+                near = d.to_f64()
+                break
+            }
+        }
+        let sd = if near > 0.0 { 2.0 * near * step / 2.354820045 } else { (thin + wide) / 4.0 }
+        sd = std.f64.clamp(sd, thin / 2.0, wide / 2.0)
+        all.push((hz[top], height, sd))
+        for i in 0..n {
+            let d = (hz[i] - hz[top]) / sd
+            left[i] -= height * (0.0 - d * d / 2.0).exp()
+        }
+    }
+    // What is cut off by an end isn't known to be a hill, and of two that share most of their ground the lower one goes.
+    let fine: Vec<(f64, f64, f64)> = all.filter { h => h.0 - hz[0] > h.2 && hz[n - 1] - h.0 > h.2 }
+    fine.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
+    let gone: Vec<bool> = [false for _ in fine]
+    for k in 1..fine.len() {
+        let a = fine[k - 1]
+        let b = fine[k]
+        if a.0 + 0.75 * a.2 > b.0 - 0.75 * b.2 { gone[if a.1 < b.1 { k - 1 } else { k }] = true }
+    }
+    let out: Vec<f64> = []
+    for k in 0..fine.len() {
+        if gone[k] { continue }
+        out.push(fine[k].0)
+        out.push(fine[k].1)
+        out.push(fine[k].2)
+    }
+    out
+}
+
+/// All hills together, by damped least squares (Levenberg and Marquardt). A middle stays within three standard deviations of where it was found.
+priv fn settled_hills(hz: Vec<f64>, flat: Vec<f64>, start: Vec<f64>) -> Vec<f64> {
+    let k = start.len()
+    let low: Vec<f64> = []
+    let high: Vec<f64> = []
+    for i in 0..k / 3 {
+        let reach = 3.0 * start[3 * i + 2]
+        for v in [std.f64.max(start[3 * i] - reach, hz[0]), 0.0, HILL_WIDTHS.0 / 2.0] { low.push(v) }
+        for v in [std.f64.min(start[3 * i] + reach, hz[hz.len() - 1]), std.f64.INFINITY, HILL_WIDTHS.1 / 2.0] { high.push(v) }
+    }
+    let p = start.clone()
+    let error = misfit(hz, flat, p)
+    let damp: f64 = 0.001
+    for _ in 0..500u64 {
+        let m: Vec<f64> = Vec.filled(k * k, 0.0)
+        let g: Vec<f64> = Vec.filled(k, 0.0)
+        let j: Vec<f64> = Vec.filled(k, 0.0)
+        for i in 0..hz.len() {
+            for h in 0..k / 3 {
+                let sd = p[3 * h + 2]
+                let d = (hz[i] - p[3 * h]) / sd
+                let e = (0.0 - d * d / 2.0).exp()
+                j[3 * h] = p[3 * h + 1] * e * d / sd
+                j[3 * h + 1] = e
+                j[3 * h + 2] = p[3 * h + 1] * e * d * d / sd
+            }
+            let r = flat[i] - hills_at(p, hz[i])
+            for a in 0..k {
+                g[a] += j[a] * r
+                for b in 0..k { m[a * k + b] += j[a] * j[b] }
+            }
+        }
+        // What stands at its limit and wants beyond it stays there.
+        for a in 0..k {
+            if !(p[a] <= low[a] && g[a] < 0.0 || p[a] >= high[a] && g[a] > 0.0) { continue }
+            g[a] = 0.0
+            for b in 0..k {
+                m[a * k + b] = 0.0
+                m[b * k + a] = 0.0
+            }
+            m[a * k + a] = 1.0
+        }
+        let better = false
+        let gain: f64 = 0.0
+        while damp < 10000000000.0 {
+            // Whatever would step over its limit goes just there, and the others are asked again.
+            let by: Vec<f64> = Vec.filled(k, 0.0)
+            let held: Vec<bool> = Vec.filled(k, false)
+            for _ in 0..k {
+                let t = m.clone()
+                let to: Vec<f64> = g.clone()
+                for a in 0..k {
+                    t[a * k + a] = t[a * k + a] * (1.0 + damp) + 0.000000000001
+                    if held[a] { continue }
+                    for b in 0..k {
+                        if held[b] { to[a] -= m[a * k + b] * by[b] }
+                    }
+                }
+                for a in 0..k {
+                    if !held[a] { continue }
+                    for b in 0..k {
+                        t[a * k + b] = 0.0
+                        t[b * k + a] = 0.0
+                    }
+                    t[a * k + a] = 1.0
+                    to[a] = by[a]
+                }
+                triangle(mut t, k)
+                solved(t, k, mut to)
+                let more = false
+                for a in 0..k {
+                    by[a] = to[a]
+                    let v = p[a] + to[a]
+                    if held[a] || v >= low[a] && v <= high[a] { continue }
+                    by[a] = std.f64.clamp(v, low[a], high[a]) - p[a]
+                    held[a] = true
+                    more = true
+                }
+                if !more { break }
+            }
+            let q: Vec<f64> = [std.f64.clamp(p[a] + by[a], low[a], high[a]) for a in 0..k]
+            let now = misfit(hz, flat, q)
+            if now < error {
+                gain = (error - now) / error
+                p = q.clone()
+                error = now
+                damp = std.f64.max(damp / 10.0, 0.000000000001)
+                better = true
+                break
+            }
+            damp *= 10.0
+        }
+        if !better || gain < 0.0000000001 { break }
+    }
+    p
+}
+
+priv fn misfit(hz: Vec<f64>, flat: Vec<f64>, p: Vec<f64>) -> f64 {
+    let sum: f64 = 0.0
+    for i in 0..hz.len() {
+        let d = flat[i] - hills_at(p, hz[i])
+        sum += d * d
+    }
+    sum
+}
+
+/// One spectrum with its background, for a picture.
+pub struct Hilly {
+    pub title: str
+    pub hz: Vec<f64>
+    pub power: Vec<f64>
+    pub back: Background
+}
+
+/// Where a power, given as a power of ten, stands on an axis from the first to the second value, which begins at the third and is as long as the fourth.
+priv fn upright(axis: (f64, f64, f64, f64), v: f64) -> f64 { axis.2 + (axis.1 - std.f64.clamp(v, axis.0, axis.1)) / (axis.1 - axis.0) * axis.3 }
+
+/// Small pictures beside each other: every spectrum on double logarithmic axes, its background dashed, and its rhythms shaded and named.
+/// All share their axes, so that channels can be compared.
+pub fn hilly(all: Vec<Hilly>, unit: str) -> str fails { Bad } {
+    if all.len() == 0 || all.any({ h => h.hz.len() < 2 || h.power.len() != h.hz.len() }) { fail .BadShape }
+    let across = std.num.min(all.len(), if all.len() <= 4 { 2 } else if all.len() <= 9 { 3 } else { 5 })
+    let rows = (all.len() + across - 1) / across
+    let wide = 300.0
+    let tall = 236.0
+    let least = std.f64.INFINITY
+    let most = std.f64.NEG_INFINITY
+    for h in all {
+        for v in h.power {
+            least = std.f64.min(least, v.log10())
+            most = std.f64.max(most, v.log10())
+        }
+    }
+    let bottom = least.floor()
+    let top = std.f64.max(most.ceil(), bottom + 1.0)
+    let o = std.bytes.Bytes.with_capacity(65536)
+    o.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"${px(wide * across.to_f64() + 10.0)}\" height=\"${px(tall * rows.to_f64() + 26.0)}\" font-family=\"sans-serif\" font-size=\"11\" fill=\"#1b1e23\"><rect width=\"100%\" height=\"100%\" fill=\"#fff\"/>\n")
+    for i in 0..all.len() {
+        let h = Hilly { title: all[i].title.clone(), hz: all[i].hz.clone(), power: all[i].power.clone(), back: Background { offset: all[i].back.offset, slope: all[i].back.slope, hills: all[i].back.hills.clone(), fit: all[i].back.fit } }
+        let left = (i % across).to_f64() * wide + 48.0
+        let head = (i / across).to_f64() * tall + 42.0
+        let w = wide - 62.0
+        let t = tall - 74.0
+        let from = h.hz[0].log10()
+        let long = h.hz[h.hz.len() - 1].log10() - from
+        o.push_str("<text x=\"${px(left)}\" y=\"${px(head - 23.0)}\" font-size=\"13\">${escaped(short_name(h.title))}</text><text x=\"${px(left)}\" y=\"${px(head - 8.0)}\" fill=\"#5d636d\">falls with f<tspan dy=\"-4\" font-size=\"9\">−${brief((h.back.slope * 100.0).round() / 100.0)}</tspan></text>\n")
+        let v = bottom
+        while v <= top {
+            let y = head + (top - v) / (top - bottom) * t
+            o.push_str("<path d=\"M${px(left)} ${px(y)}h${px(w)}\" stroke=\"#e6e6e1\"/><text x=\"${px(left - 5.0)}\" y=\"${px(y + 4.0)}\" text-anchor=\"end\">${brief(10.0f64.pow(v))}</text>")
+            v += 1.0
+        }
+        for f in [1.0f64, 2.0, 5.0, 10.0, 20.0, 40.0, 100.0, 200.0] {
+            let x = (f.log10() - from) / long
+            if x < -0.000001 || x > 1.000001 { continue }
+            o.push_str("<path d=\"M${px(left + x * w)} ${px(head)}v${px(t)}\" stroke=\"#e6e6e1\"/><text x=\"${px(left + x * w)}\" y=\"${px(head + t + 15.0)}\" text-anchor=\"middle\">${brief(f)}</text>")
+        }
+        o.push_str("\n")
+        // Between the background and what line and hills make together.
+        let axis = (bottom, top, head, t)
+        let shape = std.bytes.Bytes.new()
+        let under = std.bytes.Bytes.new()
+        let line = std.bytes.Bytes.new()
+        let p: Vec<f64> = []
+        for q in h.back.hills {
+            p.push(q.at)
+            p.push(q.rise / 10.0)
+            p.push(q.width / 2.0)
+        }
+        for k in 0..h.hz.len() {
+            let x = px(left + (h.hz[k].log10() - from) / long * w)
+            let base = h.back.power(h.hz[k]).log10()
+            let y = px(upright(axis, base + hills_at(p, h.hz[k])))
+            shape.push_str("${if k == 0 { "M" } else { "L" }}$x $y")
+            line.push_str("${if k == 0 { "M" } else { "L" }}$x ${px(upright(axis, h.power[k].log10()))}")
+        }
+        let a = upright(axis, h.back.power(h.hz[0]).log10())
+        let b = upright(axis, h.back.power(h.hz[h.hz.len() - 1]).log10())
+        o.push_str("<path d=\"${shape.to_str() ?? ""}L${px(left + w)} ${px(b)}L${px(left)} ${px(a)}Z\" fill=\"#1f5fa8\" fill-opacity=\"0.22\"/><path d=\"M${px(left)} ${px(a)}L${px(left + w)} ${px(b)}\" stroke=\"#c2132d\" stroke-dasharray=\"5 4\"/><path d=\"${line.to_str() ?? ""}\" fill=\"none\" stroke=\"#1b1e23\" stroke-width=\"1.3\" stroke-linejoin=\"round\"/>\n")
+        // The highest are named first, and others only where there is room.
+        let order = h.back.hills.clone()
+        order.sort_by { a, b => if a.rise > b.rise { .Less } else if a.rise < b.rise { .Greater } else { .Equal } }
+        let taken: Vec<f64> = []
+        for q in order {
+            let x = std.f64.clamp(left + (q.at.log10() - from) / long * w, left + 16.0, left + w - 16.0)
+            if taken.any({ v => (v - x).abs() < 25.0 }) { continue }
+            taken.push(x)
+            let y = std.f64.max(upright(axis, h.back.power(q.at).log10() + q.rise / 10.0) - 7.0, head + 9.0)
+            o.push_str("<text x=\"${px(x)}\" y=\"${px(y)}\" text-anchor=\"middle\" fill=\"#1f5fa8\"><title>${brief(q.at)} Hz, ${brief(q.rise)} dB above the background, ${brief(q.width)} Hz wide</title>${brief((q.at * 10.0).round() / 10.0)}</text>")
+        }
+        o.push_str("\n")
+    }
+    let y = tall * rows.to_f64() + 10.0
+    o.push_str("<text x=\"48\" y=\"${px(y)}\" fill=\"#5d636d\">Hz across, ${escaped(unit)} per Hz upwards. Dashed: background. Blue: rhythms, with their middle in Hz</text>\n</svg>\n")
+    o.to_str() ?? ""
+}

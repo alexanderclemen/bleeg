@@ -10,7 +10,7 @@ fn values(path: str, r: bleeg.Recording, m: bleeg.Montage, from: f64, to: f64, l
 }
 
 /// One spectrum per line, over all these stretches of time together.
-priv fn spectra(path: str, r: bleeg.Recording, m: bleeg.Montage, o: Options, spans: Vec<(f64, f64)>) -> Vec<bleeg.Spectrum> needs { std.sys.Fs } fails { Wrong } {
+fn spectra(path: str, r: bleeg.Recording, m: bleeg.Montage, o: Options, spans: Vec<(f64, f64)>) -> Vec<bleeg.Spectrum> needs { std.sys.Fs } fails { Wrong } {
     let c = m.traces[0].plus.to_u64()
     for t in m.traces {
         if r.channels[t.plus.to_u64()].count != r.channels[c].count { fail Wrong { why: "these channels have different sample rates; choose some of one rate with --channels" } }

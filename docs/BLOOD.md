@@ -118,6 +118,22 @@ bleeg bands night.edf bands.csv --each-note --notes stages.edf
 It takes up to six electrodes of the head (one is enough), the eyes and the chin, and says which it chose. Give it the whole night, because each half minute is judged against the rest. A small network that learned from 209 nights scored by
 experts does that. On 150 other nights it agreed with the experts on 78 to 85 % of the half minutes, [about as much as other programs](COMPARED.md#sleep). Experts agree with each other on about 83 %. N1 is mistaken most of the time.
 
+`rhythms` takes the spectrum apart into a background, which falls steadily from slow to fast, and the rhythms that rise above it.
+
+```
+bleeg rhythms rest.edf rhythms.svg --reference average --channels Fz,Cz,Pz,Oz
+bleeg rhythms rest.edf rhythms.csv --reference average --each-note            # a row for every channel and annotation text
+bleeg map rhythms.csv peaks.svg --column "alpha (dB)"                         # how far alpha rises, over the head
+```
+
+![Four spectra with a dashed line under each; alpha rises above it as a hill at 10 Hz](rhythms.svg)
+
+*Subject 1 of the [EEG Motor Movement/Imagery Dataset](https://physionet.org/content/eegmmidb/1.0.0/) with closed eyes, against the average of 64 electrodes.*
+
+Power in the alpha band, as `bands` gives it, also grows when all frequencies grow, or when the background becomes flatter with age or sleep. Here each has its own number: `slope` and `offset` for the background, and for each band the highest hill's
+middle in Hz, how many dB it rises above the background, and its width. No hill, no numbers. The method is that of [Donoghue and others (2020)](https://doi.org/10.1038/s41593-020-00744-x), known as FOOOF or specparam, with a straight line, hills 1 to 8 Hz wide, at most six, each
+1 dB or higher. It looks from 2 to 40 Hz (`--frequencies`). Give it a minute or more for each row. Filters inside this range would bend the line, so they are refused.
+
 `decode` finds out whether single trials tell two events apart, and when.
 
 ```
@@ -239,4 +255,4 @@ pytest python/tests                          # the Python package, after pip ins
 
 The viewer's tests need `playwright-core` and a Chromium, and the outside checks need Python; they say how at the top:
 [`js/test/viewer.test.mjs`](../js/test/viewer.test.mjs), and the `compare_*.py` in
-[`tests`](../tests). `compare_decode.py` sets `decode` against scikit-learn and pyRiemann, `compare_forecast.py` sets `measures`, `foretell` and `score` against the Python package, and `compare_gallery.py` the [worked examples](../examples/gallery/README.md) against MNE. `sleep_nights.py` fetches the nights from which `sleep` learned and those on which it is judged; `build/tools learn` and `build/tools judge` do the rest. `compare_links.py` sets `connect` against MNE-Connectivity and looks for connections where there are none. `compare_timefreq.py` sets `timefreq` against MNE's wavelets. `compare_repair.py` sets `repair` against MNE and plants faults in recordings. Whole questions on public recordings, answered by MNE and by bleeg, are in [`demos`](../demos).
+[`tests`](../tests). `compare_decode.py` sets `decode` against scikit-learn and pyRiemann, `compare_rhythms.py` sets `rhythms` against specparam, `compare_forecast.py` sets `measures`, `foretell` and `score` against the Python package, and `compare_gallery.py` the [worked examples](../examples/gallery/README.md) against MNE. `sleep_nights.py` fetches the nights from which `sleep` learned and those on which it is judged; `build/tools learn` and `build/tools judge` do the rest. `compare_links.py` sets `connect` against MNE-Connectivity and looks for connections where there are none. `compare_timefreq.py` sets `timefreq` against MNE's wavelets. `compare_repair.py` sets `repair` against MNE and plants faults in recordings. Whole questions on public recordings, answered by MNE and by bleeg, are in [`demos`](../demos).
