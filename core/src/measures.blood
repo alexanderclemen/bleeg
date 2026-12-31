@@ -104,7 +104,7 @@ priv fn transform(n: u64) -> Wave {
 }
 
 /// Transform what is in `re` and `im`, in place. With `back` the other way round, not divided by n.
-priv fn Wave.go(mut w: Wave, back: bool) {
+fn Wave.go(mut w: Wave, back: bool) {
     // The way back is the way there with both parts exchanged.
     if back { std.mem.swap(mut w.re, mut w.im) }
     let done: u64 = 1
@@ -160,7 +160,7 @@ priv fn long_transform(n: u64) -> Long {
     w
 }
 
-priv fn Long.go(mut w: Long, back: bool) {
+fn Long.go(mut w: Long, back: bool) {
     if back { std.mem.swap(mut w.re, mut w.im) }
     let j: u64 = 0
     while j < w.columns {
@@ -587,6 +587,27 @@ priv fn lopsided(x: [f32], lag: u64) -> f64 {
 
 const LN_TO_DB: f64 = 4.342944819032518
 
+/// Which lines hold a signal of a usual size, and the mean of each line over its first `whole` samples.
+priv fn holding_signal(x: [f32], lines: u64, given: u64, whole: u64) -> (Vec<u64>, Vec<f32>) {
+    let sizes: Vec<f64> = []
+    let means: Vec<f32> = []
+    for l in 0..lines {
+        let row = x[l * given..l * given + whole]
+        let mean = total(row, 0.0f32).0 / whole.to_f64()
+        let (_, squares) = total(row, mean.to_f32())
+        let still = repeats(row)
+        let sd = (squares / whole.to_f64()).sqrt()
+        means.push(mean.to_f32())
+        sizes.push(if sd.is_finite() && sd > 0.0 && still < whole / 5 { sd } else { 0.0 })
+    }
+    let real: Vec<f64> = [s for s in sizes if s > 0.0]
+    if real.len() == 0 { return ([], means) }
+    real.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    let typical = real[real.len() / 2]
+    let who: Vec<u64> = [l for l in 0..lines if sizes[l] > 0.05 * typical && sizes[l] < 20.0 * typical]
+    (who, means)
+}
+
 /// Measure lines × samples in µV. `hum` is the frequency of the mains, 50 or 60 Hz; `average` sets every line against the
 /// mean of all used ones. A minute is a good length: with less, few segments are left to compare.
 @overflow(wrap)
@@ -610,23 +631,8 @@ pub fn measure(x: [f32], lines: u64, rate: f64, hum: f64, average: bool) -> Meas
     let all_pairs = lines * (lines - 1) / 2
     let out = Measures { each: Vec.filled(lines * names, std.f64.NAN), shared: Vec.filled(shared_names().len(), std.f64.NAN), pairs: Vec.filled(kinds * all_pairs, std.f64.NAN), used: Vec.filled(lines, false), seconds: whole.to_f64() / rate }
 
-    // Which lines hold a signal.
-    let sizes: Vec<f64> = []
-    let means: Vec<f32> = []
-    for l in 0..lines {
-        let row = x[l * given..l * given + whole]
-        let mean = total(row, 0.0f32).0 / whole.to_f64()
-        let (_, squares) = total(row, mean.to_f32())
-        let still = repeats(row)
-        let sd = (squares / whole.to_f64()).sqrt()
-        means.push(mean.to_f32())
-        sizes.push(if sd.is_finite() && sd > 0.0 && still < whole / 5 { sd } else { 0.0 })
-    }
-    let real: Vec<f64> = [s for s in sizes if s > 0.0]
-    if real.len() == 0 { return out }
-    real.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
-    let typical = real[real.len() / 2]
-    let who: Vec<u64> = [l for l in 0..lines if sizes[l] > 0.05 * typical && sizes[l] < 20.0 * typical]
+    let (who, means) = holding_signal(x, lines, given, whole)
+    if who.len() == 0 { return out }
     for l in who { out.used[l] = true }
     let c = who.len()
     let common: Vec<f32> = Vec.filled(whole, 0.0f32)

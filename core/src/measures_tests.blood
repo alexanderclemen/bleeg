@@ -57,3 +57,20 @@ test "measures: flat lines, broken numbers and odd sizes" {
     assert told([], 1, 256.0).used.len() == 0
     assert told(x, 0, 256.0).used.len() == 0
 }
+
+test "tangents: the logarithm of a matrix, and lines without a signal" {
+    // Two values that go together with r = 0.6 have the eigenvalues 1.6 and 0.4.
+    let a: Vec<f64> = [1.0, 0.6, 0.6, 1.0]
+    let out: Vec<f64> = [0.0, 0.0, 0.0]
+    flat_matrix(mut a, 2, mut out.items.slice_mut(0, 3))
+    assert (out[0] - (1.6f64.ln() + 0.4f64.ln()) / 2.0).abs() < 0.000000000001
+    assert (out[1] - 2.0f64.sqrt() * (1.6f64.ln() - 0.4f64.ln()) / 2.0).abs() < 0.000000000001
+    assert (out[2] - out[0]).abs() < 0.000000000001
+    let x = noisy(3, 16000, 400.0)
+    for i in 16000..32000 { x[i] = 0.0f32 }
+    let t = tangents(x, 3, 400.0, true) catch { _ => Tangents { values: [], used: [] } }
+    let names = tangent_names().len()
+    assert t.values.len() == 3 * 2 * names && t.used[0] && !t.used[1]
+    assert t.values[2 * names].is_nan()
+    assert !t.values[0..2 * names].any({ v => !v.is_finite() })
+}

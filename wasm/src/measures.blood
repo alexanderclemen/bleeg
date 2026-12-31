@@ -24,3 +24,17 @@ struct MeasureNames {
     seconds[0] = m.seconds
     0
 }
+
+/// The names of what `eeg_tangents` tells, as JSON.
+@export("eeg_tangent_names") pub fn eeg_tangent_names(mut out: [u8]) -> i32 { give(std.json.encode(bleeg.tangent_names()), mut out) }
+
+@export("eeg_tangent_windows") pub fn eeg_tangent_windows(samples: u32, rate: f64) -> i32 { if rate > 0.0 && samples > 0 { bleeg.tangent_windows(samples.to_u64(), rate).to_i32() } else { -7 } }
+
+/// See `bleeg.tangents`. `values` is lines × windows × names, and `used` has 1 for every line that was measured.
+@export("eeg_tangents") pub fn eeg_tangents(x: [f32], lines: u32, rate: f64, average: u32, mut values: [f64], mut used: [u8]) -> i32 {
+    let t = bleeg.tangents(x, lines.to_u64(), rate, average != 0) catch { e => return code(e) }
+    if values.len() != t.values.len() || used.len() != t.used.len() { return -7 }
+    for i in 0..values.len() { values[i] = t.values[i] }
+    for i in 0..used.len() { used[i] = if t.used[i] { 1 } else { 0 } }
+    0
+}

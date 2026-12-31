@@ -9,6 +9,12 @@ The work is done by the same WebAssembly engine that the JavaScript library uses
 """
 from ._epochs import Average, Dropped, Epochs, Event, Trials
 from ._errors import EegError
+from ._forecast import (
+    ForecastScore,
+    SeizureForecast,
+    foretell_seizures,
+    score_forecast,
+)
 from ._ica import Ica, Likeness
 from ._measures import Measures, measures
 from ._places import neighbours, place, topography
@@ -53,6 +59,7 @@ __all__ = [
     "EffectSize",
     "Epochs",
     "Event",
+    "ForecastScore",
     "Ica",
     "Likeness",
     "Measures",
@@ -61,6 +68,7 @@ __all__ = [
     "Projection",
     "Recording",
     "Samples",
+    "SeizureForecast",
     "Spectrum",
     "TTest",
     "Trials",
@@ -69,11 +77,13 @@ __all__ = [
     "cluster_test",
     "effect_size",
     "fdr",
+    "foretell_seizures",
     "measures",
     "neighbours",
     "open",
     "open_sample",
     "place",
+    "score_forecast",
     "spectrum",
     "t_test",
     "topography",

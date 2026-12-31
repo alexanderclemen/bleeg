@@ -79,6 +79,9 @@ m.names, m.shared_names                                           # 58 measures 
 A run that stopped goes on where it was when you call it again with the same file. `length=60, every=600` looks at one minute out of ten, in a
 tenth of the time. `pairs=True` keeps the values of every two lines. `bleeg.measures(array, rate)` takes one piece from anywhere.
 
+`tangents=True` adds what helped win the [seizure prediction contest of Melbourne University](https://github.com/epilepsyecosystem/1stplace_notsorandomanymore):
+every 20 seconds, how each line goes on from its own past and how its rhythms go together, as logarithms of matrices, so that differences between them can be added up.
+
 | Name | What it tells |
 |---|---|
 | `delta_db`, … `ripple_db` | power in seven bands, in dB of 1 µV²/Hz: the usual ones and, away from the mains, 53–97 Hz (`high`) and 103–145 Hz (`ripple`); at 60 Hz mains 63–117 and 123–175 |
@@ -90,6 +93,19 @@ tenth of the time. `pairs=True` keeps the values of every two lines. `bleeg.meas
 | `delta_phase_high`, `theta_phase_high`, `slow_phase_spindle`, `slow_phase_high` | how far fast activity keeps to a phase of slow waves |
 | `…_power_together`, `…_coherence`, `correlation`, `…_dimensions` | what lines share, on average over all pairs, and in how many independent directions |
 | `spike_moments`, `spike_spread`, … | sharp events of all lines pooled: how often, and over what share of the lines |
+
+## Does it foretell seizures?
+
+```py
+f = bleeg.foretell_seizures(m.each.reshape(len(m.times), -1), m.times, seizures, length=20, clock=22.5)      # seizures: [(start, end), ...] in seconds
+f.auc, f.warned                          # 0.5 and 0.25 are a coin flip
+f.chance, f.p                            # the same with random quiet hours in place of those before seizures
+f.rivals                                 # {"recent": ..., "clock": ...}: what the last seizure and the time of day tell without any EEG
+```
+
+It learns from the past of one person only: after each seizure anew, to be used until the next. It needs two or more seizures that come long after the one before. On made-up
+recordings without any sign it found one in 3.5 % of 1,000 cases, where 5 % are allowed. `bleeg.score_forecast(risk, happened)` scores any forecast you already have, day by day for example.
+For several people compare their `auc` with 0.5, by `bleeg.t_test`. Research only: this is no warning device.
 
 ## Without blinks
 

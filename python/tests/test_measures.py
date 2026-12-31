@@ -101,3 +101,18 @@ def test_senseless():
         r.measures(length=1000)
     assert e.value.code == "too-short"
     assert not bleeg.measures(np.full((2, 4000), np.nan), 256).used.any()
+
+
+def test_tangents(tmp_path):
+    x = noise(3, 60, 512)
+    m = bleeg.measures(x, 512, tangents=True)
+    assert m.tangents.shape == (1, 3, 3, len(m.tangent_names)) and np.isfinite(m.tangents).all()
+    # What only makes a line larger changes nothing here.
+    assert np.allclose(bleeg.measures(3 * x, 512, tangents=True).tangents, m.tangents, atol=2e-3)
+    r, file = bleeg.open_sample(), tmp_path / "t.measures"
+    how = dict(channels=["O1", "O2"], length=40, tangents=True, saved=file)
+    first = r.measures(**how, stop=80)
+    whole = r.measures(**how)
+    assert whole.tangents.shape[:3] == (3, 2, 2) and np.array_equal(first.tangents, whole.tangents[:2], equal_nan=True)
+    assert np.isfinite(whole.tangents[..., [n.startswith("past") for n in whole.tangent_names]]).all()
+    assert bleeg.measures(x, 512).tangents is None

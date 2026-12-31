@@ -16,6 +16,7 @@ The scripts are in [`tests`](../tests); each fails when the tools disagree.
 | Inside the skull: pairs, average without bad contacts, three notches, 254 contacts | MNE, SciPy | 1e-11 µV |
 | Power of a band over time | SciPy, step by step | 2e-7 dB |
 | Measures of long recordings: power, shape, slope, coherence, correlation | NumPy, SciPy, step by step | rounding |
+| Tangents: logarithms of matrices | NumPy, SciPy | 0.0001 |
 | Measures: events per minute, coupling to phases | NumPy, SciPy, step by step | correlation over lines 0.997 or more |
 | Interrupted EDF+D | MNE, SciPy run by run | rounding; filters below 1e-10 µV |
 | BrainVision, 19 headers | MNE | rounding |

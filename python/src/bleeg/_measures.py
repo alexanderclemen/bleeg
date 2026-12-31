@@ -46,6 +46,9 @@ class Measures:
     pairs: NDArray[np.float32] | None
     #: Pieces × lines: whether the line held a signal. The others stay out of the average and of what lines share.
     used: NDArray[np.bool_]
+    #: Pieces × lines × windows of about 20 seconds × ``tangent_names``; None unless asked for.
+    tangents: NDArray[np.float32] | None = None
+    tangent_names: tuple[str, ...] = ()
 
     def __getitem__(self, name: str) -> NDArray[np.float32]:
         """One measure by its name: pieces × lines, or one number per piece for what all lines share."""
@@ -64,12 +67,14 @@ def _names() -> tuple[list[str], list[str], list[str]]:
 class _Layout:
     """One piece as a row of numbers, which is also how it is saved."""
 
-    def __init__(self, labels: list[str], pairs: bool) -> None:
-        self.labels, self.names, self.kept = labels, _names(), pairs
+    def __init__(self, labels: list[str], pairs: bool, windows: int = 0) -> None:
+        self.labels, self.names, self.kept, self.windows = labels, _names(), pairs, windows
+        self.curved = tuple(json.loads(boot().text("eeg_tangent_names"))) if windows else ()
         n, (each, shared, kinds) = len(labels), self.names
+        curved = [("tangents", "<f4", (n, windows, len(self.curved)))] if windows else []
         self.dtype = np.dtype([
             ("piece", "<i8"), ("start", "<f8"), ("seconds", "<f8"), ("used", "u1", (n,)), ("each", "<f4", (n, len(each))),
-            ("shared", "<f4", (len(shared),)), ("pairs", "<f4", (len(kinds) if pairs else 0, n * (n - 1) // 2)), ("sum", "<u4"),
+            ("shared", "<f4", (len(shared),)), ("pairs", "<f4", (len(kinds) if pairs else 0, n * (n - 1) // 2)), *curved, ("sum", "<u4"),
         ])
 
     def measure(self, piece: int, start: float, x: NDArray[np.float32], rate: float, hum: float, average: bool) -> np.ndarray:
@@ -82,11 +87,15 @@ class _Layout:
         row["seconds"] = out[4][0] if out[3].any() else 0
         if self.kept:
             row["pairs"] = out[2]
+        if self.windows:
+            values = np.zeros((n, self.windows, len(self.curved)))
+            boot().call("eeg_tangents", x, n, rate, int(average), Out(values, blank=True), Out(out[3], blank=True))
+            row["tangents"] = values
         row["sum"] = _sum(row)
         return row
 
     def result(self, rows: np.ndarray) -> Measures:
-        return Measures(self.labels, rows["start"].copy(), rows["seconds"].copy(), *self.names, rows["each"].copy(), rows["shared"].copy(), rows["pairs"].copy() if self.kept else None, rows["used"] > 0)
+        return Measures(self.labels, rows["start"].copy(), rows["seconds"].copy(), *self.names, rows["each"].copy(), rows["shared"].copy(), rows["pairs"].copy() if self.kept else None, rows["used"] > 0, *((rows["tangents"].copy(), self.curved) if self.windows else ()))
 
 
 def _sum(row: np.ndarray) -> int:
@@ -102,7 +111,7 @@ def _check(rate: float, hum: float) -> None:
         raise ValueError("hum is the frequency of the mains, 50 or 60 Hz")
 
 
-def measures(data: ArrayLike, rate: float, *, hum: float = 50, average: bool = True, labels: Sequence[str] | None = None) -> Measures:
+def measures(data: ArrayLike, rate: float, *, hum: float = 50, average: bool = True, tangents: bool = False, labels: Sequence[str] | None = None) -> Measures:
     """Everything that ``Recording.measures`` tells, for one array: lines × samples in microvolts, 10 seconds or more."""
     x = np.atleast_2d(np.asarray(data, np.float32))
     if x.ndim != 2 or not x.size:
@@ -113,7 +122,7 @@ def measures(data: ArrayLike, rate: float, *, hum: float = 50, average: bool = T
     _check(rate, hum)
     if x.shape[1] < 10 * rate - 1:
         raise EegError("too-short", "Measures need 10 seconds or more.")
-    layout = _Layout(names, True)
+    layout = _Layout(names, True, boot().call("eeg_tangent_windows", x.shape[1], rate) if tangents else 0)
     return layout.result(layout.measure(0, 0.0, x, float(rate), float(hum), average))
 
 
@@ -159,7 +168,7 @@ def _pieces(rec: Recording, start: float, end: float, length: float, every: floa
             yield k, a
 
 
-def measure_recording(rec: Recording, lines: list[Channel | Difference], rate: float, start: float, end: float, *, length: float, every: float, hum: float, average: bool, pairs: bool, saved: str | os.PathLike[str] | None, workers: int | None) -> Measures:
+def measure_recording(rec: Recording, lines: list[Channel | Difference], rate: float, start: float, end: float, *, length: float, every: float, hum: float, average: bool, pairs: bool, tangents: bool, saved: str | os.PathLike[str] | None, workers: int | None) -> Measures:
     _check(rate, hum)
     if not (10 <= length < math.inf and 0 < every < math.inf):
         raise ValueError("a piece has to last 10 seconds or more, and every has to be above 0")
@@ -169,13 +178,15 @@ def measure_recording(rec: Recording, lines: list[Channel | Difference], rate: f
         raise EegError("no-memory", "This is too much to measure at once. Take shorter pieces or fewer channels.")
     from ._recording import _chosen
 
-    layout = _Layout([l.label for l in lines], pairs)
+    layout = _Layout([l.label for l in lines], pairs, boot().call("eeg_tangent_windows", round(length * rate), rate) if tangents else 0)
     todo = list(_pieces(rec, start, end, length, every))
     look, none = rec._look(0, 0, 0, False), np.zeros(0, np.uint32)
     file = None
     if saved is not None:
         # The numbers of channels too, since two may have the same name.
         about = {"recording": f"{rec._source.size} {zlib.crc32(rec._head.tobytes()):08x}", "lines": layout.labels, "channels": _chosen(lines).tolist(), "rate": rate, "start": start, "length": length, "every": every, "hum": hum, "average": average, "pairs": pairs, "names": layout.names}
+        if tangents:
+            about["tangents"] = layout.curved
         file = _Saved(saved, about, layout)
     try:
         rows = {} if file is None else {int(r["piece"][0]): r for r in (file.rows[i : i + 1] for i in range(len(file.rows)))}

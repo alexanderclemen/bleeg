@@ -7,7 +7,7 @@ Counts and couplings rest on envelopes that bleeg keeps at a lower sample rate, 
 """
 import sys
 import bleeg, numpy as np
-from scipy import fft
+from scipy import fft, linalg
 
 HUM = 50
 BANDS = [(1, 4), (4, 8), (8, 13), (13, 30), (30, HUM - 3), (HUM + 3, 2 * HUM - 3), (2 * HUM + 3, 3 * HUM - 5)]
@@ -118,4 +118,30 @@ for b in range(7):
     check(f"{m.names[b][:-3]}: coherence", pairs[7 + b], want[f"coherence{b}"], 2e-3)
 for name in ("spikes", "ripples"): check(f"{name} per minute", each[:, at[name]], want[name], 6, 0.99)
 check("coupling to the phase of slow waves", each[:, at["delta_phase_high"] : at["slow_phase_high"] + 1], want["phase"], 0.02, 0.98)
+
+def tangents(x, rate, windows):
+    """Correlations of 20 seconds with their own past, coherence between the rhythms, and the logarithms of both matrices."""
+    x = x - x.mean(1, keepdims=True); x = x - x.mean(0)
+    n, seconds = x.shape[1], x.shape[1] / rate
+    X = fft.rfft(x, axis=1)
+    slower = lambda m: fft.irfft(X[:, : m // 2 + 1] * (np.arange(m // 2 + 1) < m // 2), m) * m / n
+    y, z = slower(n // max(1, int(rate // 400))), slower(int(200 * seconds))
+    fs, long, upper = y.shape[1] / seconds, int(y.shape[1] / seconds), lambda m: (m * np.where(np.eye(len(m)), 1, 2 ** .5))[np.triu_indices(len(m))]
+    out = np.zeros((len(x), windows, 63))
+    for l in range(len(x)):
+        for w in range(windows):
+            a, b = y[l].reshape(windows, -1)[w], z[l].reshape(windows, -1)[w]
+            S = np.array([fft.rfft(a[i : i + long] * np.hanning(long)) for i in range(0, len(a) - long + 1, long // 2)])
+            f, edges = np.arange(S.shape[1]), [.1, 4, 8, 15, 30, 90, 170]
+            inside = [(f >= lo) & (f < hi) for lo, hi in zip(edges, edges[1:])]
+            P = (np.abs(S) ** 2).sum(0); F = np.array([S[:, i].mean(1) for i in inside])
+            K = np.abs(F @ F.conj().T) ** 2; K = K / np.sqrt(np.outer(np.diag(K), np.diag(K)))
+            D = np.corrcoef([b[64 - d : len(b) - d] for d in (0, 1, 2, 4, 8, 16, 32, 64)])
+            out[l, w] = np.r_[[np.log(P[i].mean() / P[(f >= 1) & (f < 170)].sum()) for i in inside], upper(linalg.logm(D).real), upper(linalg.logm(K).real)]
+    return out
+whole = len(m.labels) and int(20 * rate) * (x.shape[1] // int(20 * rate))
+if whole and rate in (400, 500, 512, 800, 1000, 1024):
+    t = bleeg.measures(x[:, :whole], rate, tangents=True)
+    want = tangents(x[:, :whole], rate, t.tangents.shape[2])
+    for name, some in (("share", slice(0, 6)), ("past", slice(6, 42)), ("rhythms", slice(42, 63))): check(f"tangents, {name}", t.tangents[0][..., some], want[..., some], 5e-3)
 sys.exit(bad > 0)
