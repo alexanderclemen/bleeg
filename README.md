@@ -29,13 +29,20 @@ laid out like [3Bloodicom](https://github.com/threebdev/3Bloodicom), which does 
 **Just look at a recording:** download [`js/dist/eeg-viewer.html`](js/dist/eeg-viewer.html) and open it. Nothing to install, and files stay on
 your computer. Open the three files of a BrainVision recording together, and drop the folder (.ds) of a CTF recording. "Analyse" has spectra, averages and ICA.
 
-**From the command line** ([build it first](docs/BLOOD.md#building)). Two one-minute recordings of one person, with open and with closed eyes:
+**From the command line**, on Linux (x86-64, such as Ubuntu 22.04 or later): one file of 1.7 MB, nothing to install. On other systems [build it](docs/BLOOD.md#building).
+
+```
+curl -o bleeg https://raw.githubusercontent.com/alexanderclemen/bleeg/main/cli/dist/bleeg-linux-x86_64
+chmod +x bleeg
+```
+
+Two one-minute recordings of one person, with open and with closed eyes:
 
 ```
 P=https://physionet-open.s3.amazonaws.com
 curl -O $P/eegmmidb/1.0.0/S001/S001R01.edf -O $P/eegmmidb/1.0.0/S001/S001R02.edf
-build/bleeg bands S001R01.edf open.csv --channels O1,Oz,O2
-build/bleeg bands S001R02.edf closed.csv --channels O1,Oz,O2
+./bleeg bands S001R01.edf open.csv --channels O1,Oz,O2
+./bleeg bands S001R02.edf closed.csv --channels O1,Oz,O2
 ```
 
 Alpha power at Oz is 233 µV² with open eyes and 2885 µV² with closed eyes. [More examples with their numbers](examples/README.md) show a night by sleep
@@ -45,8 +52,8 @@ For days of recording, `measures` writes down what the brain does piece by piece
 ([how](docs/BLOOD.md#days-of-recording)):
 
 ```
-build/bleeg measures days.edf days.csv --length 60 --every 600
-build/bleeg foretell days.csv risk.csv --seizures seizures.csv
+./bleeg measures days.edf days.csv --length 60 --every 600
+./bleeg foretell days.csv risk.csv --seizures seizures.csv
 ```
 
 **In JavaScript**, with the folder [`js/dist`](js/dist), in the browser or Node 20 and later:

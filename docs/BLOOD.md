@@ -154,11 +154,11 @@ sudo apt install clang lld
 curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh | BLOOD_VERSION=0.0.28 sh
 export PATH="$HOME/.blood/bin:$PATH"
 
-sh build.sh                                  # js/dist: the package for browsers and Node, and eeg-viewer.html
+sh build.sh                                  # js/dist: the package for browsers and Node, and eeg-viewer.html; cli/dist: the command line to download
 blood build cli -o build/bleeg            # the command line
 ```
 
-Blood is early pre-alpha and changes a lot, so other versions may refuse this source. The files in `js/dist` work without it.
+Blood is early pre-alpha and changes a lot, so other versions may refuse this source. The files in `js/dist` and `cli/dist` work without it.
 
 ## Tests
 
