@@ -121,7 +121,8 @@ Repeat it with [`bench/compare.py`](../bench/compare.py). EDFbrowser and EEGLAB 
 | Effect sizes with intervals; a table of trials for R | yes | the table | no | no |
 | Regression, threshold-free clusters (TFCE) | no | yes | no | no |
 | Maps of the head | yes | yes | no | no |
-| Time-frequency, connectivity, decoding | no | yes, partly in sister packages | no | no |
+| Time-frequency maps | yes, Morlet wavelets | yes, more methods | no | no |
+| Connectivity, decoding | no | yes, partly in sister packages | no | no |
 | Source localisation | no | yes | no | no |
 | Years of use in published research | no | yes | yes | some |
 
@@ -141,6 +142,9 @@ broken; nobody has checked those by eye. Strong muscles at the temples can look 
 below 0.5 in five, so don't draw conclusions from a repaired electrode alone. The recording's own reference, if it is kept as a channel of zeros, is called flat.
 
 **Power of a band over time** varies as slowly as the parts of 10 Hz are wide, so a sudden start looks spread over about 50 ms to both sides. Remove the mains hum inside the band with several notches.
+
+**Time-frequency maps.** Slow waves are blurred in time and fast ones in frequency: with five cycles, a wave of 10 Hz spreads over about 80 ms to both sides and one of 2 Hz over about 400 ms. What follows an event at once therefore also leaks a little into the time before it. End the baseline earlier, such as `--baseline -0.5:-0.1`, when that matters.
+There is no test over people for whole maps, and they are only in the command line, not in the viewer, JavaScript or Python.
 
 **No source localisation.** The calculation works in Blood and agrees with MNE's, but it isn't part of bleeg. With an assumed head shape
 instead of the person's MRI, a single source was found 10 to 15 mm off (median), and in one case of ten it was off by more than 18 to 28 mm. When two places were active at once, as in

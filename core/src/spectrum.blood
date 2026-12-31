@@ -57,7 +57,7 @@ struct Turns {
     im: Vec<f64>
 }
 
-priv fn turns(n: u64) -> Turns {
+fn turns(n: u64) -> Turns {
     let t = Turns { re: Vec.with_capacity(n), im: Vec.with_capacity(n) }
     for k in 0..n {
         let (s, c) = (std.f64.TAU * k.to_f64() / n.to_f64()).sin_cos()
@@ -67,10 +67,23 @@ priv fn turns(n: u64) -> Turns {
     t
 }
 
+/// The prime factors of a length that has none above 5.
+fn parts_of_five(n: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let left = n
+    for p in [5u64, 3, 2] {
+        while left % p == 0 {
+            out.push(p)
+            left /= p
+        }
+    }
+    out
+}
+
 /// One stage of the transform after Stockham, for `LANES` signals side by side: `done` points are joined already,
 /// `p` such parts are joined now. `x` goes in, `y` comes out.
 @overflow(wrap)
-priv fn stage(xr: [f64], xi: [f64], mut yr: [f64], mut yi: [f64], n: u64, p: u64, done: u64, t: Turns) {
+fn stage(xr: [f64], xi: [f64], mut yr: [f64], mut yi: [f64], n: u64, p: u64, done: u64, t: Turns) {
     let apart = n / p
     let skip = n / (done * p)
     // The parts that are joined next to each other, and the places inside one: together they count to `apart`.
@@ -147,14 +160,7 @@ pub fn welch(x: [f64], rate: f64, n: u64) -> Spectrum {
     let window: Vec<f64> = [0.54 - 0.46 * c for c in t.re]
     let energy = 0.0
     for w in window { energy += w * w }
-    let factors: Vec<u64> = []
-    let left = n
-    for p in [5u64, 3, 2] {
-        while left % p == 0 {
-            factors.push(p)
-            left /= p
-        }
-    }
+    let factors = parts_of_five(n)
     let size = n * LANES
     let ar: Vec<f64> = Vec.filled(size, 0.0)
     let ai: Vec<f64> = Vec.filled(size, 0.0)

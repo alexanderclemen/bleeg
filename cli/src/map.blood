@@ -259,6 +259,7 @@ fn map(a: Vec<str>) needs { std.sys.Fs } fails { Wrong } {
     for row in t {
         if row.len() != t[0].len() { fail Wrong { why: "this is not a table that bleeg wrote: its lines have different numbers of fields" } }
     }
+    if where_is(t[0], "seconds") is .Some(_) && where_is(t[0], "Hz") is .Some(_) { fail Wrong { why: "this table of timefreq has no maps of the head; draw it with: bleeg timefreq FILE OUT.svg" } }
     let list: Vec<Shown> = []
     let across: u64 = 5
     if where_is(t[0], "channel") is .Some(c) {

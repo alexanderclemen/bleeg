@@ -1,0 +1,304 @@
+namespace bleeg_cli
+
+// Maps of all frequencies over time, of a stretch of the recording or around events: a picture or a table.
+
+/// The most numbers that one result may hold, about 400 MB of them.
+const MOST_CELLS: f64 = 50000000.0
+/// A map has at most so many columns unless --every asks for more.
+const COLUMNS: f64 = 600.0
+/// Samples that are looked at in one go; more of them leave the fast memory of the processor.
+const STRETCH: i64 = 16384
+
+/// Four or fewer lines of one stretch, and which of its samples count.
+struct Look4 {
+    group: u64
+    x: Vec<Vec<f64>>
+    first: i64
+    from: i64
+    to: i64
+}
+
+/// Measure these stretches on all processors and add them up. The lines stay in groups of four.
+priv fn add(g: bleeg.Grid, jobs: Vec<Look4>, mut into: Vec<bleeg.Strength>) needs { std.tasks.Tasks } fails { Wrong } {
+    // Every result is as large as a map, so only a few of them exist at a time.
+    let many = std.num.max(2 * std.tasks.Tasks.width(), 1)
+    let at: u64 = 0
+    while at < jobs.len() {
+        let to = std.num.min(at + many, jobs.len())
+        let got = std.tasks.par_map_dynamic(jobs[at..to], 1, { j => try g.measure(j.x, j.first, j.from, j.to) })
+        for i in 0..got.len() {
+            match got[i] {
+                .Ok(s) => into[jobs[at + i].group].add(s),
+                .Err(e) => fail wrong(e),
+            }
+        }
+        at = to
+    }
+}
+
+/// Split the lines into groups of four.
+priv fn grouped(x: Vec<Vec<f64>>, first: i64, from: i64, to: i64, mut jobs: Vec<Look4>) {
+    let k: u64 = 0
+    while 4 * k < x.len() {
+        jobs.push(Look4 { group: k, x: [x[i].clone() for i in 4 * k..std.num.min(4 * k + 4, x.len())], first, from, to })
+        k += 1
+    }
+}
+
+priv fn empty(g: bleeg.Grid, lines: u64) -> Vec<bleeg.Strength> { [g.nothing(std.num.min(lines - 4 * k, 4)) for k in 0..(lines + 3) / 4] }
+
+/// Samples `from` up to `to` of the recording, stretch by stretch; no wavelet looks across a pause.
+priv fn walk(path: str, r: bleeg.Recording, m: bleeg.Montage, o: Options, g: bleeg.Grid, from: i64, to: i64) -> Vec<bleeg.Strength> needs { std.sys.Fs, std.tasks.Tasks } fails { Wrong } {
+    let out = empty(g, m.traces.len())
+    let edge = (bleeg.reach(g.hz[0], g.cycles) * g.rate).ceil().to_i64()
+    let most = std.num.max(STRETCH, 4 * edge)
+    let jobs: Vec<Look4> = []
+    for (start, end) in r.runs(m.traces[0].plus.to_u64()) {
+        let a = std.num.max(from, start)
+        let stop = std.num.min(to, end)
+        while a < stop {
+            let b = std.num.min(a + most, stop)
+            let x = std.num.max(a - edge, start)
+            let y = std.num.min(b + edge, end)
+            grouped(values(path, r, m, x.to_f64() / g.rate, y.to_f64() / g.rate, o.look)?, x, a, b, mut jobs)
+            if jobs.len() >= 2 * std.tasks.Tasks.width() {
+                add(g, jobs, mut out)?
+                jobs.clear()
+            }
+            a = b
+        }
+    }
+    add(g, jobs, mut out)?
+    out
+}
+
+/// The epochs around these events. Those are left out whose wavelets would reach past the recording or a pause.
+priv fn around(path: str, r: bleeg.Recording, m: bleeg.Montage, o: Options, g: bleeg.Grid, s: bleeg.Shape, events: Vec<bleeg.Note>, what: str) -> Vec<bleeg.Strength> needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let lines = m.traces.len()
+    let out = empty(g, lines)
+    let edge = (bleeg.reach(g.hz[0], g.cycles) * g.rate).ceil().to_i64()
+    let wide = bleeg.Shape { first: s.first - edge, size: s.size + 2 * edge.to_u64() }
+    let runs = r.runs(m.traces[0].plus.to_u64())
+    let limits: Vec<f64> = limits_of(r, m, o)?
+    let p = bleeg.plan_epochs(wide, [bleeg.event_sample(n.at, g.rate) for n in events], runs, lines, (2.0 * bleeg.margin(o.look) * g.rate).to_i64())
+    let dropped: Vec<bleeg.Why> = []
+    for d in p.dropped {
+        if d is .Some(why) { dropped.push(why) }
+    }
+    let kept: u64 = 0
+    for l in p.loads {
+        let x = values(path, r, m, l.from.to_f64() / g.rate, l.to.to_f64() / g.rate, o.look)?
+        let flat: Vec<f64> = Vec.with_capacity(if limits.any({ v => v > 0.0 }) { lines * x[0].len() } else { 0 })
+        let fates: Vec<Option<bleeg.Why>> = [.None for _ in l.events]
+        if limits.any({ v => v > 0.0 }) {
+            for line in x {
+                for v in line { flat.push(v) }
+            }
+            // The limit looks at the epoch itself and not at what the wavelets see beside it.
+            let got = bleeg.epochs(flat, lines, l.from, s, l.events, runs, limits) catch { e => fail wrong(e) }
+            fates = got.dropped.clone()
+        }
+        let jobs: Vec<Look4> = []
+        for k in 0..l.events.len() {
+            if fates[k] is .Some(why) {
+                dropped.push(why)
+                continue
+            }
+            kept += 1
+            let at = (l.events[k] + wide.first - l.from).to_u64()
+            grouped([line[at..at + wide.size].to_vec() for line in x], wide.first, s.first, s.first + s.size.to_i64(), mut jobs)
+        }
+        add(g, jobs, mut out)?
+    }
+    told(what, kept, dropped, o)
+    if kept == 0 { fail Wrong { why: "no epoch of $what was left; to show ${bleeg.brief(g.hz[0])} Hz it takes ${bleeg.brief(edge.to_f64() / g.rate)} s of signal before and after each. A higher start of --frequencies needs less" } }
+    out
+}
+
+/// The maps in dB of all lines, one after the other; or their mean as one.
+priv fn finished(g: bleeg.Grid, all: Vec<bleeg.Strength>, mean: bool) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for s in all {
+        for v in g.decibels(s) { out.push(v) }
+    }
+    if !mean { return out }
+    let size = g.hz.len() * g.columns
+    let one: Vec<f64> = []
+    for i in 0..size {
+        let sum = 0.0
+        let n: f64 = 0.0
+        let k = i
+        while k < out.len() {
+            if out[k].is_finite() {
+                sum += out[k]
+                n += 1.0
+            }
+            k += size
+        }
+        one.push(if n > 0.0 { sum / n } else { std.f64.NAN })
+    }
+    one
+}
+
+/// The value below which this share of the numbers lies.
+priv fn quantile(sorted: Vec<f64>, share: f64) -> f64 { sorted[(share * (sorted.len() - 1).to_f64()).round().to_u64()] }
+
+fn timefreq(path: str, to: str, file: Opened, m: bleeg.Montage, given: Options) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let o = given.clone()
+    let r = file.r.clone()
+    let table = std.text.ascii_lower_str(to).ends_with(".csv")
+    let c = m.traces[0].plus.to_u64()
+    for t in m.traces {
+        if r.channels[t.plus.to_u64()].count != r.channels[c].count { fail Wrong { why: "these channels have different sample rates; choose some of one rate with --channels" } }
+    }
+    let rate = r.rate(c)
+    let what = squared(shared(r, m)?)
+    let (low, high): (f64, f64) = if o.frequencies.len() > 0 { span("--frequencies", o.frequencies)? } else { (2.0, std.f64.min(45.0, 0.4 * rate)) }
+    if high >= rate / 2.0 || low >= high { fail Wrong { why: "$rate samples per second show nothing from ${rate / 2.0} Hz; choose lower --frequencies" } }
+    if o.cycles < 2.0 || o.cycles > 100.0 { fail Wrong { why: "--cycles can be 2 to 100" } }
+    let hz = bleeg.octaves(low, high)
+    let cut = o.events.len() > 0
+    if !cut && (o.before >= 0.0 || o.after >= 0.0 || o.reject > 0.0 || o.reject_mag > 0.0 || o.reject_grad > 0.0 || o.notes.len() > 0 && table) { fail Wrong { why: "--before, --after, --reject and --notes are for --events" } }
+    if o.before < 0.0 { o.before = 0.5 }
+    if o.after < 0.0 { o.after = 1.0 }
+    if table && (o.limit > 0.0 || o.size > 0) { fail Wrong { why: "--limit and --size are for a picture, whose name ends in .svg" } }
+
+    // Which samples, counted from the event or from the start of the recording.
+    let base: Option<(f64, f64)> = if cut || o.baseline.len() > 0 { baseline(o)? } else { .None }
+    let shape = bleeg.Shape { first: 0, size: 0 }
+    let from: i64 = 0
+    let end: i64 = 0
+    let base_from: i64 = 0
+    let base_to: i64 = 0
+    if cut {
+        shape = bleeg.shape(rate, o.before, o.after, base) catch { e => fail wrong(e) }
+        from = shape.first
+        end = from + shape.size.to_i64()
+        base_from = from + shape.base_from.to_i64()
+        base_to = from + shape.base_to.to_i64()
+    } else {
+        from = r.sample_at(c, o.from).to_i64()
+        end = r.sample_at(c, if o.seconds > 0.0 { std.f64.min(o.from + o.seconds, r.seconds()) } else { r.seconds() }).to_i64()
+        if end <= from { fail Wrong { why: "there is no sample in this part" } }
+        if base is .Some((a, b)) {
+            if !(a >= 0.0) || !(b > a) || b > r.seconds() { fail Wrong { why: "without --events, --baseline is a calm part of the recording in seconds, such as 60:120; this one is ${bleeg.brief(r.seconds())} s long" } }
+            base_from = r.sample_at(c, a).to_i64()
+            base_to = r.sample_at(c, b).to_i64()
+        }
+    }
+    let against = base_to > base_from
+    if o.limit > 0.0 && !against { fail Wrong { why: "--limit is for changes against a --baseline" } }
+
+    let long = (end - from).to_f64()
+    let per: u64 = 1
+    if o.every > 0.0 {
+        per = std.num.max((o.every * rate).round().to_u64(), 1)
+    } else if long > COLUMNS {
+        let every = 86400.0
+        for e in [0.005f64, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1800.0, 3600.0] {
+            if long / rate / e <= COLUMNS {
+                every = e
+                break
+            }
+        }
+        per = std.num.max((every * rate).round().to_u64(), 1)
+    }
+    let start = bleeg.column_of(from, per.to_i64())
+    let columns = (bleeg.column_of(end - 1, per.to_i64()) - start + 1).to_u64()
+    if columns.to_f64() * hz.len().to_f64() * m.traces.len().to_f64() > MOST_CELLS { fail Wrong { why: "that would be too many numbers; take a longer --every, or fewer channels" } }
+    let g = bleeg.Grid { hz: hz, cycles: o.cycles, rate: rate, per: per, start: start, columns: columns, base_from: base_from, base_to: base_to }
+
+    let texts: Vec<str> = [""]
+    let maps: Vec<Vec<f64>> = []
+    if cut {
+        let (notes, wanted): (Vec<bleeg.Note>, Vec<str>) = events_in(path, file, o)?
+        texts = wanted.clone()
+        for t in texts { maps.push(finished(g, around(path, r, m, o, g, shape, notes.filter { n => n.text == t }, t)?, o.mean)) }
+    } else {
+        // What isn't shown needs no columns, and what is shown isn't compared with itself.
+        let shown = bleeg.Grid { hz: g.hz.clone(), cycles: g.cycles, rate: rate, per: per, start: start, columns: columns }
+        let all = walk(path, r, m, o, shown, from, end)?
+        if against {
+            let calm = walk(path, r, m, o, bleeg.Grid { hz: g.hz.clone(), cycles: g.cycles, rate: rate, start: 0, columns: 0, base_from: base_from, base_to: base_to }, base_from, base_to)?
+            for k in 0..all.len() {
+                all[k].base = calm[k].base.clone()
+                all[k].base_count = calm[k].base_count.clone()
+            }
+            if calm[0].base_count[0] == 0.0 { fail Wrong { why: "the --baseline is too close to an end of the recording or to a pause to show ${bleeg.brief(g.hz[0])} Hz; take another, or a higher start of --frequencies" } }
+        }
+        maps.push(finished(g, all, o.mean))
+    }
+
+    let lines: Vec<str> = if o.mean { ["mean of ${m.traces.len()} channels"] } else { [r.trace_name(t) for t in m.traces] }
+    let size = g.hz.len() * columns
+    if !maps.any({ v => v.any({ x => x.is_finite() }) }) { fail Wrong { why: "this part is too short to show these frequencies, or nothing in it varies; for a short recording take a higher start of --frequencies" } }
+    if table {
+        let out = std.bytes.Bytes.new()
+        out.push_str("${if cut { "event," } else { "" }}seconds,Hz")
+        for n in lines { out.push_str(",${cell("$n (${if against { "dB" } else { "dB of 1 $what/Hz" }})")}") }
+        out.push_str("\n")
+        for e in 0..maps.len() {
+            for k in 0..columns {
+                for q in 0..g.hz.len() {
+                    if cut { out.push_str("${cell(texts[e])},") }
+                    out.push_str("${g.seconds(k)},${g.hz[q]}")
+                    for l in 0..lines.len() {
+                        let v = maps[e][l * size + q * columns + k]
+                        // Too close to an end or a pause to be known.
+                        out.push_str(if v.is_finite() { ",$v" } else { "," })
+                    }
+                    out.push_str("\n")
+                }
+            }
+        }
+        save(to, std.bytes.Bytes.into_vec(move out))?
+        return
+    }
+
+    let many = maps.len() * lines.len()
+    if many > 200 { fail Wrong { why: "that would be $many maps; choose some with --channels, or their mean with --mean" } }
+    let known: Vec<f64> = []
+    for v in maps {
+        for x in v {
+            if x.is_finite() { known.push(if against { x.abs() } else { x }) }
+        }
+    }
+    known.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    // One loose electrode shall not take the colours away from everything else.
+    let top = std.f64.max(quantile(known, 0.99).ceil(), 1.0)
+    let bottom = 0.0 - top
+    if against && o.limit > 0.0 {
+        top = o.limit
+        bottom = 0.0 - top
+    }
+    if !against {
+        top = quantile(known, 0.99).ceil()
+        bottom = std.f64.min(quantile(known, 0.01).floor(), top - 1.0)
+    }
+    let marks: Vec<bleeg.Note> = []
+    if !cut {
+        let a = from.to_f64() / rate
+        let b = end.to_f64() / rate
+        marks = annotations(path, file, o.notes)?.filter { n => n.at >= a && n.at <= b }
+        if marks.len() > 30 {
+            std.sys.Stdio.eprintln("${marks.len()} annotations are too many to mark, so none are")
+            marks.clear()
+        }
+    }
+    let list: Vec<bleeg.Heat> = []
+    for l in 0..lines.len() {
+        for e in 0..maps.len() { list.push(bleeg.Heat { title: "${if o.mean { lines[l].clone() } else { bleeg.short_name(lines[l]) }}${if cut { ", ${texts[e]}" } else { "" }}", values: maps[e][l * size..(l + 1) * size].to_vec() }) }
+    }
+    let across = if maps.len() > 1 { maps.len() } else { std.num.min(lines.len(), if cut { 4 } else { 2 }) }
+    let how = bleeg.Heats {
+        across: across,
+        width: if o.size > 0 { o.size } else if many == 1 { 900 } else if cut { 360 } else { 560 },
+        low: bottom,
+        high: top,
+        change: against,
+        unit: if against { "dB against ${if cut { "the time before" } else { "the calm part" }}" } else { "dB of 1 $what per Hz" },
+        clock: !cut,
+        marks: move marks,
+    }
+    save(to, std.bytes.of_str(g.page(list, how) catch { e => fail wrong(e) }))?
+}

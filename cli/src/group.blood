@@ -48,6 +48,7 @@ priv fn person(path: str, t: Vec<Vec<str>>, event: str, q: Asked) -> Person fail
         return out
     }
     let .Some(s) = where_is(t[0], "seconds") else { fail Wrong { why: "$path isn't a table from average or bands" } }
+    if where_is(t[0], "Hz") is .Some(_) { fail Wrong { why: "$path is a table of timefreq, which group can't read" } }
     if q.column.len() > 0 { fail Wrong { why: "--column is for tables of bands" } }
     for r in rows { out.times.push(value_in(t[r][s])) }
     for i in 0..t[0].len() {

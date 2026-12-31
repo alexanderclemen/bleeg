@@ -1,0 +1,325 @@
+namespace bleeg
+
+// How strong every frequency is from moment to moment, with Morlet wavelets: a wave of each frequency that swells and
+// fades over a few cycles is laid on every moment of the signal. A slow wave needs a longer look than a fast one, so the
+// map is sharp in time at high frequencies and sharp in frequency at low ones. The numbers are MNE's `tfr_morlet`, divided
+// by the sample rate, which makes them µV² per Hz as in a spectrum.
+
+/// Which frequencies and times a map has. Samples are counted from the event, or from the start of the recording.
+pub struct Grid {
+    pub hz: Vec<f64>
+    /// Cycles in a wavelet: 2π times its frequency times the standard deviation of its swell in seconds.
+    pub cycles: f64 = 5.0
+    pub rate: f64
+    /// Samples that are averaged to one column.
+    pub per: u64 = 1
+    /// The first column, which begins at sample `start * per`, and how many there are.
+    pub start: i64
+    pub columns: u64
+    /// Samples to compare with, the end not included; none when both are the same.
+    pub base_from: i64 = 0
+    pub base_to: i64 = 0
+}
+
+/// Sums of power, to which more epochs or stretches can be added.
+pub struct Strength {
+    /// lines × frequencies × columns
+    pub sum: Vec<f64>
+    /// How many samples went into each: frequencies × columns
+    pub count: Vec<f64>
+    /// lines × frequencies, over the time to compare with
+    pub base: Vec<f64>
+    pub base_count: Vec<f64>
+}
+
+/// Seconds to both sides over which a wavelet looks: four standard deviations. What lies beyond has no weight that matters.
+pub fn reach(hz: f64, cycles: f64) -> f64 { 4.0 * cycles / (std.f64.TAU * hz) }
+
+/// Frequencies from `low` to about `high`, eight to an octave, each with three digits that count.
+pub fn octaves(low: f64, high: f64) -> Vec<f64> {
+    if !(low > 0.0) || !(high > low) || !high.is_finite() { return [] }
+    let n = std.f64.max((8.0 * (high / low).log2()).round(), 1.0)
+    let out: Vec<f64> = []
+    for k in 0..n.to_u64() + 1 {
+        let hz = low * (high / low).pow(k.to_f64() / n)
+        let by = 1.0
+        while hz * by < 100.0 { by *= 10.0 }
+        let v = (hz * by).round() / by
+        // Rounding must not carry the last one over the edge.
+        out.push(std.f64.clamp(v, low, high))
+    }
+    out
+}
+
+/// The column that holds a sample, also for those before 0.
+pub fn column_of(sample: i64, per: i64) -> i64 { if sample >= 0 { sample / per } else { 0 - (per - 1 - sample) / per } }
+
+/// Nothing yet, for so many lines.
+pub fn Grid.nothing(g: Grid, lines: u64) -> Strength {
+    let n = g.hz.len()
+    Strength { sum: Vec.filled(lines * n * g.columns, 0.0), count: Vec.filled(n * g.columns, 0.0), base: Vec.filled(lines * n, 0.0), base_count: Vec.filled(n, 0.0) }
+}
+
+pub fn Strength.add(mut s: Strength, more: Strength) {
+    for i in 0..s.sum.len() { s.sum[i] += more.sum[i] }
+    for i in 0..s.count.len() { s.count[i] += more.count[i] }
+    for i in 0..s.base.len() { s.base[i] += more.base[i] }
+    for i in 0..s.base_count.len() { s.base_count[i] += more.base_count[i] }
+}
+
+/// The power of continuous samples of up to four lines, all of one length. The first sample has the number `first`, and those from `from` up to, not
+/// including, `to` go into the map. Where a wavelet would look past the ends of `x` nothing is counted, so give it more
+/// than `from` to `to`: `reach` tells how much.
+@overflow(wrap)
+pub fn Grid.measure(g: Grid, x: Vec<Vec<f64>>, first: i64, from: i64, to: i64) -> Strength fails { Bad } {
+    let lines = x.len()
+    let rows = g.hz.len()
+    if lines == 0 || lines > LANES || rows == 0 || g.per == 0 || !(g.rate > 0.0) || !(g.cycles > 0.0) { fail .BadShape }
+    for hz in g.hz {
+        if !(hz > 0.0) || !(hz < g.rate / 2.0) { fail .BadBand }
+    }
+    let long = x[0].len()
+    if x.any({ l => l.len() != long }) { fail .BadShape }
+    let out = g.nothing(lines)
+    if long < 2 { return out }
+    let n = long
+    while true {
+        let m = n
+        for p in [2u64, 3, 5] {
+            while m % p == 0 { m /= p }
+        }
+        if m == 1 { break }
+        n += 1
+    }
+    let t = turns(n)
+    let factors = parts_of_five(n)
+    let size = n * LANES
+    let xr: Vec<f64> = Vec.filled(size, 0.0)
+    let xi: Vec<f64> = Vec.filled(size, 0.0)
+    for l in 0..lines {
+        let mean = 0.0
+        for v in x[l] { mean += v }
+        mean /= long.to_f64()
+        for i in 0..long { xr[i * LANES + l] = x[l][i] - mean }
+    }
+    let br: Vec<f64> = Vec.filled(size, 0.0)
+    let bi: Vec<f64> = Vec.filled(size, 0.0)
+    to_waves(mut xr, mut xi, mut br, mut bi, n, factors, t)
+    let ar: Vec<f64> = Vec.filled(size, 0.0)
+    let ai: Vec<f64> = Vec.filled(size, 0.0)
+    let shape: Vec<f64> = Vec.filled(n, 0.0)
+    let per = g.per.to_i64()
+    let end = first + long.to_i64()
+    for r in 0..rows {
+        let edge = (reach(g.hz[r], g.cycles) * g.rate).ceil().to_i64()
+        let a = std.num.max(from, first + edge)
+        let b = std.num.min(to, end - edge)
+        if b <= a { continue }
+        // The wavelet in the domain of frequencies is a bell around its own. The second term keeps a constant out.
+        let energy = 0.0
+        for k in 0..n {
+            let turn = if 2 * k <= n { k.to_f64() } else { k.to_f64() - n.to_f64() }
+            let q = turn * g.rate / n.to_f64() / g.hz[r]
+            let d = g.cycles * (q - 1.0)
+            let v = (-0.5 * d * d).exp() - (-0.5 * g.cycles * g.cycles * (1.0 + q * q)).exp()
+            shape[k] = v
+            energy += v * v
+        }
+        // So scaled, noise with the same power at all frequencies gets the power per Hz that a spectrum shows, and dividing by n belongs to the way back.
+        let by = (2.0 * n.to_f64() / energy / g.rate).sqrt() / n.to_f64()
+        for k in 0..n {
+            let w = std.simd.f64x4.splat(shape[k] * by)
+            std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(xr, k * LANES) * w, mut ar, k * LANES)
+            // Mirrored, so that the same transform leads back; the power doesn't notice.
+            std.simd.f64x4.store_slice(std.simd.f64x4.splat(0.0) - std.simd.f64x4.load_slice(xi, k * LANES) * w, mut ai, k * LANES)
+        }
+        to_waves(mut ar, mut ai, mut br, mut bi, n, factors, t)
+        for s in a..b {
+            let i = (s - first).to_u64() * LANES
+            let c = column_of(s, per) - g.start
+            let shown = c >= 0 && c < g.columns.to_i64()
+            let base = s >= g.base_from && s < g.base_to
+            if shown { out.count[r * g.columns + c.to_u64()] += 1.0 }
+            if base { out.base_count[r] += 1.0 }
+            for l in 0..lines {
+                let p = ar[i + l] * ar[i + l] + ai[i + l] * ai[i + l]
+                if shown { out.sum[(l * rows + r) * g.columns + c.to_u64()] += p }
+                if base { out.base[l * rows + r] += p }
+            }
+        }
+    }
+    out
+}
+
+/// The Fourier transform in place, with a second pair of arrays to work in.
+priv fn to_waves(mut ar: Vec<f64>, mut ai: Vec<f64>, mut br: Vec<f64>, mut bi: Vec<f64>, n: u64, factors: Vec<u64>, t: Turns) {
+    let size = n * LANES
+    let done: u64 = 1
+    for p in factors {
+        stage(ar, ai, mut br.items.slice_mut(0, size), mut bi.items.slice_mut(0, size), n, p, done, t)
+        std.mem.swap(mut ar, mut br)
+        std.mem.swap(mut ai, mut bi)
+        done *= p
+    }
+}
+
+/// The map in dB: lines × frequencies × columns. Against the time to compare with where the grid has one, otherwise
+/// against 1 µV² per Hz. What isn't known is no number.
+pub fn Grid.decibels(g: Grid, s: Strength) -> Vec<f64> {
+    let rows = g.hz.len()
+    let out: Vec<f64> = Vec.with_capacity(s.sum.len())
+    for q in 0..s.base.len() {
+        let r = q % rows
+        let base = if g.base_to > g.base_from { s.base[q] / s.base_count[r] } else { 1.0 }
+        for c in 0..g.columns {
+            let v = s.sum[q * g.columns + c] / s.count[r * g.columns + c] / base
+            out.push(if v > 0.0 && v.is_finite() { 10.0 * v.log10() } else { std.f64.NAN })
+        }
+    }
+    out
+}
+
+/// The middle of a column in seconds.
+pub fn Grid.seconds(g: Grid, column: u64) -> f64 {
+    let first = (g.start + column.to_i64()) * g.per.to_i64()
+    (first.to_f64() + (g.per - 1).to_f64() / 2.0) / g.rate
+}
+
+/// One map of a page: frequencies × columns, lowest frequency first.
+pub struct Heat {
+    pub title: str
+    pub values: Vec<f64>
+}
+
+pub struct Heats {
+    /// Maps next to each other.
+    pub across: u64 = 1
+    /// Width of one in pixels.
+    pub width: u64 = 420
+    /// The colours end here. Changes run as far below 0.
+    pub low: f64
+    pub high: f64
+    pub change: bool
+    pub unit: str
+    /// Times are told as on a clock, not in seconds from an event.
+    pub clock: bool = false
+    pub marks: Vec<Note> = []
+}
+
+const HEAT_LEFT: f64 = 46.0
+const HEAT_TOP: f64 = 40.0
+const HEAT_LOW: f64 = 24.0
+/// Pixels of the picture for each frequency; between two of them the colours change evenly.
+const FINE: u64 = 6
+
+/// A page of maps as an SVG picture, all with the same colours. Time runs to the right and frequency upwards, each octave as high as the next.
+pub fn Grid.page(g: Grid, maps: Vec<Heat>, how: Heats) -> str fails { Bad } {
+    let rows = g.hz.len()
+    if maps.len() == 0 || g.columns == 0 || rows < 2 || how.across == 0 || !(how.high > how.low) || maps.any({ m => m.values.len() != rows * g.columns }) { fail .BadShape }
+    if how.width < 150 || how.width > 4000 { fail .BadMap }
+    let wide = how.width.to_f64()
+    let inner = wide - HEAT_LEFT - 28.0
+    let tall = (0.55 * inner).clamp(100.0, 300.0)
+    let row = HEAT_TOP + tall + HEAT_LOW
+    let lines = (maps.len() + how.across - 1) / how.across
+    let full = wide * std.num.min(how.across, maps.len()).to_f64()
+    let high = row * lines.to_f64() + 46.0
+    let from = (g.start * g.per.to_i64()).to_f64() / g.rate
+    let length = (g.columns * g.per).to_f64() / g.rate
+    let o = std.bytes.Bytes.with_capacity(65536)
+    o.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"${px(full)}\" height=\"${px(high)}\" font-family=\"sans-serif\" font-size=\"12\" fill=\"#1b1e23\"><rect width=\"100%\" height=\"100%\" fill=\"#fff\"/>\n")
+    let every = 1.0
+    for e in [0.05f64, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1800.0, 3600.0, 7200.0, 14400.0, 43200.0, 86400.0] {
+        if how.clock && e < 1.0 && length > 2.0 { continue }
+        every = e
+        if e / length * inner >= (if how.clock { 64.0 } else { 40.0 }) { break }
+    }
+    let span = (g.hz[rows - 1] / g.hz[0]).ln()
+    for i in 0..maps.len() {
+        let x0 = (i % how.across).to_f64() * wide + HEAT_LEFT
+        let y0 = (i / how.across).to_f64() * row + HEAT_TOP
+        o.push_str("<text x=\"${px(x0)}\" y=\"${px(y0 - 22.0)}\" font-size=\"14\">${escaped(maps[i].title)}</text>\n")
+        o.push_str("<image x=\"${px(x0)}\" y=\"${px(y0)}\" width=\"${px(inner)}\" height=\"${px(tall)}\" preserveAspectRatio=\"none\" href=\"data:image/png;base64,${coloured(maps[i].values, rows, g.columns, how)}\"/>\n")
+        // Half a row of the picture lies beyond the first and the last frequency.
+        let step = tall / rows.to_f64()
+        for hz in [0.1f64, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0] {
+            if hz < g.hz[0] * 0.999 || hz > g.hz[rows - 1] * 1.001 { continue }
+            let y = y0 + tall - step / 2.0 - (hz / g.hz[0]).ln() / span * (tall - step)
+            o.push_str("<path d=\"M${px(x0 - 4.0)} ${px(y)}h4\" stroke=\"#1b1e23\"/><text x=\"${px(x0 - 7.0)}\" y=\"${px(y + 4.0)}\" text-anchor=\"end\">${brief(hz)}</text>")
+        }
+        o.push_str("<text x=\"${px(x0 - 7.0)}\" y=\"${px(y0 - 6.0)}\" text-anchor=\"end\" fill=\"#5d636d\">Hz</text>\n")
+        let k = (from / every - 0.000001).ceil()
+        while k * every <= from + length + 0.000001 {
+            let x = x0 + (k * every - from) / length * inner
+            let what = if how.clock { clock(k * every) } else if k == 0.0 { "0" } else { brief(k * every) }
+            o.push_str("<path d=\"M${px(x)} ${px(y0 + tall)}v4\" stroke=\"#1b1e23\"/><text x=\"${px(x)}\" y=\"${px(y0 + tall + 17.0)}\" text-anchor=\"middle\">$what${if !how.clock && k == 0.0 { " s" } else { "" }}</text>")
+            k += 1.0
+        }
+        if !how.clock && from < 0.0 && from + length > 0.0 { o.push_str("<path d=\"M${px(x0 - from / length * inner)} ${px(y0)}v${px(tall)}\" stroke=\"#1b1e23\" stroke-dasharray=\"4 3\"/>") }
+        let free = x0
+        for n in how.marks {
+            let x = x0 + (n.at - from) / length * inner
+            if !(x >= x0) || !(x <= x0 + inner) { continue }
+            o.push_str("<path d=\"M${px(x)} ${px(y0 - 4.0)}v${px(tall + 4.0)}\" stroke=\"#1b1e23\" stroke-dasharray=\"4 3\"/>")
+            let long = 6.5 * n.text.len().to_f64()
+            if x < free || x + long > x0 + inner { continue }
+            o.push_str("<text x=\"${px(x + 2.0)}\" y=\"${px(y0 - 6.0)}\" font-size=\"11\">${escaped(n.text)}</text>")
+            free = x + long + 8.0
+        }
+        o.push_str("<rect x=\"${px(x0)}\" y=\"${px(y0)}\" width=\"${px(inner)}\" height=\"${px(tall)}\" fill=\"none\" stroke=\"#1b1e23\" stroke-width=\"0.8\"/>\n")
+    }
+    let y = row * lines.to_f64() + 12.0
+    let ramp: Vec<f64> = []
+    for _ in 0..2 {
+        for c in 0..128 { ramp.push(how.low + (how.high - how.low) * c.to_f64() / 127.0) }
+    }
+    o.push_str("<image x=\"${px(HEAT_LEFT)}\" y=\"${px(y)}\" width=\"160\" height=\"10\" preserveAspectRatio=\"none\" href=\"data:image/png;base64,${coloured(ramp, 2, 128, how)}\"/>")
+    o.push_str("<g text-anchor=\"middle\"><text x=\"${px(HEAT_LEFT)}\" y=\"${px(y + 24.0)}\">${brief(how.low)}</text>${if how.change { "<text x=\"${px(HEAT_LEFT + 80.0)}\" y=\"${px(y + 24.0)}\">0</text>" } else { "" }}<text x=\"${px(HEAT_LEFT + 160.0)}\" y=\"${px(y + 24.0)}\">${brief(how.high)}</text></g><text x=\"${px(HEAT_LEFT + 172.0)}\" y=\"${px(y + 9.0)}\">${escaped(how.unit)}</text>\n</svg>\n")
+    o.to_str() ?? ""
+}
+
+/// The values as a PNG picture in base64. The first row goes to the bottom; what is no number stays white.
+priv fn coloured(v: Vec<f64>, rows: u64, columns: u64, how: Heats) -> str {
+    let body: Vec<u8> = Vec.with_capacity((columns + 1) * rows * FINE)
+    for y in 0..rows * FINE {
+        body.push(0)
+        // Where the middle of this line of pixels lies between two rows.
+        let at = std.f64.clamp(((rows * FINE - y).to_f64() - 0.5) / FINE.to_f64() - 0.5, 0.0, (rows - 1).to_f64())
+        let a = std.num.min(at.floor().to_u64(), rows - 2)
+        let u = at - a.to_f64()
+        for c in 0..columns {
+            let p = v[a * columns + c]
+            let q = v[(a + 1) * columns + c]
+            let x = if u == 0.0 || q.is_nan() && u < 0.5 { p } else if u == 1.0 || p.is_nan() && u >= 0.5 { q } else { p + (q - p) * u }
+            let t = (x - how.low) / (how.high - how.low)
+            body.push(if x.is_nan() { 0 } else { (1.0 + (254.0 * std.f64.clamp(t, 0.0, 1.0)).round()).to_u8() })
+        }
+    }
+    let palette: Vec<u8> = [255, 255, 255]
+    for k in 0..255 {
+        let (r, g, b): (f64, f64, f64) = colour(!how.change, k.to_f64() / 254.0)
+        for x in [r, g, b] { palette.push(std.f64.clamp(x.round(), 0.0, 255.0).to_u8()) }
+    }
+    let head: Vec<u8> = []
+    for n in [columns, rows * FINE] { png_number(mut head, n) }
+    // Eight bits for each pixel, which are places in the palette.
+    for b in [8u8, 3, 0, 0, 0] { head.push(b) }
+    let out: Vec<u8> = [137, 80, 78, 71, 13, 10, 26, 10]
+    png_part(mut out, "IHDR", head)
+    png_part(mut out, "PLTE", palette)
+    png_part(mut out, "IDAT", std.compress.deflate.deflate_zlib(body))
+    png_part(mut out, "IEND", [])
+    std.enc.base64_str(out, .Standard)
+}
+
+priv fn png_number(mut out: Vec<u8>, n: u64) {
+    for by in [24u64, 16, 8, 0] { out.push(((n >> by) & 255).to_u8()) }
+}
+
+priv fn png_part(mut out: Vec<u8>, name: str, body: Vec<u8>) {
+    png_number(mut out, body.len())
+    let all = std.bytes.of_str(name)
+    for b in body { all.push(b) }
+    for b in all { out.push(b) }
+    png_number(mut out, std.hash.crc32(all).to_u64())
+}

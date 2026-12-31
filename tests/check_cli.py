@@ -104,6 +104,23 @@ check("every event has its row", rows[0] == ["recording", "trial", "event", "at"
 says("kept", "effect", "trials.edf", "e.csv", "--events", "A", "--window", "0.1:0.2", code=0)
 check("the size of an effect", len(table("e.csv")) == 2 and len(table("e.csv")[1]) == 13, table("e.csv"))
 
+says("", "timefreq", "trials.edf", "maps.svg", "--events", "A,B", "--frequencies", "8:40", code=0)
+import xml.dom.minidom
+check("a map for each event, and the scale", len(xml.dom.minidom.parse("maps.svg").getElementsByTagName("image")) == 3)
+says("kept", "timefreq", "trials.edf", "maps.csv", "--events", "A", "--frequencies", "8:40", code=0)
+rows = table("maps.csv")
+check("a row for every moment and frequency", rows[0] == ["event", "seconds", "Hz", "Cz (dB)"] and len(rows) == 1 + 151 * 20 and all(r[3] for r in rows[1:]), rows[:2])
+run("timefreq", "trials.edf", "maps2.csv", "--events", "A", "--frequencies", "8:40")
+says("no maps of the head", "map", "maps.csv", "o.svg")
+says("group can't read", "group", "o.csv", "maps.csv", "maps2.csv")
+says("has to end in .svg", "timefreq", "trials.edf", "o")
+says("are for --events", "timefreq", "trials.edf", "o.svg", "--before", 1)
+says("show nothing from 50.0 Hz", "timefreq", "trials.edf", "o.svg", "--frequencies", "8:60")
+says("no epoch of A was left", "timefreq", "trials.edf", "o.svg", "--events", "A", "--frequencies", "0.05:8")
+says("too short", "timefreq", "trials.edf", "o.svg", "--seconds", 1, "--frequencies", "0.05:0.09")
+says("calm part", "timefreq", "trials.edf", "o.svg", "--baseline", "20:90")
+says("too close to an end", "timefreq", "trials.edf", "o.svg", "--baseline", "0:1")
+
 names = ["LAH1", "LAH2", "LAH3", "LAH4", "F'1", "F'2", "F'3", "F'4", "F'5", "ECG"]
 edf("inside.edf", [(n, "uV", 500) for n in names], 10, [(4, 0, "A"), (6, 0, "A")])
 check("contacts are known", [l.split("\t")[2] for l in run("info", "inside.edf")[1].splitlines() if l[:1].isdigit() and "\t" in l][:10] == ["contact"] * 9 + ["voltage"], run("info", "inside.edf")[1])

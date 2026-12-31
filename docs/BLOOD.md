@@ -23,6 +23,7 @@ each function are the reference.
 | `alike.blood` | how alike patterns are within people and between them: `alike` |
 | `forecast.blood` | whether measures foretell seizures, and how good a forecast is: `foretell`, `score_forecast` |
 | `ica.blood` | independent components: `ica` |
+| `timefreq.blood` | all frequencies over time with Morlet wavelets, and the picture of them: `Grid.measure`, `Grid.decibels`, `Grid.page` |
 | `repair.blood` | bad electrodes: `signs` and `odd_ones` find them, `Recording.mend` and `Recording.repair` make them up |
 | `places.blood`, `topography.blood` | electrode places, `neighbours`, and maps of the head: `topography` |
 | `picture.blood` | a page as SVG: `Recording.svg` |
@@ -82,6 +83,21 @@ dealt out to the people at random, 1000 times or `--permutations`.
 
 `ica FILE OUT.csv` writes the components with their maps, `ica FILE OUT.edf --remove blinks` a copy without them. A copy keeps its format,
 so its name has to end like the original's: `.edf` or `.bdf`. `map` draws the tables of `bands`, `average` and `ica`.
+
+`timefreq` shows all frequencies over time in one map for each channel: time to the right, frequency upwards, power in colours. A name that ends in `.svg` gives the picture, `.csv` the numbers.
+
+```
+bleeg timefreq night.edf seizure.svg --from 2966 --seconds 90 --baseline 2700:2900 --mean     # a part of the recording against a calm one
+bleeg timefreq task.edf hands.svg --events T1,T2 --before 1 --after 3 --channels C3,C4        # the mean over the epochs of each event
+```
+
+![A seizure: from its start on, most frequencies are stronger than before](timefreq.svg)
+
+*Child 1 of the [CHB-MIT database](https://physionet.org/content/chbmit/1.0.0/), recording 3, which has a seizure from 0:49:56 to 0:50:36. Mean of 23 channels against 200 seconds before.*
+
+It lays Morlet wavelets of five cycles (`--cycles`) on the signal, from 2 to 45 Hz (`--frequencies`). They need signal on both sides, 1.6 s at 2 Hz. Epochs without it are left out, and moments too close to an end or a pause stay white, or empty in the table.
+Around events the power is averaged over the epochs first and then set against the time before the event, or `--baseline A:B`. Without events, and without `--baseline`, the map shows the power itself in dB of 1 µV² per Hz.
+`--mean` averages the decibels of all chosen channels. The colours end at the 99th percentile, unless you set `--limit`. A map tells nothing about chance: `compare --power 8:12` tests one band.
 
 `repair FILE OUT.csv` tells which electrodes on the head look broken, and `repair FILE OUT.edf` writes a copy in which these are made up from the others, or those named with `--bad A,B`. All else in
 the copy stays as it is. Look at the table and at the traces before you trust it with your data.
@@ -172,4 +188,4 @@ pytest python/tests                          # the Python package, after pip ins
 
 The viewer's tests need `playwright-core` and a Chromium, and the outside checks need Python; they say how at the top:
 [`js/test/viewer.test.mjs`](../js/test/viewer.test.mjs), and the `compare_*.py` in
-[`tests`](../tests). `compare_forecast.py` sets `measures`, `foretell` and `score` against the Python package, and `compare_gallery.py` the [worked examples](../examples/gallery/README.md) against MNE. `compare_repair.py` sets `repair` against MNE and plants faults in recordings. Whole questions on public recordings, answered by MNE and by bleeg, are in [`demos`](../demos).
+[`tests`](../tests). `compare_forecast.py` sets `measures`, `foretell` and `score` against the Python package, and `compare_gallery.py` the [worked examples](../examples/gallery/README.md) against MNE. `compare_timefreq.py` sets `timefreq` against MNE's wavelets. `compare_repair.py` sets `repair` against MNE and plants faults in recordings. Whole questions on public recordings, answered by MNE and by bleeg, are in [`demos`](../demos).

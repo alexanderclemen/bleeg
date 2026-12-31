@@ -20,7 +20,7 @@ struct Cut {
 }
 
 /// "A:B" in seconds, "none", or by default the time before the event.
-priv fn baseline(o: Options) -> Option<(f64, f64)> fails { Wrong } {
+fn baseline(o: Options) -> Option<(f64, f64)> fails { Wrong } {
     if o.baseline == "none" { return .None }
     if o.baseline.len() == 0 { return if o.before > 0.0 { .Some((0.0 - o.before, 0.0)) } else { .None } }
     let p = o.baseline.split(":")
@@ -59,17 +59,7 @@ fn cut(path: str, r: bleeg.Recording, m: bleeg.Montage, o: Options, events: Vec<
     let lines = m.traces.len()
     let base = baseline(o)?
     let s = bleeg.shape(rate, o.before, o.after, base) catch { e => fail wrong(e) }
-    // The limit is in microvolts, so it can't say anything about other units.
-    let limits: Vec<f64> = [match r.trace_kind(t) {
-        .Other => 0.0,
-        .Magnet => o.reject_mag,
-        .Gradient => o.reject_grad,
-        _ => o.reject,
-    } for t in m.traces]
-    // A limit for something that isn't there would drop nothing, and nobody would notice.
-    for (limit, there) in [(o.reject, m.traces.any({ t => !(r.trace_kind(t) is .Other | .Magnet | .Gradient) })), (o.reject_mag, m.traces.any({ t => r.trace_kind(t) is .Magnet })), (o.reject_grad, m.traces.any({ t => r.trace_kind(t) is .Gradient }))] {
-        if limit > 0.0 && !there { fail Wrong { why: "--reject has a limit for a kind of channel that isn't among the chosen ones; for MEG say mag=4000 or grad=3000" } }
-    }
+    let limits: Vec<f64> = limits_of(r, m, o)?
     let out = Cut { shape: s, rate: rate, kept: [], mean: bleeg.no_mean(if want is .Mean { lines * s.size } else { 0 }), dropped: [], fates: [], rows: std.bytes.Bytes.new(), data: [] }
     let runs = r.runs(c)
     let gap = (2.0 * bleeg.margin(o.look) * rate).to_i64()
@@ -116,16 +106,33 @@ fn cut(path: str, r: bleeg.Recording, m: bleeg.Montage, o: Options, events: Vec<
 
 fn seconds_of(s: bleeg.Shape, i: u64, rate: f64) -> f64 { (s.first + i.to_i64()).to_f64() / rate }
 
+/// The largest peak to peak of every line; 0 is no limit. The one of --reject is in microvolts, so it can't say anything about other units.
+fn limits_of(r: bleeg.Recording, m: bleeg.Montage, o: Options) -> Vec<f64> fails { Wrong } {
+    let out: Vec<f64> = [match r.trace_kind(t) {
+        .Other => 0.0,
+        .Magnet => o.reject_mag,
+        .Gradient => o.reject_grad,
+        _ => o.reject,
+    } for t in m.traces]
+    // A limit for something that isn't there would drop nothing, and nobody would notice.
+    for (limit, there) in [(o.reject, m.traces.any({ t => !(r.trace_kind(t) is .Other | .Magnet | .Gradient) })), (o.reject_mag, m.traces.any({ t => r.trace_kind(t) is .Magnet })), (o.reject_grad, m.traces.any({ t => r.trace_kind(t) is .Gradient }))] {
+        if limit > 0.0 && !there { fail Wrong { why: "--reject has a limit for a kind of channel that isn't among the chosen ones; for MEG say mag=4000 or grad=3000" } }
+    }
+    out
+}
+
 /// "T1: 8 epochs kept, 7 dropped (1 past the recording's start or end, 6 with more than 100 µV from peak to peak)"
-fn tally(what: str, c: Cut, o: Options) needs { std.sys.Stdio } {
+fn tally(what: str, c: Cut, o: Options) needs { std.sys.Stdio } { told(what, c.kept.len(), c.dropped, o) }
+
+fn told(what: str, kept: u64, dropped: Vec<bleeg.Why>, o: Options) needs { std.sys.Stdio } {
     let reasons = ""
     let limit = o.reject
     let most = if limit == limit.floor() && limit < 1000000000.0 { "${limit.to_u64()}" } else { "$limit" }
     for (why, text) in [(bleeg.Why.Outside, "past the recording's start or end"), (bleeg.Why.Pause, "across a pause"), (bleeg.Why.TooLarge, if o.reject_mag > 0.0 || o.reject_grad > 0.0 { "too large from peak to peak" } else { "with more than $most µV from peak to peak" })] {
-        let n = c.dropped.filter { w => w == why }.len()
+        let n = dropped.filter { w => w == why }.len()
         if n > 0 { reasons = "$reasons${if reasons.len() > 0 { ", " } else { "" }}$n $text" }
     }
-    tell("$what: ${c.kept.len()} epoch${if c.kept.len() == 1 { "" } else { "s" }} kept, ${c.dropped.len()} dropped${if reasons.len() > 0 { " ($reasons)" } else { "" }}")
+    tell("$what: ${kept} epoch${if kept == 1 { "" } else { "s" }} kept, ${dropped.len()} dropped${if reasons.len() > 0 { " ($reasons)" } else { "" }}")
 }
 
 priv fn names(r: bleeg.Recording, m: bleeg.Montage, look: bleeg.Look, what: str) -> str {

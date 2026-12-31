@@ -1,0 +1,46 @@
+namespace bleeg
+
+priv fn swing(hz: f64, high: f64, rate: f64, n: u64) -> Vec<f64> { [high * (std.f64.TAU * hz * i.to_f64() / rate).sin() + 300.0 for i in 0..n] }
+
+test "a wave shows at its own frequency, as strong as it is, and a constant doesn't show" {
+    let g = Grid { hz: octaves(4.0, 40.0), rate: 200.0, per: 50, start: 0, columns: 20 }
+    let v = g.decibels(g.measure([swing(10.0, 20.0, 200.0, 2000), Vec.filled(2000, 300.0)], 0, 0, 1000)?)
+    let best: u64 = 0
+    for r in 0..g.hz.len() {
+        if v[r * 20 + 10] > v[best * 20 + 10] { best = r }
+    }
+    // A slow wavelet reaches past the start, a fast one doesn't for long.
+    assert(v[0].is_nan() && v[(g.hz.len() - 1) * 20].is_finite())
+    assert((g.hz[best] / 10.0).log2().abs() <= 1.0 / 16.0 + 0.001)
+    // Power per Hz, summed over frequencies, is the wave's own power of 20² / 2.
+    let sum: f64 = 0.0
+    for r in 1..g.hz.len() - 1 { sum += (10.0f64).pow(v[r * 20 + 10] / 10.0) * (g.hz[r + 1] - g.hz[r - 1]) / 2.0 }
+    assert((sum / 200.0 - 1.0).abs() < 0.03)
+    let rows = g.hz.len()
+    assert(v[rows * 20 + 10].is_nan() || v[rows * 20 + 10] < -200.0)
+}
+
+test "a stretch gives the same whole and in parts" {
+    let random: u64 = 5
+    let x: Vec<f64> = [random_unit(mut random) for _ in 0..3000]
+    let g = Grid { hz: [5.0, 9.0, 30.0], rate: 250.0, per: 7, start: -3, columns: 440, base_from: 900, base_to: 1700 }
+    let edge = (reach(5.0, 5.0) * 250.0).ceil().to_i64()
+    let whole = g.measure([x.clone()], -20, -20, 2980)?
+    let parts = g.measure([x[0..(1520 + edge).to_u64()].to_vec()], -20, -20, 1500)?
+    parts.add(g.measure([x[(1520 - edge).to_u64()..3000].to_vec()], 1500 - edge, 1500, 2980)?)
+    let a = g.decibels(whole)
+    let b = g.decibels(parts)
+    for i in 0..a.len() { assert(a[i].is_nan() == b[i].is_nan() && (a[i].is_nan() || (a[i] - b[i]).abs() < 0.05)) }
+    assert(whole.count == parts.count)
+}
+
+test "columns count on evenly before 0" {
+    assert([column_of(s, 3) for s in [-4i64, -3, -1, 0, 2, 3]] == [-2, -1, -1, 0, 0, 1])
+}
+
+test "what a map can't show is refused" {
+    let g = Grid { hz: [60.0], rate: 100.0, start: 0, columns: 1 }
+    let got = try g.measure([swing(5.0, 1.0, 100.0, 100)], 0, 0, 100)
+    assert(got is .Err(.BadBand))
+    assert(octaves(2.0, 45.0).len() == 37 && octaves(2.0, 45.0)[36] == 45.0)
+}

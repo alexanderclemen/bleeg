@@ -144,12 +144,18 @@ priv fn hex(r: f64, g: f64, b: f64) -> str {
 
 /// A colour of the scale, from 0 to 1.
 priv fn shade(power: bool, t: f64) -> str {
+    let (r, g, b): (f64, f64, f64) = colour(power, t)
+    hex(r, g, b)
+}
+
+/// The same as red, green and blue, up to 255 each.
+fn colour(power: bool, t: f64) -> (f64, f64, f64) {
     let (a, m, b): ((f64, f64, f64), (f64, f64, f64), (f64, f64, f64)) = if power {
         ((240.0, 244.0, 250.0), (92.0, 143.0, 196.0), (10.0, 45.0, 92.0))
     } else { ((33.0, 102.0, 172.0), (247.0, 247.0, 247.0), (178.0, 24.0, 43.0)) }
     let (p, q): ((f64, f64, f64), (f64, f64, f64)) = if t < 0.5 { (a, m) } else { (m, b) }
     let u = if t < 0.5 { 2.0 * t } else { 2.0 * t - 1.0 }
-    hex(p.0 + (q.0 - p.0) * u, p.1 + (q.1 - p.1) * u, p.2 + (q.2 - p.2) * u)
+    (p.0 + (q.0 - p.0) * u, p.1 + (q.1 - p.1) * u, p.2 + (q.2 - p.2) * u)
 }
 
 /// A number with three digits that count.

@@ -12,7 +12,7 @@
 </p>
 
 Read, show, filter, analyse, convert and de-identify EEG recordings (EDF, EDF+, BDF and BrainVision) and MEG recordings (FIF and CTF, all but de-identifying) in the browser, from the
-command line, in Node and from Blood. None of it needs Python, though there is a Python package for those who work there. The analyses are power spectra, epochs and averages, t-tests, analysis of variance, cluster tests, effect sizes, head maps and ICA. Recordings from inside the skull (iEEG) have montages along each electrode and high gamma power. The project is
+command line, in Node and from Blood. None of it needs Python, though there is a Python package for those who work there. The analyses are power spectra, epochs and averages, t-tests, analysis of variance, cluster tests, effect sizes, head maps, time-frequency maps and ICA. Recordings from inside the skull (iEEG) have montages along each electrode and high gamma power. The project is
 laid out like [3Bloodicom](https://github.com/threebdev/3Bloodicom), which does this for DICOM.
 
 <picture>
@@ -96,8 +96,8 @@ al. 2000, PhysioNet), [ODC-BY 1.0](https://opendatacommons.org/licenses/by/1-0/)
 | **Noticing a mistake**, within 100 ms of a wrong press. 27 people | **A letter that matters** among others that don't. 30 people |
 | [![A head from above whose colours change through a seizure](examples/gallery/figures/seizure-moving.gif)](examples/gallery/README.md#a-seizure-from-far-away) | [![Spectra of three stages of sleep](examples/gallery/figures/mice.svg)](examples/gallery/README.md#how-a-mouse-sleeps) |
 | **A seizure spreading over the head.** [Download the page](examples/gallery/figures/seizure-moving.html) to move through this one and 21 others by hand | **How a mouse sleeps.** 9 mice |
-| [![High gamma power after a picture appears](examples/gallery/figures/looking.svg)](examples/gallery/README.md#seeing-from-inside-the-skull) | |
-| **Seeing, from inside the skull.** 9 people | |
+| [![High gamma power after a picture appears](examples/gallery/figures/looking.svg)](examples/gallery/README.md#seeing-from-inside-the-skull) | [![All frequencies over time around the start of a seizure](docs/timefreq.svg)](docs/BLOOD.md#the-command-line) |
+| **Seeing, from inside the skull.** 9 people | **All frequencies of a seizure over time.** 1 child, mean of 23 channels |
 
 All [ten worked examples](examples/gallery/README.md) use public recordings and come with their scripts, from ageing to flickering lights.
 
