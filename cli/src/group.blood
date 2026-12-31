@@ -8,6 +8,8 @@ struct Person {
     names: Vec<str>
     /// Seconds from the event; empty for a table of bands.
     times: Vec<f64>
+    /// Of a table of timefreq; then the data are channels × frequencies × moments.
+    hz: Vec<f64>
     data: Vec<f64>
 }
 
@@ -35,7 +37,7 @@ priv fn person(path: str, t: Vec<Vec<str>>, event: str, q: Asked) -> Person fail
         rows = rows.filter { r => t[r][e] == event }
         if rows.len() == 0 { fail Wrong { why: "$path has no $event" } }
     } else if told is .Some(e) && rows.any({ r => t[r][e] != t[1][e] }) { fail Wrong { why: "$path has several events; choose with --events A, or set two against each other with --events A,B" } }
-    let out = Person { names: [], times: [], data: [] }
+    let out = Person { names: [], times: [], hz: [], data: [] }
     if bands is .Some(c) {
         if q.column.len() == 0 { fail Wrong { why: "say with --column which band to test, such as --column \"alpha (µV²)\"" } }
         let k = chosen(t[0], q.column)?[0]
@@ -47,12 +49,25 @@ priv fn person(path: str, t: Vec<Vec<str>>, event: str, q: Asked) -> Person fail
         }
         return out
     }
-    let .Some(s) = where_is(t[0], "seconds") else { fail Wrong { why: "$path isn't a table from average or bands" } }
-    if where_is(t[0], "Hz") is .Some(_) { fail Wrong { why: "$path is a table of timefreq, which group can't read" } }
+    let .Some(s) = where_is(t[0], "seconds") else { fail Wrong { why: "$path isn't a table from average, bands, follow or timefreq" } }
+    let waves = where_is(t[0], "Hz")
     if q.column.len() > 0 { fail Wrong { why: "--column is for tables of bands" } }
-    for r in rows { out.times.push(value_in(t[r][s])) }
+    if waves is .Some(h) {
+        // All frequencies of a moment stand together.
+        for r in rows {
+            if t[r][s] != t[rows[0]][s] { break }
+            out.hz.push(value_in(t[r][h]))
+        }
+        let n = out.hz.len()
+        if rows.len() % n != 0 { fail Wrong { why: "$path is not a whole table of timefreq" } }
+        for k in 0..rows.len() {
+            if !(value_in(t[rows[k]][h]) == out.hz[k % n]) || t[rows[k]][s] != t[rows[k - k % n]][s] { fail Wrong { why: "$path is not a whole table of timefreq" } }
+        }
+        rows = [rows[(k % (rows.len() / n)) * n + k / (rows.len() / n)] for k in 0..rows.len()]
+        for k in 0..rows.len() / n { out.times.push(value_in(t[rows[k]][s])) }
+    } else { for r in rows { out.times.push(value_in(t[r][s])) } }
     for i in 0..t[0].len() {
-        if i == s || (told is .Some(e) && e == i) || unit_of(t[0][i]).0.ends_with(" error") { continue }
+        if waves is .Some(h) && h == i || i == s || (told is .Some(e) && e == i) || unit_of(t[0][i]).0.ends_with(" error") { continue }
         out.names.push(t[0][i].clone())
         for r in rows { out.data.push(value_in(t[r][i])) }
     }
@@ -99,7 +114,7 @@ fn shared_by(all: Vec<Person>, o: Options) -> Vec<str> needs { std.sys.Stdio } f
 /// People × channels × moments.
 fn stacked(all: Vec<Person>, names: Vec<str>, q: Asked) -> Vec<f64> fails { Wrong } {
     if all.len() == 0 { return [] }
-    let n = std.num.max(all[0].times.len(), 1)
+    let n = std.num.max(all[0].times.len(), 1) * std.num.max(all[0].hz.len(), 1)
     let out: Vec<f64> = []
     for p in all {
         let from = out.len()
@@ -111,7 +126,8 @@ fn stacked(all: Vec<Person>, names: Vec<str>, q: Asked) -> Vec<f64> fails { Wron
                     if !(v > 0.0) { fail Wrong { why: "--log needs powers above 0, and $name has one that isn't" } }
                     v = 10.0 * v.log10()
                 }
-                if !v.is_finite() { fail Wrong { why: "$name has an empty field in one of the tables; choose others with --channels" } }
+                // The ends of a map are empty where slow waves can't be told; only what is asked for has to be there.
+                if !v.is_finite() && p.hz.len() == 0 { fail Wrong { why: "$name has an empty field in one of the tables; choose others with --channels" } }
                 out.push(v)
             }
         }
@@ -156,6 +172,10 @@ fn group(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
                 q.log = true
                 continue
             },
+            "--tfce" => {
+                q.o.tfce = true
+                continue
+            },
             "--together" => {
                 q.o.together = true
                 continue
@@ -163,6 +183,7 @@ fn group(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
             "--events" => { q.events = word(a, i)? },
             "--column" => { q.column = word(a, i)? },
             "--channels" => { q.o.channels = word(a, i)? },
+            "--frequencies" => { q.o.range = word(a, i)? },
             "--window" => { q.o.windows = word(a, i)? },
             "--threshold" => { q.o.threshold = above(a, i)? },
             "--permutations" => { q.o.permutations = number(a, i)? },
@@ -197,12 +218,24 @@ fn group(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
     for p in y { all.push(p.clone()) }
     let times = all[0].times.clone()
     for p in all {
-        if p.times.len() != times.len() || apart(p.times, times) { fail Wrong { why: "these tables don't have the same moments; use the same --before and --after and recordings of one sample rate" } }
+        if p.times.len() != times.len() || apart(p.times, times) || p.hz.len() != all[0].hz.len() || apart(p.hz, all[0].hz) { fail Wrong { why: "these tables don't have the same moments${if all[0].hz.len() > 0 { " and frequencies" } else { "" }}; use the same --before and --after and recordings of one sample rate" } }
     }
     let names = shared_by(all, q.o)?
+    let hz = all[0].hz.clone()
+    if q.o.tfce && !q.clusters { fail Wrong { why: "--tfce goes with --clusters" } }
+    if q.o.range.len() > 0 && hz.len() == 0 { fail Wrong { why: "--frequencies is for tables of timefreq" } }
     let one = stacked(x, names, q)?
     let two = stacked(y, names, q)?
     if q.o.together { names = [std.text.join([bare(n) for n in names], "+")] }
+    if hz.len() > 0 {
+        let (least, most): (f64, f64) = if q.o.range.len() > 0 { span("--frequencies", q.o.range)? } else { (0.0, std.f64.INFINITY) }
+        let in_range: Vec<u64> = [h for h in 0..hz.len() if hz[h] >= least - 0.001 && hz[h] <= most + 0.001]
+        if in_range.len() == 0 { fail Wrong { why: "the tables have no frequency between --frequencies; they go from ${bleeg.brief(hz[0])} to ${bleeg.brief(hz[hz.len() - 1])} Hz" } }
+        if !q.clusters && (q.o.range.len() == 0 || q.o.windows.len() == 0) { fail Wrong { why: "of maps say with --frequencies and --window what to take the mean of, such as --frequencies 8:12 --window 0.5:1, or search all of them with --clusters" } }
+        one = of_hz(one, hz.len(), times.len(), in_range, !q.clusters)
+        two = of_hz(two, hz.len(), times.len(), in_range, !q.clusters)
+        hz = if q.clusters { [hz[h] for h in in_range] } else { [] }
+    }
     let how = if y.len() == 0 { bleeg.Design.One } else if q.separate { bleeg.Design.Groups } else { bleeg.Design.Paired }
     let n = std.num.max(times.len(), 1)
     let spans: Vec<(f64, f64)> = []
@@ -229,9 +262,10 @@ fn group(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
                 if k % n >= from && k % n < to { data.push(part[k]) }
             }
         }
+        if data.any({ v => !v.is_finite() }) { fail Wrong { why: "the maps are empty near their ends for slow waves; leave these out with --window, or with a higher start of --frequencies" } }
         let who: Vec<u64> = if y.len() > 0 { [x.len(), y.len()] } else { [x.len()] }
         let when: Vec<f64> = if times.len() > 0 { times[from..to].to_vec() } else { [0.0] }
-        save(a[1], clusters_table(data, who, how, "people", [bare(c) for c in names], when, bleeg.neighbours([bleeg.short_name(bare(c)) for c in names]), q.o)?)?
+        save(a[1], clusters_table(data, who, how, "people", [bare(c) for c in names], when, bleeg.neighbours([bleeg.short_name(bare(c)) for c in names]), q.o, hz)?)?
         return
     }
 
@@ -239,6 +273,7 @@ fn group(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
     let size = names.len() * many
     let xs = over(one, times, spans, n)?
     let ys = over(two, times, spans, n)?
+    if xs.any({ v => !v.is_finite() }) || ys.any({ v => !v.is_finite() }) { fail Wrong { why: "the maps are empty near their ends for slow waves; choose another --window or higher --frequencies" } }
     let e = bleeg.effects(xs, ys, size, how, 0.95) catch { e => fail wrong(e) }
     let t = bleeg.t_test(xs, ys, size, how) catch { e => fail wrong(e) }
     let out = std.bytes.Bytes.new()
@@ -259,6 +294,25 @@ fn group(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
         }
     }
     save(a[1], std.bytes.Bytes.into_vec(move out))?
+}
+
+/// People × channels × some of the frequencies × moments, or with `mean` their mean.
+priv fn of_hz(x: Vec<f64>, deep: u64, n: u64, some: Vec<u64>, mean: bool) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for row in 0..x.len() / (deep * n) {
+        if mean {
+            for i in 0..n {
+                let sum: f64 = 0.0
+                for h in some { sum += x[(row * deep + h) * n + i] / some.len().to_f64() }
+                out.push(sum)
+            }
+        } else {
+            for h in some {
+                for i in 0..n { out.push(x[(row * deep + h) * n + i]) }
+            }
+        }
+    }
+    out
 }
 
 priv fn apart(a: Vec<f64>, b: Vec<f64>) -> bool {

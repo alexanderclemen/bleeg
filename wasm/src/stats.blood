@@ -108,3 +108,20 @@ priv fn factors(which: u32) -> bleeg.Factors { bleeg.Factors { group: which % 2 
     let r = bleeg.anova_clusters(x, n, subjects(groups), factors(which), search) catch { e => return code(e) }
     clusters_out(r, mut out)
 }
+
+/// The same test without a threshold, see `bleeg.ClusterSearch`. `out` has 2 + 3 * size places: the permutations made, 1 when those were all, every t, every score and every p.
+@export("eeg_tfce") pub fn eeg_tfce(a: [f64], b: [f64], size: u32, how: u32, lines: u32, neighbours: [u32], v: [f64], mut out: [f64]) -> i32 {
+    let n = size.to_u64()
+    if v.len() < 3 || neighbours.len() % 2 != 0 || out.len() < 2 + 3 * n { return -7 }
+    let search = searching(lines, neighbours, v) catch { e => return code(e) }
+    search.enhance = true
+    let r = bleeg.cluster_test(a, b, n, design(how), search) catch { e => return code(e) }
+    out[0] = r.permutations.to_f64()
+    out[1] = if r.exact { 1.0 } else { 0.0 }
+    for i in 0..n {
+        out[2 + i] = r.t[i]
+        out[2 + n + i] = r.score[i]
+        out[2 + 2 * n + i] = r.p[i]
+    }
+    0
+}

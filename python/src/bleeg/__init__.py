@@ -44,6 +44,8 @@ from ._stats import (
     effect_size,
     fdr,
     t_test,
+    Tfce,
+    tfce,
 )
 
 __all__ = [
@@ -78,6 +80,8 @@ __all__ = [
     "cluster_test",
     "effect_size",
     "fdr",
+    "Tfce",
+    "tfce",
     "follow",
     "Follow",
     "loudness",

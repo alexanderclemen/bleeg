@@ -217,6 +217,8 @@ export interface EffectSizes {
   /** Cohen's d: over the standard deviation of the differences for pairs, over the pooled one for two groups. */ d: Float64Array; dLow: Float64Array; dHigh: Float64Array;
   /** d corrected for small groups after Hedges. */ g: Float64Array;
 }
+/** The cluster test without a threshold (threshold-free cluster enhancement): a score for every value, and a p of its own that holds for the whole map. */
+export function tfce(a: Table, b?: Table | null, how?: Omit<ClusterOptions, 'threshold'>): Promise<{ t: Float64Array; score: Float64Array; p: Float64Array; permutations: number; exact: boolean }>;
 /** How large the differences are that `tTest` tests. `level` is 0.95 by default. */
 export function effectSize(a: Table, b?: Table | null, how?: { paired?: boolean; level?: number }): Promise<EffectSizes>;
 /** One table per group of persons, or with factors within persons a list of tables per group: one per condition, the last factor changing fastest. */

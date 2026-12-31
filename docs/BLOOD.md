@@ -71,16 +71,17 @@ table fits a list of trials from elsewhere row by row. `effect` takes the same o
 intervals. Choose the window before you look at the data, or the effect comes out too large.
 Both work on one recording. For many people use `group`, or join the tables in R for a mixed model ([example](../examples/README.md#mixed-models-in-r)).
 
-`group OUT TABLE TABLE ...` tests over people. It reads one table per person that `average` or `bands` wrote, and the name of the result comes first:
+`group OUT TABLE TABLE ...` tests over people. It reads one table per person that `average`, `bands`, `follow` or `timefreq` wrote, and the name of the result comes first:
 
 ```
 bleeg group result.csv person-*.csv --events A,B --window 0.3:0.5                              # two events of every table
 bleeg group result.csv asleep-*.csv --against awake-*.csv --column "alpha (µV²)" --log         # two tables per person, in the same order
 bleeg group result.csv patients-*.csv --against others-*.csv --separate --events A --clusters  # different people; search all channels and moments
+bleeg group result.csv maps-*.csv --events A,B --clusters --tfce                               # whole maps of timefreq
 ```
 
 A row holds the mean difference with its 95 % interval, d, g, t and p, and in how many people it is above 0. The p isn't corrected for the number of rows; `--clusters` takes care of
-that. Choose the window first here too. [Example](../examples/README.md#a-test-over-people)
+that, over channels, moments and, for tables of `timefreq`, frequencies. With `--tfce` it needs no threshold: every value counts by how high it and its surroundings stand and how far they reach (threshold-free cluster enhancement), here and in `compare`. Choose the window first here too. [Example](../examples/README.md#a-test-over-people)
 
 `alike OUT TABLE TABLE ... --people 1,1,2,2` tells how alike the patterns over the head are, within one person and between people, such as those of several seizures. It takes tables of
 `bands`, one per recording or stretch of time, and `--against` the tables of a calm time to look at the change:

@@ -94,3 +94,14 @@ def test_anova_clusters(groups):
     with pytest.raises(ValueError, match="group:word"):
         bleeg.anova_cluster_test([x, x], within={"word": 2})
     assert bleeg.anova_cluster_test([a[:, 0], b[:, 0]], permutations=50).f.shape == (50,)
+
+
+def test_without_a_threshold(groups):
+    a, b = groups
+    pairs = [(0, 1), (1, 2), (2, 3)]
+    r = bleeg.tfce(a, b, neighbours=pairs, permutations=300)
+    assert r.t.shape == r.score.shape == r.p.shape == (4, 50) and r.permutations == 300 and not r.exact
+    assert (r.p[1:3, 22:28] < 0.05).all() and r.p[0, :15].min() > 0.05 and (np.sign(r.score) == np.sign(np.where(np.abs(r.t) > 0.2, r.t, r.score))).all()
+    assert bleeg.tfce(a[:, 0], permutations=50).p.shape == (50,)
+    with pytest.raises(ValueError, match="line numbers"):
+        bleeg.tfce(a, b, neighbours=[(0, 4)])

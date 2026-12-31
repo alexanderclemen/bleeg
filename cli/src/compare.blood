@@ -27,10 +27,20 @@ test "what makes a comparison weak is said" {
 
 /// Epochs or people × lines × samples of each condition behind the last, `groups` says how many each has and `what` they are;
 /// `how` sets up to two conditions against each other or one against 0. `names` are the lines and `times` the samples in seconds. With two conditions a mass above 0 is where the first one is higher.
-fn clusters_table(data: [f64], groups: Vec<u64>, how: bleeg.Design, what: str, names: Vec<str>, times: Vec<f64>, neighbours: Vec<(u32, u32)>, o: Options) -> Vec<u8> needs { std.sys.Stdio } fails { Wrong } {
+fn clusters_table(data: [f64], groups: Vec<u64>, how: bleeg.Design, what: str, names: Vec<str>, times: Vec<f64>, neighbours: Vec<(u32, u32)>, o: Options, hz: Vec<f64> = []) -> Vec<u8> needs { std.sys.Stdio } fails { Wrong } {
     if o.permutations < 1.0 || o.permutations > 100000000.0 || o.permutations != o.permutations.floor() { fail Wrong { why: "--permutations has to be a whole number between 1 and 100000000" } }
-    let search = bleeg.ClusterSearch { lines: names.len(), neighbours: neighbours.clone(), threshold: o.threshold, permutations: o.permutations.to_u64(), seed: o.seed }
-    let size = names.len() * times.len()
+    // In a map each frequency of a channel is a line of its own, next to those above and below and to the same one of the channels around.
+    let deep = std.num.max(hz.len(), 1)
+    let near: Vec<(u32, u32)> = []
+    for (p, q) in neighbours {
+        for f in 0..deep { near.push((p * deep.to_u32() + f.to_u32(), q * deep.to_u32() + f.to_u32())) }
+    }
+    for l in 0..names.len() * deep {
+        if l % deep > 0 { near.push(((l - 1).to_u32(), l.to_u32())) }
+    }
+    if o.tfce && o.threshold > 0.0 { fail Wrong { why: "--tfce needs no --threshold" } }
+    let search = bleeg.ClusterSearch { lines: names.len() * deep, neighbours: near, threshold: o.threshold, permutations: o.permutations.to_u64(), seed: o.seed, enhance: o.tfce }
+    let size = names.len() * deep * times.len()
     let two = groups.len() <= 2
     let r = if two {
         bleeg.cluster_test(data[0..groups[0] * size], data[groups[0] * size..data.len()], size, how, search) catch { e => fail wrong(e) }
@@ -38,16 +48,28 @@ fn clusters_table(data: [f64], groups: Vec<u64>, how: bleeg.Design, what: str, n
         bleeg.anova_clusters(data, size, bleeg.Subjects { groups: groups.clone() }, bleeg.Factors { group: true }, search) catch { e => fail wrong(e) }
     }
     let sure = r.clusters.filter { c => c.p <= 0.05 }.len()
-    std.sys.Stdio.eprintln("${r.clusters.len()} ${if r.clusters.len() == 1 { "cluster" } else { "clusters" }} of ${if two { "t" } else { "F" }} beyond ${r.threshold}, $sure with p up to 0.05, from ${if r.exact { "all " } else { "" }}${r.permutations} orders of the $what")
+    if o.tfce { std.sys.Stdio.eprintln("${if sure == 0 { "no value has" } else { "$sure ${if sure == 1 { "region" } else { "regions" }} with" }} p up to 0.05, without a threshold, from ${if r.exact { "all " } else { "" }}${r.permutations} orders of the $what") } else {
+        std.sys.Stdio.eprintln("${r.clusters.len()} ${if r.clusters.len() == 1 { "cluster" } else { "clusters" }} of ${if two { "t" } else { "F" }} beyond ${r.threshold}, $sure with p up to 0.05, from ${if r.exact { "all " } else { "" }}${r.permutations} orders of the $what")
+    }
     let note = caveats(names.len(), neighbours, r.permutations, r.exact, what)
     if note.len() > 0 { std.sys.Stdio.eprintln(note) }
     let out = std.bytes.Bytes.new()
-    out.push_str("cluster,mass,p,from,to,channels\n")
+    out.push_str("cluster,mass,p,from,to,${if hz.len() > 0 { "Hz from,Hz to," } else { "" }}channels\n")
     for k in 0..r.clusters.len() {
         let c = r.clusters[k].clone()
         let who = ""
-        for l in c.lines { who.push("${if who.len() > 0 { "," } else { "" }}${names[l.to_u64()]}") }
-        out.push_str("${k + 1},${c.mass},${c.p},${times[c.from]},${times[c.to - 1]},${cell(who)}\n")
+        let low = deep
+        let high: u64 = 0
+        let before = names.len()
+        // The lines ascend, so those of one channel follow each other.
+        for l in c.lines {
+            let n = l.to_u64() / deep
+            low = std.num.min(low, l.to_u64() % deep)
+            high = std.num.max(high, l.to_u64() % deep)
+            if n != before { who.push("${if who.len() > 0 { "," } else { "" }}${names[n]}") }
+            before = n
+        }
+        out.push_str("${k + 1},${c.mass},${c.p},${times[c.from]},${times[c.to - 1]},${if hz.len() > 0 { "${hz[low]},${hz[high]}," } else { "" }}${cell(who)}\n")
     }
     std.bytes.Bytes.into_vec(move out)
 }

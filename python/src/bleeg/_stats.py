@@ -94,6 +94,21 @@ class Anova:
     p_corrected: NDArray[np.float64]
 
 
+@dataclass(frozen=True)
+class Tfce:
+    """What ``tfce`` finds, in the shape of a measurement."""
+
+    t: NDArray[np.float64]
+    #: Below 0 where t is.
+    score: NDArray[np.float64]
+    #: How often shuffled data had a score at least this large anywhere.
+    p: NDArray[np.float64]
+    #: How many orders were compared, the measured one included.
+    permutations: int
+    #: All possible orders were compared.
+    exact: bool
+
+
 def _tables(a: ArrayLike, b: ArrayLike | None, paired: bool) -> tuple[NDArray[np.float64], NDArray[np.float64], int]:
     x = np.asarray(a, np.float64)
     if x.ndim == 0:
@@ -147,15 +162,35 @@ def cluster_test(
     return ClusterTest(t, *rest)
 
 
-def _clusters(shape: tuple[int, ...], neighbours: Sequence[tuple[int, int]], threshold: float | None, permutations: int, seed: int, call: Callable[..., int]) -> tuple[Any, ...]:
-    lines, samples, n = shape[0] if len(shape) == 2 else 1, shape[-1], math.prod(shape)
+def tfce(
+    a: ArrayLike, b: ArrayLike | None = None, *, neighbours: Sequence[tuple[int, int]] = (), permutations: int = 1000, seed: int = 1, paired: bool = False,
+) -> Tfce:
+    """``cluster_test`` without a threshold (threshold-free cluster enhancement, Smith and Nichols 2009): every value counts by how high it and
+    its surroundings stand and how far they reach, and gets a p of its own that holds for the whole map."""
+    x, y, how = _tables(a, b, paired)
+    if x.ndim not in (2, 3):
+        raise ValueError(f"expected measurements × lines × samples, but this array has {x.ndim} dimensions")
+    shape, n = x.shape[1:], x[0].size if len(x) else 0
+    lines = shape[0] if len(shape) == 2 else 1
+    out = np.zeros(2 + 3 * n)
+    boot().call("eeg_tfce", x, y, n, how, lines, _pairs(neighbours, lines), np.array([0, permutations, seed], np.float64), Out(out))
+    return Tfce(*(part.copy() for part in out[2:].reshape(3, *shape)), int(out[0]), bool(out[1]))
+
+
+def _pairs(neighbours: Sequence[tuple[int, int]], lines: int) -> NDArray[np.uint32]:
     pairs = np.asarray(neighbours, np.int64).reshape(-1, 2)
     if pairs.size and not (0 <= pairs.min() and pairs.max() < lines):
         raise ValueError("neighbours are pairs of line numbers from 0")
+    return pairs.astype(np.uint32)
+
+
+def _clusters(shape: tuple[int, ...], neighbours: Sequence[tuple[int, int]], threshold: float | None, permutations: int, seed: int, call: Callable[..., int]) -> tuple[Any, ...]:
+    lines, samples, n = shape[0] if len(shape) == 2 else 1, shape[-1], math.prod(shape)
+    pairs = _pairs(neighbours, lines)
     if threshold is not None and not threshold > 0:
         raise ValueError("threshold has to be above 0")
     out = np.zeros(3 + 4 * n)
-    count = call(lines, pairs.astype(np.uint32), np.array([threshold or 0, permutations, seed], np.float64), Out(out))
+    count = call(lines, pairs, np.array([threshold or 0, permutations, seed], np.float64), Out(out))
     t, owner, rest = out[3 : 3 + n], out[3 + n : 3 + 2 * n], out[3 + 2 * n :]
     clusters = []
     for k in range(count):

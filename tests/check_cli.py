@@ -112,7 +112,7 @@ rows = table("maps.csv")
 check("a row for every moment and frequency", rows[0] == ["event", "seconds", "Hz", "Cz (dB)"] and len(rows) == 1 + 151 * 20 and all(r[3] for r in rows[1:]), rows[:2])
 run("timefreq", "trials.edf", "maps2.csv", "--events", "A", "--frequencies", "8:40")
 says("no maps of the head", "map", "maps.csv", "o.svg")
-says("group can't read", "group", "o.csv", "maps.csv", "maps2.csv")
+says("it needs more people", "group", "o.csv", "maps.csv", "maps2.csv", "--clusters", code=0)
 says("has to end in .svg", "timefreq", "trials.edf", "o")
 says("are for --events", "timefreq", "trials.edf", "o.svg", "--before", 1)
 says("show nothing from 50.0 Hz", "timefreq", "trials.edf", "o.svg", "--frequencies", "8:60")
@@ -288,7 +288,7 @@ for want, *a in (("two people or more", "p1.csv"), ("both sides", *ps, "--agains
                  ("two events against each other", *ps, "--events", "a,b,c", *W), ("either two events or --against", *ps, "--against", *qs, "--events", "a,b", *W), ("--separate is for", *ps, "--separate", "--events", "a", *W),
                  ("same people in the same order", *ps, "--against", "q1.csv", "q2.csv", "--events", "a", *W), ("same moments", "p1.csv", "late.csv", "--events", "a", *W), ("same moments", "p1.csv", "short.csv", "--events", "a", *W),
                  ("say with --window", *ps, "--events", "a"), ("--column is for", *ps, "--events", "a", "--column", "x", *W), ("say with --column", *bs), ("--window is for", *bs, "--column", "alpha (µV²)", *W),
-                 ("not every table has the channel Cz", *bs, "--column", "alpha (µV²)", "--channels", "Cz"), ("isn't a table from average or bands", "days.csv", "fits.csv"), ("group doesn't know --low", *ps, "--low", 1)):
+                 ("not every table has the channel Cz", *bs, "--column", "alpha (µV²)", "--channels", "Cz"), ("isn't a table from average, bands", "days.csv", "fits.csv"), ("group doesn't know --low", *ps, "--low", 1)):
     says(want, "group", "o", *a)
 says("group needs a name", "group", "--window", "0:0.1", *ps)
 # Patterns alike within people: two people whose patterns are opposite.
@@ -373,4 +373,22 @@ for want, *a in (("say what was heard", "o.csv"), ("say when the sound starts", 
                  ("too little", "o.csv", "--sound", "beat.wav", "--at", 0, "--seconds", 5), ("can't replace", "words.csv", "--words", "words.csv"), ("column called onset", "o.csv", "--words", "f.csv"), ("which annotation starts each", "o.csv", "--sound", "beat.wav,beat.wav", "--at", 0),
                  ("nothing was heard", "o.csv", "--sound", "beat.wav", "--at", 500), ("follow doesn't know --cycles", "o.csv", "--cycles", 3)):
     says(want, "follow", "heard.edf", *a)
+# Without a threshold, and maps over people.
+def maps(name, up, empty=False):
+    with open(name, "w") as f:
+        f.write("seconds,Hz,Fz (dB),Cz (dB)\n")
+        for i in range(8):
+            for q in range(5): f.write(f"{i / 10},{4 * 2 ** (q / 4)},{'' if empty and i == 0 else random.gauss(0, 1)},{random.gauss(up if 2 <= i < 6 and q > 1 else 0, 1)}\n")
+for i in range(9): maps(f"m{i}.csv", 4)
+maps("hole.csv", 4, True)
+M = [f"m{i}.csv" for i in range(9)]
+says("p up to 0.05", "group", "g.csv", *M, "--clusters", code=0)
+g = table("g.csv")
+check("a cluster in time and frequency", g[0] == ["cluster", "mass", "p", "from", "to", "Hz from", "Hz to", "channels"] and "Cz" in g[1][7] and float(g[1][2]) < 0.05, g)
+says("without a threshold", "group", "g.csv", *M, "--clusters", "--tfce", "--frequencies", "5:8", code=0)
+says("", "group", "g.csv", *M, "--window", "0.2:0.5", "--frequencies", "5.6:8", code=0)
+g = table("g.csv")
+check("the mean of a part of a map", len(g) == 3 and abs(float(g[2][5]) - 4) < 1 > abs(float(g[1][5])), g)
+for want, *a in (("--frequencies and --window", *M), ("no frequency between", *M, "--clusters", "--frequencies", "30:40"), ("near their ends", *M, "hole.csv", "--clusters"), ("goes with --clusters", *M, "--tfce", "--window", "0:0.1", "--frequencies", "5:8"), ("needs no --threshold", *M, "--tfce", "--clusters", "--threshold", 3)):
+    says(want, "group", "o", *a)
 sys.exit(bad > 0)

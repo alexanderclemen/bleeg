@@ -41,6 +41,16 @@ export async function clusterTest(a, b, { lines = 1, neighbours = [], threshold 
   return { t: map, ...found };
 }
 
+/**
+ * The same test without a threshold (threshold-free cluster enhancement): every value gets a score, from how high it and its surroundings
+ * stand and how far they reach, and a `p` of its own that holds for the whole map.
+ */
+export async function tfce(a, b, { lines = 1, neighbours = [], permutations = 1000, seed = 1, paired = false } = {}) {
+  const engine = await boot(), how = designOf(a, b, paired), n = a.size, out = new Float64Array(2 + 3 * n), part = k => out.slice(2 + k * n, 2 + (k + 1) * n);
+  engine.call('eeg_tfce', tableOf(a), tableOf(b), n, how, lines, pairsOf(neighbours, lines), new Float64Array([0, permutations, seed]), { out });
+  return { t: part(0), score: part(1), p: part(2), permutations: out[0], exact: out[1] === 1 };
+}
+
 const pairsOf = (neighbours, lines) => {
   if (!Number.isInteger(lines) || lines < 1) throw new EegError('bad-shape', 'lines has to be a whole number from 1.');
   // Other numbers would turn into valid line numbers on their way into the engine.

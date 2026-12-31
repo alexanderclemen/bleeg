@@ -33,7 +33,7 @@ Tables are written as CSV and pictures as SVG. Every table has a line of names o
   compare FILE OUT [options]   whether the epochs of two or more events differ, and roughly where (cluster permutation
                                test on t, with three or more events on F of an analysis of variance)
   group OUT TABLE TABLE ... [options]
-                               test over people, from a table of average or bands for each person. The result comes first
+                               test over people, from a table of average, bands, follow or timefreq for each person. The result comes first
   alike OUT TABLE TABLE ... --people A,A,B,B [options]
                                how alike the patterns over the head are, within one person and between people, from tables
                                of bands. The result comes first
@@ -157,6 +157,8 @@ Options for compare:
   --permutations N             how often to shuffle the epochs (1000)
   --threshold T                the t (or F) from which moments form clusters (the one with p = 0.05)
   --seed N                     another number shuffles differently (1)
+  --tfce                       no threshold: every moment counts by how high it and its surroundings stand and how far they reach
+                               (threshold-free cluster enhancement). The table then holds what hangs together with p up to 0.05
 Options for ica, which finds the components in what --from, --seconds, --low (1) and --reference leave:
   --components N               at most so many
   --eog A,B, --ecg A           channels that show the eyes and the heart, if their names don't say so
@@ -173,7 +175,8 @@ Options for group:
   --window A:B,A:B             mean over these seconds from the event: one row per channel with the size of the difference,
                                its 95 % interval, t and p
   --clusters                   search all channels and moments instead (cluster permutation test); takes --threshold,
-                               --permutations and --seed as compare does
+                               --tfce, --permutations and --seed as compare does
+  --frequencies HZ:HZ          of tables of timefreq: from where to where; with --window their mean, with --clusters by default all
   --channels A,B, --together   only these channels, and their mean as one
   --column NAME, --log         of tables of bands: which one, and in dB
 Options for alike:
@@ -325,6 +328,9 @@ struct Options {
     states: u64 = 4
     maps: str = ""
     keep_bad: bool = false
+    tfce: bool = false
+    /// Two Hz between which group looks, both included.
+    range: str = ""
     sound: str = ""
     words: str = ""
     at: f64 = std.f64.NAN
@@ -450,6 +456,8 @@ priv fn options(cmd: str, a: Vec<str>, from: u64) -> Options fails { Wrong } {
             o.numbers = true
         } else if (cuts || power || links || maps || ica || follows) && k == "--keep-bad" {
             o.keep_bad = true
+        } else if cmd == "compare" && k == "--tfce" {
+            o.tfce = true
         } else if follows && k == "--fit" {
             o.fit = true
         } else if ica && k == "--heartbeat" {

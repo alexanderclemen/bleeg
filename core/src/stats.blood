@@ -213,6 +213,9 @@ pub struct ClusterSearch {
     /// How often to shuffle, the measured order included.
     pub permutations: u64 = 1000
     pub seed: u64 = 1
+    /// Without a threshold: every value counts by how high it stands and how far its surroundings reach at every height below it (threshold-free cluster
+    /// enhancement, Smith and Nichols 2009), and gets a p of its own. Then the clusters are what hangs together with p up to 0.05.
+    pub enhance: bool = false
 }
 
 pub struct Cluster {
@@ -237,6 +240,9 @@ pub struct ClusterTest {
     pub permutations: u64
     /// All possible orders were compared, so p isn't an estimate.
     pub exact: bool
+    /// With `enhance` the score of every value, below 0 where t is, and its p.
+    pub score: Vec<f64> = []
+    pub p: Vec<f64> = []
 }
 
 /// Clusters on a map of t, held as runs of samples in one line. All room is made once, for the worst map.
@@ -334,6 +340,68 @@ fn ClusterRuns.heaviest(r: ClusterRuns) -> f64 {
         if r.up[i] == i { most = std.f64.max(most, r.mass[i].abs()) }
     }
     most
+}
+
+/// Heights are looked at in steps of this many t, as MNE does.
+const ENHANCE_STEP: f64 = 0.2
+
+/// Score a map of t without a threshold. Gives the largest score.
+@overflow(wrap)
+fn ClusterRuns.enhance(mut r: ClusterRuns, t: [f64], mut score: Vec<f64>) -> f64 {
+    let high = 0.0
+    for i in 0..r.lines * r.samples {
+        score[i] = 0.0
+        // NaN isn't above anything.
+        if t[i].abs() > high { high = t[i].abs() }
+    }
+    let k = 1.0
+    while k * ENHANCE_STEP < high {
+        let at = k * ENHANCE_STEP
+        r.threshold = at * 1.0000000001
+        r.search(t)
+        // From here on `mass` holds how many values a cluster has.
+        let count = r.first[r.lines]
+        for i in 0..count { r.mass[i] = 0.0 }
+        for i in 0..count { r.mass[r.root(i)] += (r.to[i] - r.from[i]).to_f64() }
+        for l in 0..r.lines {
+            for i in r.first[l]..r.first[l + 1] {
+                let more = r.mass[r.root(i)].sqrt() * at * at * ENHANCE_STEP
+                for s in l * r.samples + r.from[i]..l * r.samples + r.to[i] { score[s] += more }
+            }
+        }
+        k += 1.0
+    }
+    let most = 0.0
+    for v in score { most = std.f64.max(most, v) }
+    most
+}
+
+/// The result without a threshold from the scores and the largest score of every shuffled order.
+fn ClusterTest.enhanced(mut c: ClusterTest, mut r: ClusterRuns, score: Vec<f64>, tops: Vec<f64>) {
+    let order = tops.clone()
+    order.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    let sure: Vec<f64> = Vec.filled(score.len(), 0.0)
+    for i in 0..score.len() {
+        // How many of the orders reach this score.
+        let low: u64 = 0
+        let high = order.len()
+        while low < high {
+            let middle = (low + high) / 2
+            if order[middle] * 1.0000000001 >= score[i] { high = middle } else { low = middle + 1 }
+        }
+        let signed = if c.t[i] < 0.0 { 0.0 - score[i] } else { score[i] }
+        c.p.push(if c.t[i].is_nan() { std.f64.NAN } else { (1 + order.len() - low).to_f64() / c.permutations.to_f64() })
+        c.score.push(if c.t[i].is_nan() { std.f64.NAN } else { signed })
+        if c.p[i] <= 0.05 { sure[i] = signed }
+    }
+    r.threshold = 0.0
+    r.search(sure)
+    c.clusters = r.clusters()
+    for k in 0..c.clusters.len() {
+        let least = 1.0
+        for m in c.clusters[k].members { least = std.f64.min(least, c.p[m.to_u64()]) }
+        c.clusters[k].p = least
+    }
 }
 
 /// Which measurements change sides: those whose difference turns its sign, or those that make up the smaller group.
@@ -536,12 +604,15 @@ pub fn cluster_test(a: [f64], b: [f64], size: u64, how: Design, search: ClusterS
     // A t equal to the threshold on paper, as whole numbers have it, may lie a digit above it in one order and below in
     // another. A little above it, both are treated alike.
     let r = cluster_runs(search.lines, samples, search.neighbours, threshold * 1.0000000001)
-    r.search(t)
-    let clusters = r.clusters()
+    let score: Vec<f64> = Vec.filled(if search.enhance { size } else { 0 }, 0.0)
+    let shuffled = score.clone()
+    let tops: Vec<f64> = []
+    if search.enhance { r.enhance(t, mut score) } else { r.search(t) }
+    let clusters: Vec<Cluster> = if search.enhance { [] } else { r.clusters() }
     let all = possible_orders(how, count, na, search.permutations)
     let total = if all > 0 { all } else { search.permutations }
-    let out = ClusterTest { t: move t, threshold, clusters: [], permutations: total, exact: all > 0 }
-    if clusters.len() == 0 { return out }
+    let out = ClusterTest { t: move t, threshold: if search.enhance { 0.0 } else { threshold }, clusters: [], permutations: total, exact: all > 0 }
+    if clusters.len() == 0 && !search.enhance { return out }
 
     // Whole vectors, filled up with 0.
     let wide = (size + 3) / 4 * 4
@@ -604,6 +675,10 @@ pub fn cluster_test(a: [f64], b: [f64], size: u64, how: Design, search: ClusterS
             if groups {
                 t_of_groups(here, sums2[k * wide..(k + 1) * wide], sum, squares, group, count - group, mut map.items.slice_mut(0, wide))
             } else { t_of_signs(here, sum, squares, count, mut map.items.slice_mut(0, wide)) }
+            if search.enhance {
+                tops.push(r.enhance(map, mut shuffled))
+                continue
+            }
             r.search(map)
             // Orders that are equal on paper, as with whole numbers, may differ in the last digits.
             let heavy = r.heaviest() * 1.0000000001
@@ -615,6 +690,10 @@ pub fn cluster_test(a: [f64], b: [f64], size: u64, how: Design, search: ClusterS
             }
         }
         done += now
+    }
+    if search.enhance {
+        out.enhanced(mut r, score, tops)
+        return out
     }
     let as_heavy: u64 = 1
     for c in 0..clusters.len() {

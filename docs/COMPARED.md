@@ -33,6 +33,8 @@ The scripts are in [`tests`](../tests); each fails when the tools disagree.
 | MEG: averages with a limit for the epochs | MNE | 1e-12 of the value, the same epochs |
 | t-tests, adjusted p | SciPy | 1e-13 |
 | Clusters and their exact p | MNE, SciPy | the same |
+| Clusters without a threshold (TFCE), and clusters in maps over people: scores, masses, exact p | MNE | the same |
+| Clusters without a threshold in 600 made-up groups of noise, at p < 0.05 | | 21 |
 | Effect sizes and their intervals | SciPy, R (effectsize) | 1e-8 |
 | Analysis of variance: one to three factors, groups of different size | MNE, SciPy, R (afex) | 1e-8 |
 | Clusters of F | MNE | the same clusters, p within chance |
@@ -157,7 +159,7 @@ Repeat it with [`bench/compare.py`](../bench/compare.py). EDFbrowser and EEGLAB 
 | t-tests, analysis of variance, cluster permutation test | yes | yes | no | no |
 | Effect sizes with intervals; a table of trials for R | yes | the table | no | no |
 | Following speech or another signal that goes on (temporal response functions) | yes, from the sound file and a table of words | yes, from arrays | no | no |
-| Threshold-free clusters (TFCE) | no | yes | no | no |
+| Threshold-free clusters (TFCE); clusters in maps of time and frequency over people | yes | yes | no | no |
 | Maps of the head | yes | yes | no | no |
 | Connections between electrodes | yes, three measures with a test | yes, many more, in MNE-Connectivity | no | no |
 | Rhythms apart from the background | yes | in specparam | no | no |
@@ -186,7 +188,7 @@ below 0.5 in five, so don't draw conclusions from a repaired electrode alone. Th
 **Power of a band over time** varies as slowly as the parts of 10 Hz are wide, so a sudden start looks spread over about 50 ms to both sides. Remove the mains hum inside the band with several notches.
 
 **Time-frequency maps.** Slow waves are blurred in time and fast ones in frequency: with five cycles, a wave of 10 Hz spreads over about 80 ms to both sides and one of 2 Hz over about 400 ms. What follows an event at once therefore also leaks a little into the time before it. End the baseline earlier, such as `--baseline -0.5:-0.1`, when that matters.
-There is no test over people for whole maps, and they are in the command line and the viewer, not in JavaScript or Python.
+`group` tests maps over people. They are in the command line and the viewer, not in JavaScript or Python.
 
 **No source localisation.** The calculation works in Blood and agrees with MNE's, but it isn't part of bleeg. With an assumed head shape
 instead of the person's MRI, a single source was found 10 to 15 mm off (median), and in one case of ten it was off by more than 18 to 28 mm. When two places were active at once, as in

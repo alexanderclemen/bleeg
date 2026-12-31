@@ -231,10 +231,14 @@ pub fn anova_clusters(x: [f64], size: u64, l: Subjects, e: Factors, search: Clus
     let f = anova(x, size, l, e)?.f
     let threshold = if search.threshold > 0.0 { search.threshold } else { f_edge(0.05, r.df, r.df_error) }
     let runs = cluster_runs(search.lines, size / search.lines, search.neighbours, threshold * 1.0000000001)
-    runs.search(f)
-    let clusters = runs.clusters()
-    let out = ClusterTest { t: move f, threshold, clusters: [], permutations: search.permutations, exact: false }
-    if clusters.len() == 0 { return out }
+    // Without a threshold the root of F counts, which for two conditions is t.
+    let score: Vec<f64> = Vec.filled(if search.enhance { size } else { 0 }, 0.0)
+    let shuffled = score.clone()
+    let tops: Vec<f64> = []
+    if search.enhance { runs.enhance([v.sqrt() for v in f], mut score) } else { runs.search(f) }
+    let clusters: Vec<Cluster> = if search.enhance { [] } else { runs.clusters() }
+    let out = ClusterTest { t: move f, threshold: if search.enhance { 0.0 } else { threshold }, clusters: [], permutations: search.permutations, exact: false }
+    if clusters.len() == 0 && !search.enhance { return out }
 
     let wide = r.wide
     let n = r.sizes.len()
@@ -301,6 +305,11 @@ pub fn anova_clusters(x: [f64], size: u64, l: Subjects, e: Factors, search: Clus
             for i in 0..sums.len() { sums[i] = total[i] - 2.0 * sums[i] }
         }
         r.map_of(sums, squares, mut map.items.slice_mut(0, wide))
+        if search.enhance {
+            for i in 0..wide { map[i] = std.f64.max(map[i], 0.0).sqrt() }
+            tops.push(runs.enhance(map, mut shuffled))
+            continue
+        }
         runs.search(map)
         let heavy = runs.heaviest() * 1.0000000001
         for c in 0..clusters.len() {
@@ -309,6 +318,10 @@ pub fn anova_clusters(x: [f64], size: u64, l: Subjects, e: Factors, search: Clus
                 break
             }
         }
+    }
+    if search.enhance {
+        out.enhanced(mut runs, score, tops)
+        return out
     }
     let as_heavy: u64 = 1
     for c in 0..clusters.len() {

@@ -129,3 +129,28 @@ test "nonsense gets an error" {
         assert (try cluster_test(a, [], 2, .One, s)).err() is .Some(.BadShape)
     }
 }
+
+test "without a threshold every value has its own p" {
+    // Eight people, a line of 12 values of which 4 to 7 stand out, and one dead value.
+    let state = 5u64
+    let x: Vec<f64> = []
+    for _ in 0..8 {
+        for i in 0..12 { x.push(if i == 11 { 0.0 } else { random_unit(mut state) - 0.5 + (if i >= 4 && i < 8 { 1.0 } else { 0.0 }) }) }
+    }
+    let c = cluster_test(x, [], 12, .One, ClusterSearch { enhance: true }) catch { _ => {
+        assert false
+        return
+    } }
+    assert c.exact && c.permutations == 128 && c.clusters.len() == 1
+    assert c.clusters[0].from <= 4 && c.clusters[0].to >= 8 && c.clusters[0].p == 1.0 / 128.0
+    assert c.p[5] == 1.0 / 128.0 && c.p[1] > 0.05 && c.p[11].is_nan() && c.score[11].is_nan()
+    // Two conditions of the same people as an analysis of variance: F is the square of t.
+    let both: Vec<f64> = []
+    for p in 0..8 {
+        for i in 0..12 { both.push(x[p * 12 + i]) }
+        for _ in 0..12 { both.push(0.0) }
+    }
+    let f = anova_clusters(both, 12, Subjects { groups: [8], first: 2 }, Factors { first: true }, ClusterSearch { enhance: true }) catch { _ => return }
+    // F has no sign, so neighbours that go up and down reach further together.
+    for i in 0..11 { assert (f.t[i] - c.t[i] * c.t[i]).abs() < 0.000001 * (1.0 + f.t[i]) && f.score[i] > c.score[i].abs() - 0.000001 }
+}

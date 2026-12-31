@@ -54,6 +54,7 @@ These work on arrays and need no recording:
 | `loudness(sound, { rate, from, seconds })`, `smooth(samples, { rate, low, high, notch })` | the loudness of a WAV file, and the filters of a recording for any samples |
 | `fdr(p)` | p adjusted after Benjamini and Hochberg |
 | `clusterTest(a, b?, { lines, neighbours, threshold, permutations, seed, paired })` | the cluster permutation test |
+| `tfce(a, b?, { lines, neighbours, permutations, seed, paired })` | the same without a threshold: a score and a p for every value |
 | `effectSize(a, b?, { paired, level })` | the difference, Cohen's d and Hedges' g, with 95 % intervals |
 | `anova(groups, { within })` | analysis of variance: F, p, partial eta squared, and p after Greenhouse and Geisser, for every effect |
 | `anovaClusterTest(groups, { within, effect, …the options of clusterTest })` | the cluster permutation test of one of these effects |

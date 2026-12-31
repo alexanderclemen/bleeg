@@ -1,7 +1,7 @@
 // The packed library in Node: node --test js/test/library.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { open, openSample, EegError, BANDS, place, neighbours, bandPower, topography, tTest, fdr, clusterTest, effectSize, anova, anovaClusterTest, follow, loudness, smooth } from '../dist/index.js';
+import { open, openSample, EegError, BANDS, place, neighbours, bandPower, topography, tTest, fdr, clusterTest, tfce, effectSize, anova, anovaClusterTest, follow, loudness, smooth } from '../dist/index.js';
 import { made, INSIDE } from './made.mjs';
 
 const bytes = async blob => new Uint8Array(await blob.arrayBuffer());
@@ -374,4 +374,12 @@ test('following a sound', async () => {
   assert.ok(f.fit[0] > 0.5 && f.p[0] === 0.01 && f.p[1] > 0.05);
   await assert.rejects(follow(x, [line.slice(1)], { rate }), { code: 'bad-shape' });
   await assert.rejects(loudness(new Blob(['no sound']), { rate }), { code: 'not-sound' });
+});
+
+test('clusters without a threshold', async () => {
+  // Eight persons, 2 lines × 10 samples, of which samples 3 to 6 stand out in the first line.
+  const size = 20, count = 8, data = Float64Array.from({ length: size * count }, (_, i) => Math.sin(i * i * 1.3) + (i % size >= 3 && i % size < 7 ? 3 : 0)), r = await tfce({ data, count, size }, null, { lines: 2, neighbours: [[0, 1]] });
+  assert.deepEqual([r.permutations, r.exact, r.t.length, r.score.length], [128, true, 20, 20]);
+  assert.ok(r.p.slice(3, 7).every(p => p <= 0.05) && r.p[15] > 0.05, String(r.p));
+  assert.deepEqual(r.t, (await tTest({ data, count, size })).t);
 });
