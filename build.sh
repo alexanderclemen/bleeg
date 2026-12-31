@@ -3,6 +3,7 @@
 set -e; cd "$(dirname "$0")"
 mkdir -p build
 blood build wasm --target wasm32-unknown-unknown --emit cdylib --opt s -o build/engine.wasm
-cp build/engine.wasm python/src/bleeg/engine.wasm
+# Python measures days of recording, so speed counts there. A page has to load quickly, so size counts in JavaScript.
+blood build wasm --target wasm32-unknown-unknown --emit cdylib --opt 3 -o python/src/bleeg/engine.wasm
 blood build tools -o build/tools
 ./build/tools pack js build/engine.wasm

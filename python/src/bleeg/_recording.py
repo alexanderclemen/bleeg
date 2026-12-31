@@ -14,10 +14,22 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ._engine import Out, as_json, boot, sample_at
-from ._epochs import Average, Baseline, Cut, Epochs, Reject, Trials, average_epochs, cut_epochs, trials_of, units_of
+from ._epochs import (
+    Average,
+    Baseline,
+    Cut,
+    Epochs,
+    Reject,
+    Trials,
+    average_epochs,
+    cut_epochs,
+    trials_of,
+    units_of,
+)
 from ._errors import EegError
 from ._files import gather, read_blocks
 from ._ica import Ica, Without, take_apart
+from ._measures import Measures, measure_recording
 from ._spectrum import Spectrum, Welch
 
 if TYPE_CHECKING:
@@ -516,6 +528,27 @@ class Recording:
             for c, d in self._engine.sized(np.float64, 1 << 10, "eeg_pieces", a, b, rate, w.n).reshape(-1, 2):
                 w.add(self._values(lines, refs, float(c), float(d), look))
         return w.result()
+
+    def measures(
+        self, channels: Which | Sequence[Which] | None = None, start: float = 0, stop: float | None = None, *,
+        length: float = 60, every: float | None = None, hum: float = 50, average: bool = True, pairs: bool = False, bad: Bad = (),
+        saved: str | os.PathLike[str] | None = None, workers: int | None = None,
+    ) -> Measures:
+        """What a long recording does over time: power and its changes in seven bands, spikes, ripples, spindles, how
+        regular the signal is, and how lines go together, for one piece of time after another.
+
+        ``length`` is how many seconds each piece lasts and ``every`` how many lie from one start to the next, by default
+        the same; ``length=60, every=600`` looks at one minute out of ten. Pieces that would run across a pause are left
+        out. ``average`` takes the mean of all chosen lines off each of them, and the mains at ``hum`` Hz stay out by
+        themselves, so no filters are needed. ``pairs`` keeps the values of every two lines, which takes far more room.
+
+        ``saved`` names a file where every finished piece is written at once. Called again with it, only pieces that are
+        missing are measured, so a run that stopped goes on where it was, and a later ``stop`` adds to it. The pieces are
+        shared among ``workers`` threads, by default one per processor.
+        """
+        lines = self._voltages(channels, bad)
+        rate, end = self._one_rate(lines), self._end(start, stop)
+        return measure_recording(self, lines, rate, float(start), end, length=float(length), every=float(length if every is None else every), hum=float(hum), average=average, pairs=pairs, saved=saved, workers=workers)
 
     def epochs(
         self, events: str | Sequence[str], channels: Which | Sequence[Which] | None = None, *,

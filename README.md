@@ -98,6 +98,8 @@ All [ten worked examples](examples/gallery/README.md) use public recordings and 
 - **MEG** is read from FIF files (Elekta, MEGIN, and whatever MNE wrote) and CTF folders, in fT and fT/cm. The codes on the trigger channel become annotations named by their number,
   channels that the file marks as bad stay out unless you name them, and `mag`, `grad` and `eeg` stand for all good channels of a kind. `--projections` takes out the outside noise that a FIF file
   describes; the viewer does so by itself and says it. [What this can't do](docs/COMPARED.md#limits).
+- **Days of recording** go through `rec.measures()` in Python, which writes 115 numbers per piece about rhythms, spikes, ripples and how lines go together, and
+  goes on where it stopped. [What it measures](python/README.md#days-of-recording).
 - **Interrupted recordings** (EDF+D, breaks in BrainVision, FIF and CTF) are read with their pauses. All times count recorded signal only. No filter, spectrum
   segment or epoch runs across a pause.
 - **De-identifying** (EDF and BDF only) clears patient, staff, equipment and date in the header, keeps the time of day, and drops anything behind the last record. Annotations stay unless you remove

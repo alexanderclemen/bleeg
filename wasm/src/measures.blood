@@ -1,0 +1,26 @@
+namespace bleeg_wasm
+
+/// The names of what `eeg_measure` tells, as JSON.
+@derive(std.Json)
+struct MeasureNames {
+    each: Vec<str>
+    shared: Vec<str>
+    pairs: Vec<str>
+}
+
+@export("eeg_measure_names") pub fn eeg_measure_names(mut out: [u8]) -> i32 {
+    give(std.json.encode(MeasureNames { each: bleeg.measure_names(), shared: bleeg.shared_names(), pairs: bleeg.pair_names() }), mut out)
+}
+
+/// See `bleeg.measure`. `each` is lines × names, `shared` one value per name, `pairs` names × pairs, and `used` has 1 for
+/// every line that was measured. `seconds` becomes the time that was looked at.
+@export("eeg_measure") pub fn eeg_measure(x: [f32], lines: u32, rate: f64, hum: f64, average: u32, mut each: [f64], mut shared: [f64], mut pairs: [f64], mut used: [u8], mut seconds: [f64]) -> i32 {
+    let m = bleeg.measure(x, lines.to_u64(), rate, hum, average != 0) catch { e => return code(e) }
+    if each.len() != m.each.len() || shared.len() != m.shared.len() || pairs.len() != m.pairs.len() || used.len() != m.used.len() || seconds.len() != 1 { return -7 }
+    for i in 0..each.len() { each[i] = m.each[i] }
+    for i in 0..shared.len() { shared[i] = m.shared[i] }
+    for i in 0..pairs.len() { pairs[i] = m.pairs[i] }
+    for i in 0..used.len() { used[i] = if m.used[i] { 1 } else { 0 } }
+    seconds[0] = m.seconds
+    0
+}

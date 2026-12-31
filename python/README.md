@@ -65,6 +65,32 @@ bleeg.topography(values, mags), bleeg.neighbours(mags)                # the chan
 
 `projections` takes out the outside noise that the file describes. `rec.shielded` says that MaxShield was on: then run a Maxwell filter first.
 
+## Days of recording
+
+`measures` goes through a recording piece by piece and tells for each what every line does and how lines go together. It is made for searching hundreds of
+hours, for example for what comes before a seizure.
+
+```python
+m = rec.measures(length=20, every=60, saved="night.measures")     # 20 seconds of every minute; saved piece by piece
+m.times, m["alpha_db"], m["alpha_coherence"]                      # pieces × lines, and one number per piece for what lines share
+m.names, m.shared_names                                           # 58 measures of each line, 57 of all together
+```
+
+A run that stopped goes on where it was when you call it again with the same file. `length=60, every=600` looks at one minute out of ten, in a
+tenth of the time. `pairs=True` keeps the values of every two lines. `bleeg.measures(array, rate)` takes one piece from anywhere.
+
+| Name | What it tells |
+|---|---|
+| `delta_db`, … `ripple_db` | power in seven bands, in dB of 1 µV²/Hz: the usual ones and, away from the mains, 53–97 Hz (`high`) and 103–145 Hz (`ripple`); at 60 Hz mains 63–117 and 123–175 |
+| `…_spread_db`, `…_persistence` | how much it changes from second to second, and how much one second is like the next |
+| `delta_with_theta`, … | whether two bands of a line rise and fall together |
+| `slope`, `memory_ms` | how steeply power falls with frequency, and how long the signal stays like itself |
+| `line_length`, `skewness`, `kurtosis`, `irreversibility`, `disorder_8ms`, `disorder_31ms` | shape of the waves |
+| `spikes`, `large_spikes`, `ripples`, `spindles` | short events per minute, those that stand 6, 10, 5 and 3 times above the usual size of their band. Artefacts count too |
+| `delta_phase_high`, `theta_phase_high`, `slow_phase_spindle`, `slow_phase_high` | how far fast activity keeps to a phase of slow waves |
+| `…_power_together`, `…_coherence`, `correlation`, `…_dimensions` | what lines share, on average over all pairs, and in how many independent directions |
+| `spike_moments`, `spike_spread`, … | sharp events of all lines pooled: how often, and over what share of the lines |
+
 ## Without blinks
 
 ```python

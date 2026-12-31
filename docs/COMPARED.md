@@ -15,6 +15,8 @@ The scripts are in [`tests`](../tests); each fails when the tools disagree.
 | Epochs with a high-pass of 1 Hz | MNE | 0.00004 µV |
 | Inside the skull: pairs, average without bad contacts, three notches, 254 contacts | MNE, SciPy | 1e-11 µV |
 | Power of a band over time | SciPy, step by step | 2e-7 dB |
+| Measures of long recordings: power, shape, slope, coherence, correlation | NumPy, SciPy, step by step | rounding |
+| Measures: events per minute, coupling to phases | NumPy, SciPy, step by step | correlation over lines 0.997 or more |
 | Interrupted EDF+D | MNE, SciPy run by run | rounding; filters below 1e-10 µV |
 | BrainVision, 19 headers | MNE | rounding |
 | MEG: samples, projections and events of FIF and CTF, two public recordings of 1 GB and made ones | MNE | rounding |
@@ -105,7 +107,7 @@ Repeat it with [`bench/compare.py`](../bench/compare.py). EDFbrowser and EEGLAB 
 | Read other formats | BrainVision, FIF, CTF | about 30 readers | no | no |
 | Band-pass, notch | yes | yes | no | no |
 | Average, ear or any other reference; bipolar montages | yes | yes | no | no |
-| Look at traces | in a browser, one 410 KB file | window from Python | no | no |
+| Look at traces | in a browser, one 500 KB file | window from Python | no | no |
 | Remove the patient | yes | yes | by hand | yes |
 | Use it without Python | in a browser, Node, command line | no | no | no |
 | Power spectrum, frequency bands | yes | yes | no | no |
@@ -120,6 +122,10 @@ Repeat it with [`bench/compare.py`](../bench/compare.py). EDFbrowser and EEGLAB 
 | Years of use in published research | no | yes | yes | some |
 
 ## Limits
+
+**Measures of long recordings.** For speed the envelopes behind events and phases are kept at a quarter or a sixteenth of the sample rate and their usual size is
+taken from every fourth value, so a count can differ by a few events per minute from one at the full rate. `spikes` counts sharp waves by their size alone and
+doesn't know artefacts.
 
 **Inside the skull.** Contacts are told from electrodes on the head by their names alone, by rows of numbers that no cap has. Checked against the channel lists of 16 public datasets; what is missed are mostly electrodes with one or two contacts.
 Unused inputs with such names count as contacts too, so name them, and bad contacts, with `bad`. Caps with names of their own could be mistaken; among 338 public recordings only the

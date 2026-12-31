@@ -1,0 +1,1171 @@
+namespace bleeg
+
+// Many measures of a short piece of a long recording at once: how strong each rhythm is and how steady, how the rhythms
+// of one line go together, how alike the lines are, and how often sharp events come. Made for hundreds of hours, so
+// everything rests on two transforms of the piece: one of the whole, from which each band is taken back at a sample rate as
+// low as the band allows, and one of segments of two seconds. Numbers are 32 bits wide, eight lines or segments side by side.
+
+/// The measures of a piece. What can't be told is NaN: a line that is flat, or a band above half the sample rate.
+pub struct Measures {
+    /// Lines × `measure_names`.
+    pub each: Vec<f64>
+    /// One value for all lines together, in the order of `shared_names`.
+    pub shared: Vec<f64>
+    /// For every kind of `pair_names` one value per pair of lines: 0-1, 0-2, …, 1-2, ….
+    pub pairs: Vec<f64>
+    /// Lines that hold a signal of a usual size. The others are in no average and no comparison.
+    pub used: Vec<bool>
+    /// Seconds that were measured; the transform leaves out a little at the end.
+    pub seconds: f64
+}
+
+/// The rhythms, those above 30 Hz between the multiples of the mains hum.
+pub fn rhythms(hum: f64) -> Vec<(str, f64, f64)> {
+    [("delta", 1.0, 4.0), ("theta", 4.0, 8.0), ("alpha", 8.0, 13.0), ("beta", 13.0, 30.0), ("gamma", 30.0, hum - 3.0), ("high", hum + 3.0, 2.0 * hum - 3.0), ("ripple", 2.0 * hum + 3.0, 3.0 * hum - 5.0)]
+}
+
+const COUNT: u64 = 7
+
+pub fn measure_names() -> Vec<str> {
+    let b: Vec<str> = [name.clone() for (name, _, _) in rhythms(50.0)]
+    let out: Vec<str> = []
+    for x in b { out.push("${x}_db") }
+    for x in b { out.push("${x}_spread_db") }
+    for x in b { out.push("${x}_persistence") }
+    for i in 0..COUNT {
+        for j in i + 1..COUNT { out.push("${b[i]}_with_${b[j]}") }
+    }
+    for x in ["slope", "memory_ms", "line_length", "skewness", "kurtosis", "irreversibility", "disorder_8ms", "disorder_31ms", "spikes", "large_spikes", "ripples", "spindles", "delta_phase_high", "theta_phase_high", "slow_phase_spindle", "slow_phase_high"] { out.push(x.clone()) }
+    out
+}
+
+pub fn shared_names() -> Vec<str> {
+    let out: Vec<str> = []
+    for (b, _, _) in rhythms(50.0) {
+        for x in ["power_together", "power_together_sd", "power_dimensions", "coherence", "coherence_sd", "coherence_lagged", "coherence_dimensions"] { out.push("${b}_$x") }
+    }
+    for x in ["correlation", "correlation_size", "correlation_sd", "correlation_dimensions", "spike_moments", "spike_spread", "spike_spread_most", "spike_shared"] { out.push(x.clone()) }
+    out
+}
+
+pub fn pair_names() -> Vec<str> {
+    let out: Vec<str> = []
+    for (b, _, _) in rhythms(50.0) { out.push("${b}_power_together") }
+    for (b, _, _) in rhythms(50.0) { out.push("${b}_coherence") }
+    out.push("correlation")
+    out
+}
+
+const WIDE: u64 = 8
+
+priv fn load(x: [f32], at: u64) -> simd<f32, 8> { std.simd.f32x8.load_slice(x, at) }
+
+/// Largest whole number up to `n` without a prime factor above 5.
+priv fn smooth(n: u64) -> u64 {
+    let k = n
+    while k > 1 {
+        let m = k
+        for p in [2u64, 3, 5] {
+            while m % p == 0 { m /= p }
+        }
+        if m == 1 { return k }
+        k -= 1
+    }
+    k
+}
+
+/// A transform of n points of eight signals side by side, and room for it.
+struct Wave {
+    n: u64
+    c: Vec<f32>
+    s: Vec<f32>
+    factors: Vec<u64>
+    re: Vec<f32>
+    im: Vec<f32>
+    re2: Vec<f32>
+    im2: Vec<f32>
+}
+
+priv fn transform(n: u64) -> Wave {
+    let w = Wave { n: n, c: Vec.with_capacity(n), s: Vec.with_capacity(n), factors: [], re: Vec.filled(n * WIDE, 0.0f32), im: Vec.filled(n * WIDE, 0.0f32), re2: Vec.filled(n * WIDE, 0.0f32), im2: Vec.filled(n * WIDE, 0.0f32) }
+    for k in 0..n {
+        let (s, c) = (std.f64.TAU * k.to_f64() / n.to_f64()).sin_cos()
+        w.c.push(c.to_f32())
+        w.s.push((0.0 - s).to_f32())
+    }
+    let left = n
+    for p in [5u64, 3, 4, 2] {
+        while left % p == 0 {
+            w.factors.push(p)
+            left /= p
+        }
+    }
+    w
+}
+
+/// Transform what is in `re` and `im`, in place. With `back` the other way round, not divided by n.
+priv fn Wave.go(mut w: Wave, back: bool) {
+    // The way back is the way there with both parts exchanged.
+    if back { std.mem.swap(mut w.re, mut w.im) }
+    let done: u64 = 1
+    let size = w.n * WIDE
+    for i in 0..w.factors.len() {
+        let p = w.factors[i]
+        if p == 4 {
+            join_four(w.re, w.im, mut w.re2.items.slice_mut(0, size), mut w.im2.items.slice_mut(0, size), w.n, done, w.c, w.s)
+        } else { join_odd(w.re, w.im, mut w.re2.items.slice_mut(0, size), mut w.im2.items.slice_mut(0, size), w.n, p, done, w.c, w.s) }
+        std.mem.swap(mut w.re, mut w.re2)
+        std.mem.swap(mut w.im, mut w.im2)
+        done *= p
+    }
+    if back { std.mem.swap(mut w.re, mut w.im) }
+}
+
+/// A transform of one long signal. Its samples stand in a rectangle, and short transforms go down the columns, then along
+/// the rows, eight neighbours at a time. Only short ones fit into the processor's nearest memory.
+struct Long {
+    n: u64
+    rows: u64
+    columns: u64
+    down: Wave
+    along: Wave
+    /// The turn of every place between the two rounds.
+    c: Vec<f32>
+    s: Vec<f32>
+    re: Vec<f32>
+    im: Vec<f32>
+    re2: Vec<f32>
+    im2: Vec<f32>
+}
+
+@overflow(wrap)
+priv fn long_transform(n: u64) -> Long {
+    let rows = n.to_f64().sqrt().to_u64()
+    while n % rows != 0 { rows -= 1 }
+    let columns = n / rows
+    let w = Long { n: n, rows: rows, columns: columns, down: transform(rows), along: transform(columns), c: Vec.with_capacity(n), s: Vec.with_capacity(n), re: Vec.filled(n, 0.0f32), im: Vec.filled(n, 0.0f32), re2: Vec.filled(n, 0.0f32), im2: Vec.filled(n, 0.0f32) }
+    // One turn after the other within a row, begun anew for each, so that no error adds up.
+    for i in 0..rows {
+        let (ts, tc) = (std.f64.TAU * i.to_f64() / n.to_f64()).sin_cos()
+        let c = 1.0f64
+        let s = 0.0f64
+        for _ in 0..columns {
+            w.c.push(c.to_f32())
+            w.s.push((0.0 - s).to_f32())
+            let next = c * tc - s * ts
+            s = c * ts + s * tc
+            c = next
+        }
+    }
+    w
+}
+
+priv fn Long.go(mut w: Long, back: bool) {
+    if back { std.mem.swap(mut w.re, mut w.im) }
+    let j: u64 = 0
+    while j < w.columns {
+        lift(w.re, j, w.columns, mut w.down.re.items.slice_mut(0, w.rows * WIDE))
+        lift(w.im, j, w.columns, mut w.down.im.items.slice_mut(0, w.rows * WIDE))
+        w.down.go(false)
+        turned(w.down, w.c, w.s, j, w.columns, mut w.re2.items.slice_mut(0, w.n), mut w.im2.items.slice_mut(0, w.n))
+        j += WIDE
+    }
+    let i: u64 = 0
+    while i < w.rows {
+        lift(w.re2, i, w.rows, mut w.along.re.items.slice_mut(0, w.columns * WIDE))
+        lift(w.im2, i, w.rows, mut w.along.im.items.slice_mut(0, w.columns * WIDE))
+        w.along.go(false)
+        put_back(w.along.re, i, w.rows, mut w.re.items.slice_mut(0, w.n))
+        put_back(w.along.im, i, w.rows, mut w.im.items.slice_mut(0, w.n))
+        i += WIDE
+    }
+    if back { std.mem.swap(mut w.re, mut w.im) }
+}
+
+/// Up to eight neighbouring columns, starting with number `j` of `columns`.
+@overflow(wrap)
+priv fn lift(x: [f32], j: u64, columns: u64, mut to: [f32]) {
+    let rows = to.len() / WIDE
+    if j + WIDE <= columns {
+        for i in 0..rows { std.simd.f32x8.store_slice(load(x, i * columns + j), mut to, i * WIDE) }
+        return
+    }
+    for i in 0..rows {
+        for l in 0..WIDE { to[i * WIDE + l] = if j + l < columns { x[i * columns + j + l] } else { 0.0f32 } }
+    }
+}
+
+@overflow(wrap)
+priv fn put_back(x: [f32], j: u64, columns: u64, mut to: [f32]) {
+    let rows = x.len() / WIDE
+    if j + WIDE <= columns {
+        for i in 0..rows { std.simd.f32x8.store_slice(load(x, i * WIDE), mut to, i * columns + j) }
+        return
+    }
+    for i in 0..rows {
+        for l in 0..columns - j { to[i * columns + j + l] = x[i * WIDE + l] }
+    }
+}
+
+/// Turn what came out of the columns, and lay columns down as rows.
+@overflow(wrap)
+priv fn turned(w: Wave, c: [f32], s: [f32], j: u64, columns: u64, mut to_re: [f32], mut to_im: [f32]) {
+    let many = std.num.min(WIDE, columns - j)
+    let tc: [f32; 8] = [0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32]
+    let ts = tc
+    for i in 0..w.n {
+        let vc = std.simd.f32x8.splat(0.0f32)
+        let vs = vc
+        if many == WIDE {
+            vc = load(c, i * columns + j)
+            vs = load(s, i * columns + j)
+        } else {
+            for l in 0..many {
+                tc[l] = c[i * columns + j + l]
+                ts[l] = s[i * columns + j + l]
+            }
+            vc = std.simd.f32x8.from_array(tc)
+            vs = std.simd.f32x8.from_array(ts)
+        }
+        let re = load(w.re, i * WIDE)
+        let im = load(w.im, i * WIDE)
+        let a = std.simd.f32x8.to_array(re * vc - im * vs)
+        let b = std.simd.f32x8.to_array(re * vs + im * vc)
+        let to = j * w.n + i
+        for l in 0..many {
+            to_re[to] = a[l]
+            to_im[to] = b[l]
+            to += w.n
+        }
+    }
+}
+
+/// Join four parts after Stockham, see `stage` in spectrum.blood.
+@overflow(wrap)
+priv fn join_four(xr: [f32], xi: [f32], mut yr: [f32], mut yi: [f32], n: u64, done: u64, c: [f32], s: [f32]) {
+    let apart = n / 4
+    let skip = n / (done * 4)
+    let to: u64 = 0
+    let j: u64 = 0
+    while j < apart {
+        for k in 0..done {
+            let c1 = std.simd.f32x8.splat(c[k * skip])
+            let s1 = std.simd.f32x8.splat(s[k * skip])
+            let c2 = std.simd.f32x8.splat(c[2 * k * skip])
+            let s2 = std.simd.f32x8.splat(s[2 * k * skip])
+            let c3 = std.simd.f32x8.splat(c[3 * k * skip])
+            let s3 = std.simd.f32x8.splat(s[3 * k * skip])
+            let ar = load(xr, j * WIDE)
+            let ai = load(xi, j * WIDE)
+            let r = load(xr, (j + apart) * WIDE)
+            let i = load(xi, (j + apart) * WIDE)
+            let br = r * c1 - i * s1
+            let bi = r * s1 + i * c1
+            r = load(xr, (j + 2 * apart) * WIDE)
+            i = load(xi, (j + 2 * apart) * WIDE)
+            let cr = r * c2 - i * s2
+            let ci = r * s2 + i * c2
+            r = load(xr, (j + 3 * apart) * WIDE)
+            i = load(xi, (j + 3 * apart) * WIDE)
+            let dr = r * c3 - i * s3
+            let di = r * s3 + i * c3
+            let pr = ar + cr
+            let pi = ai + ci
+            let mr = ar - cr
+            let mi = ai - ci
+            let qr = br + dr
+            let qi = bi + di
+            let or = br - dr
+            let oi = bi - di
+            std.simd.f32x8.store_slice(pr + qr, mut yr, to * WIDE)
+            std.simd.f32x8.store_slice(pi + qi, mut yi, to * WIDE)
+            std.simd.f32x8.store_slice(mr + oi, mut yr, (to + done) * WIDE)
+            std.simd.f32x8.store_slice(mi - or, mut yi, (to + done) * WIDE)
+            std.simd.f32x8.store_slice(pr - qr, mut yr, (to + 2 * done) * WIDE)
+            std.simd.f32x8.store_slice(pi - qi, mut yi, (to + 2 * done) * WIDE)
+            std.simd.f32x8.store_slice(mr - oi, mut yr, (to + 3 * done) * WIDE)
+            std.simd.f32x8.store_slice(mi + or, mut yi, (to + 3 * done) * WIDE)
+            j += 1
+            to += 1
+        }
+        to += 3 * done
+    }
+}
+
+/// The same for two, three or five parts.
+@overflow(wrap)
+priv fn join_odd(xr: [f32], xi: [f32], mut yr: [f32], mut yi: [f32], n: u64, p: u64, done: u64, c: [f32], s: [f32]) {
+    let apart = n / p
+    let skip = n / (done * p)
+    let k: u64 = 0
+    let to: u64 = 0
+    for j in 0..apart {
+        if k == done {
+            k = 0
+            to += done * (p - 1)
+        }
+        for q in 0..p {
+            let sr = std.simd.f32x8.splat(0.0f32)
+            let si = std.simd.f32x8.splat(0.0f32)
+            let on = k * skip + q * apart
+            if on >= n { on -= n }
+            let w: u64 = 0
+            for r in 0..p {
+                let vc = std.simd.f32x8.splat(c[w])
+                let vs = std.simd.f32x8.splat(s[w])
+                let br = load(xr, (j + r * apart) * WIDE)
+                let bi = load(xi, (j + r * apart) * WIDE)
+                sr = sr + br * vc - bi * vs
+                si = si + br * vs + bi * vc
+                w += on
+                if w >= n { w -= n }
+            }
+            std.simd.f32x8.store_slice(sr, mut yr, (to + q * done) * WIDE)
+            std.simd.f32x8.store_slice(si, mut yi, (to + q * done) * WIDE)
+        }
+        k += 1
+        to += 1
+    }
+}
+
+/// The k-th smallest value; the order of the rest is lost.
+@overflow(wrap)
+priv fn nth(mut v: [f32], k: u64) -> f32 {
+    let a: u64 = 0
+    let b = v.len() - 1
+    while a < b {
+        let mid = v[(a + b) / 2]
+        let i = a
+        let j = b
+        while i <= j {
+            while v[i] < mid { i += 1 }
+            while v[j] > mid { j -= 1 }
+            if i <= j {
+                let t = v[i]
+                v[i] = v[j]
+                v[j] = t
+                i += 1
+                if j == 0 { break }
+                j -= 1
+            }
+        }
+        if k <= j && j < b { b = j } else if k >= i { a = i } else { return v[k] }
+    }
+    v[k]
+}
+
+priv fn middle(mut v: [f32]) -> f64 {
+    let n = v.len()
+    if n % 2 == 1 { return nth(mut v, n / 2).to_f64() }
+    let a = nth(mut v, n / 2 - 1).to_f64()
+    (a + nth(mut v, n / 2).to_f64()) / 2.0
+}
+
+/// How much of a frequency a band lets through: all inside, none beyond an edge that is `soft` Hz wide.
+priv fn through(hz: f64, low: f64, high: f64, soft: f64) -> f64 { std.f64.clamp((hz - low) / soft + 0.5, 0.0, 1.0) * std.f64.clamp((high - hz) / soft + 0.5, 0.0, 1.0) }
+
+/// A band of the whole piece, taken back at a lower rate: weights for the frequencies from `first` on.
+struct Band {
+    /// Only for an envelope: the band is moved to begin at 0 Hz, and the rate has to hold just its width.
+    moved: bool
+    first: u64
+    weight: Vec<f32>
+}
+
+priv fn band(step: f64, n: u64, low: f64, high: f64, soft: f64, hum: f64, moved: bool) -> Band {
+    let first = std.f64.max(((low - soft) / step).floor(), 0.0).to_u64()
+    let b = Band { moved: moved, first: first, weight: [] }
+    for k in first..((high + soft) / step).ceil().to_u64() + 1 {
+        let hz = k.to_f64() * step
+        b.weight.push((through(hz, low, high, soft) * (1.0 - (if hum > 0.0 { through(hz, hum - 1.0, hum + 1.0, 1.0) } else { 0.0 })) * 2.0 / n.to_f64()).to_f32())
+    }
+    b
+}
+
+/// Put a band of a line into `w` as a signal without negative frequencies, whose size is the band's envelope.
+@overflow(wrap)
+priv fn take(xr: [f32], xi: [f32], b: Band, mut w: Long) {
+    for v in mut w.re { v = 0.0f32 }
+    for v in mut w.im { v = 0.0f32 }
+    weigh(xr, b, mut w.re.items.slice_mut(0, w.n))
+    weigh(xi, b, mut w.im.items.slice_mut(0, w.n))
+    w.go(true)
+}
+
+@overflow(wrap)
+priv fn weigh(x: [f32], b: Band, mut to: [f32]) {
+    let on = if b.moved { 0 } else { b.first }
+    for i in 0..b.weight.len() { to[on + i] = x[b.first + i] * b.weight[i] }
+}
+
+/// Squares of the envelope.
+@overflow(wrap)
+priv fn envelope(w: Long, mut to: [f32]) {
+    let i: u64 = 0
+    while i + WIDE <= to.len() {
+        std.simd.f32x8.store_slice(load(w.re, i) * load(w.re, i) + load(w.im, i) * load(w.im, i), mut to, i)
+        i += WIDE
+    }
+    while i < to.len() {
+        to[i] = w.re[i] * w.re[i] + w.im[i] * w.im[i]
+        i += 1
+    }
+}
+
+/// Where an envelope rises above `times` its median. What follows within `apart` samples belongs to the same event.
+@overflow(wrap)
+priv fn events(square: [f32], usual: f64, times: f64, apart: u64) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let least = (usual * times * times).to_f32()
+    let last: u64 = 0
+    for i in 0..square.len() {
+        if square[i] > least {
+            if out.len() == 0 || i - last > apart { out.push(i.to_u32()) }
+            last = i
+        }
+    }
+    out
+}
+
+/// The median of an envelope's squares. It changes slowly, so every fourth sample will do.
+priv fn usual(square: [f32], mut room: Vec<f32>) -> f64 {
+    room.clear()
+    let i: u64 = 0
+    while i < square.len() {
+        room.push(square[i])
+        i += 4
+    }
+    let n = room.len()
+    middle(mut room.items.slice_mut(0, n))
+}
+
+/// How strongly an envelope follows the phase of a slower wave, from 0 to 1.
+@overflow(wrap)
+priv fn follows(size: [f32], slow: Long) -> f64 {
+    let least = std.simd.f32x8.splat(0.000000001f32)
+    let re = std.simd.f32x8.splat(0.0f32)
+    let im = re
+    let all = re
+    let n = size.len() / WIDE
+    for i in 0..n {
+        let a = load(slow.re, i * WIDE)
+        let b = load(slow.im, i * WIDE)
+        let v = load(size, i * WIDE)
+        let by = v / (std.simd.f32x8.sqrt(a * a + b * b) + least)
+        re = re + by * a
+        im = im + by * b
+        all = all + v * v
+    }
+    let x = std.simd.f32x8.reduce_add(re).to_f64()
+    let y = std.simd.f32x8.reduce_add(im).to_f64()
+    (x * x + y * y).sqrt() / (std.simd.f32x8.reduce_add(all).to_f64() * (n * WIDE).to_f64() + 0.000000001).sqrt()
+}
+
+/// Sum of the products of two rows.
+@overflow(wrap)
+priv fn along(a: [f32], b: [f32]) -> f64 {
+    let s0 = std.simd.f32x8.splat(0.0f32)
+    let s1 = s0
+    let s2 = s0
+    let s3 = s0
+    let i: u64 = 0
+    while i + 4 * WIDE <= a.len() {
+        s0 = s0 + load(a, i) * load(b, i)
+        s1 = s1 + load(a, i + 8) * load(b, i + 8)
+        s2 = s2 + load(a, i + 16) * load(b, i + 16)
+        s3 = s3 + load(a, i + 24) * load(b, i + 24)
+        i += 4 * WIDE
+    }
+    let sum = std.simd.f32x8.reduce_add(s0 + s1 + s2 + s3).to_f64()
+    while i < a.len() {
+        sum += a[i].to_f64() * b[i].to_f64()
+        i += 1
+    }
+    sum
+}
+
+/// Sum of the products of one row of complex numbers with the conjugate of another.
+@overflow(wrap)
+priv fn cross(ar: [f32], ai: [f32], br: [f32], bi: [f32]) -> (f64, f64) {
+    let zero = std.simd.f32x8.splat(0.0f32)
+    let r0 = zero
+    let r1 = zero
+    let i0 = zero
+    let i1 = zero
+    let i: u64 = 0
+    while i + WIDE <= ar.len() {
+        let a = load(ar, i)
+        let b = load(ai, i)
+        let c = load(br, i)
+        let d = load(bi, i)
+        r0 = r0 + a * c
+        r1 = r1 + b * d
+        i0 = i0 + b * c
+        i1 = i1 + a * d
+        i += WIDE
+    }
+    let re = std.simd.f32x8.reduce_add(r0 + r1).to_f64()
+    let im = std.simd.f32x8.reduce_add(i0 - i1).to_f64()
+    while i < ar.len() {
+        re += ar[i].to_f64() * br[i].to_f64() + ai[i].to_f64() * bi[i].to_f64()
+        im += ai[i].to_f64() * br[i].to_f64() - ar[i].to_f64() * bi[i].to_f64()
+        i += 1
+    }
+    (re, im)
+}
+
+/// Rows are compared in stretches that fit into the processor's nearest memory.
+const AT_A_TIME: u64 = 512
+
+/// Mean and standard deviation of values between pairs, and how many of the lines vary on their own, as a share: 1 when
+/// nothing is shared, towards 0 when all do the same. It is the participation ratio of the matrix's eigenvalues, which
+/// needs only their sum of squares, and that is the sum of the squares of the matrix.
+priv fn summary(v: Vec<f64>, lines: u64) -> (f64, f64, f64) {
+    let n = v.len().to_f64()
+    let sum = 0.0
+    let squares = 0.0
+    for x in v {
+        sum += x
+        squares += x * x
+    }
+    let mean = sum / n
+    (mean, std.f64.max(squares / n - mean * mean, 0.0).sqrt(), lines.to_f64() / (lines.to_f64() + 2.0 * squares))
+}
+
+/// Shannon's entropy of the orders in which three samples `lag` apart come, as a share of the most there can be.
+@overflow(wrap)
+priv fn disorder(x: [f32], lag: u64) -> f64 {
+    let n = x.len() - 2 * lag
+    // Whether the second is above the first, the third above the second, and the third above the first.
+    let count: [u64; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    let i: u64 = 0
+    while i + WIDE <= n {
+        let a = load(x, i)
+        let b = load(x, i + lag)
+        let c = load(x, i + 2 * lag)
+        let ab = std.simd.boolx8.bitmask(a < b)
+        let bc = std.simd.boolx8.bitmask(b < c)
+        let ac = std.simd.boolx8.bitmask(a < c)
+        let up = ab & bc
+        let down = 255u32 & ~(ab | bc)
+        let first = ab & ~bc
+        let last = bc & ~ab
+        count[0] += (up & ac).popcount().to_u64()
+        count[1] += (up & ~ac).popcount().to_u64()
+        count[2] += (down & ac).popcount().to_u64()
+        count[3] += (down & ~ac).popcount().to_u64()
+        count[4] += (first & ac).popcount().to_u64()
+        count[5] += (first & ~ac).popcount().to_u64()
+        count[6] += (last & ac).popcount().to_u64()
+        count[7] += (last & ~ac).popcount().to_u64()
+        i += WIDE
+    }
+    let sum = 0.0
+    for k in count {
+        if k > 0 {
+            let p = k.to_f64() / i.to_f64()
+            sum -= p * p.ln()
+        }
+    }
+    sum / 6.0f64.ln()
+}
+
+/// Is the third power of the steps over `lag` samples lopsided? 0 when the signal looks the same played backwards.
+@overflow(wrap)
+priv fn lopsided(x: [f32], lag: u64) -> f64 {
+    let two = std.simd.f32x8.splat(0.0f32)
+    let three = two
+    let n = (x.len() - lag) / WIDE
+    for i in 0..n {
+        let d = load(x, i * WIDE + lag) - load(x, i * WIDE)
+        two = two + d * d
+        three = three + d * d * d
+    }
+    let many = (n * WIDE).to_f64()
+    (std.simd.f32x8.reduce_add(three).to_f64() / many).abs() / ((std.simd.f32x8.reduce_add(two).to_f64() / many).pow(1.5) + 0.000000001)
+}
+
+const LN_TO_DB: f64 = 4.342944819032518
+
+/// Measure lines × samples in µV. `hum` is the frequency of the mains, 50 or 60 Hz; `average` sets every line against the
+/// mean of all used ones. A minute is a good length: with less, few segments are left to compare.
+@overflow(wrap)
+pub fn measure(x: [f32], lines: u64, rate: f64, hum: f64, average: bool) -> Measures fails { Bad } {
+    if lines == 0 || lines > MOST_LINES || x.len() % lines != 0 || !(rate > 0.0) || !(rate < 10000000.0) || !(hum >= 40.0) || !(hum <= 70.0) { fail Bad.BadShape }
+    // Nothing above three times the hum is looked at, so a fast recording is taken down to a rate that still holds it.
+    let by = std.f64.max((rate / (8.0 * hum) + 0.000001).floor(), 1.0).to_u64()
+    let fs = rate / by.to_f64()
+    let given = x.len() / lines
+    let n = 32 * smooth(given / by / 32)
+    let long = segment(fs, 2.0)
+    let hop = long / 2
+    // Below 80 Hz the slow bands no longer fit, and with few segments nothing can be said about their changes.
+    if fs < 80.0 || n < 4 * long { fail Bad.TooFew }
+    let segs = (n - long) / hop + 1
+    let whole = n * by
+    let bands = rhythms(hum)
+    let there: Vec<bool> = [high + 4.0 <= fs / 2.0 for (_, _, high) in bands]
+    let names = measure_names().len()
+    let kinds = pair_names().len()
+    let all_pairs = lines * (lines - 1) / 2
+    let out = Measures { each: Vec.filled(lines * names, std.f64.NAN), shared: Vec.filled(shared_names().len(), std.f64.NAN), pairs: Vec.filled(kinds * all_pairs, std.f64.NAN), used: Vec.filled(lines, false), seconds: whole.to_f64() / rate }
+
+    // Which lines hold a signal.
+    let sizes: Vec<f64> = []
+    let means: Vec<f32> = []
+    for l in 0..lines {
+        let row = x[l * given..l * given + whole]
+        let mean = total(row, 0.0f32).0 / whole.to_f64()
+        let (_, squares) = total(row, mean.to_f32())
+        let still = repeats(row)
+        let sd = (squares / whole.to_f64()).sqrt()
+        means.push(mean.to_f32())
+        sizes.push(if sd.is_finite() && sd > 0.0 && still < whole / 5 { sd } else { 0.0 })
+    }
+    let real: Vec<f64> = [s for s in sizes if s > 0.0]
+    if real.len() == 0 { return out }
+    real.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    let typical = real[real.len() / 2]
+    let who: Vec<u64> = [l for l in 0..lines if sizes[l] > 0.05 * typical && sizes[l] < 20.0 * typical]
+    for l in who { out.used[l] = true }
+    let c = who.len()
+    let common: Vec<f32> = Vec.filled(whole, 0.0f32)
+    if average && c > 1 {
+        let share = (1.0 / c.to_f64()).to_f32()
+        for l in who {
+            let row = x[l * given..l * given + whole]
+            mix(row, means[l], share, mut common.items.slice_mut(0, whole))
+        }
+    }
+
+    let step = fs / long.to_f64()
+    let bins = long / 2 + 1
+    let edges: Vec<(u64, u64)> = [((low / step - 0.000001).ceil().to_u64(), std.num.min((high / step - 0.000001).ceil().to_u64(), bins)) for (_, low, high) in bands]
+    let kept = edges[COUNT - 1].1
+    let window: Vec<f32> = [(0.5 - 0.5 * (std.f64.TAU * i.to_f64() / (long - 1).to_f64()).cos()).to_f32() for i in 0..long]
+    let energy = 0.0
+    for v in window { energy += v.to_f64() * v.to_f64() }
+    // Lines × segments of ln power per band, freed of their mean and brought to length 1: a sum of products is a correlation.
+    let course: Vec<f32> = Vec.filled(c * COUNT * segs, 0.0f32)
+    // Lines × frequencies × segments, with room for whole groups of segments; the rest stays 0.
+    let wide = (segs + 2 * WIDE - 1) / (2 * WIDE) * (2 * WIDE)
+    let field = kept * wide
+    let tr: Vec<f32> = Vec.filled(c * field, 0.0f32)
+    let ti: Vec<f32> = Vec.filled(c * field, 0.0f32)
+    let signal: Vec<f32> = Vec.filled(c * n, 0.0f32)
+    let spikes: Vec<u32> = []
+
+    let big = long_transform(whole)
+    // An envelope needs no more samples per second than its band is wide.
+    let sharp_there = fs >= 156.0
+    let sharp_by: u64 = if fs >= 236.0 { 4 } else { 2 }
+    let slow_by: u64 = if fs >= 160.0 { 16 } else { 8 }
+    let sharply = long_transform(if sharp_by == 4 { 1 } else { n / 2 })
+    let quarter = long_transform(n / 4)
+    let slow = long_transform(n / slow_by)
+    let small = transform(long)
+    let b = long_transform(if by > 1 { n } else { 1 })
+    let hz = rate / whole.to_f64()
+    let sharp = band(hz, whole, 20.0, 70.0, 4.0, hum, true)
+    let ripple = band(hz, whole, bands[6].1, bands[6].2, 4.0, 0.0, true)
+    let high = band(hz, whole, bands[5].1, bands[5].2, 4.0, 0.0, true)
+    let spindle = band(hz, whole, 11.0, 16.0, 1.0, 0.0, true)
+    let waves = [band(hz, whole, 1.0, 4.0, 1.0, 0.0, false), band(hz, whole, 4.0, 8.0, 1.0, 0.0, false), band(hz, whole, 0.5, 1.5, 0.5, 0.0, false)]
+    let room: Vec<f32> = Vec.with_capacity(n)
+    let env: Vec<f32> = Vec.filled(n / 4, 0.0f32)
+    let env2: Vec<f32> = Vec.filled(n / sharp_by, 0.0f32)
+    let highs: Vec<f32> = Vec.filled(n / slow_by, 0.0f32)
+    let spindles: Vec<f32> = Vec.filled(n / slow_by, 0.0f32)
+    let xr: Vec<f32> = Vec.filled(n / 2 + 1, 0.0f32)
+    let xi: Vec<f32> = Vec.filled(n / 2 + 1, 0.0f32)
+    let minutes = out.seconds / 60.0
+    let at = 4 * COUNT + (COUNT * (COUNT - 1)) / 2 - COUNT
+
+    let g: u64 = 0
+    while g < c {
+        // Two lines travel as the two halves of one complex signal.
+        let two = g + 1 < c
+        lay_line(x[who[g] * given..who[g] * given + whole], means[who[g]], common, mut big.re.items.slice_mut(0, whole))
+        if two { lay_line(x[who[g + 1] * given..who[g + 1] * given + whole], means[who[g + 1]], common, mut big.im.items.slice_mut(0, whole)) } else { for v in mut big.im { v = 0.0f32 } }
+        if by == 1 { keep(big, mut signal, g, two) }
+        big.go(false)
+        if by > 1 {
+            // Only the frequencies that the lower rate can hold.
+            let scale = (1.0 / whole.to_f64()).to_f32()
+            let up = n / 2
+            for k in 0..up {
+                b.re[k] = big.re[k] * scale
+                b.im[k] = big.im[k] * scale
+                b.re[n - 1 - k] = big.re[whole - 1 - k] * scale
+                b.im[n - 1 - k] = big.im[whole - 1 - k] * scale
+            }
+            // Half of the lower rate itself belongs to neither side.
+            b.re[up] = 0.0f32
+            b.im[up] = 0.0f32
+            b.go(true)
+            keep(b, mut signal, g, two)
+        }
+        for part in 0..2u64 {
+            if part == 1 && !two { break }
+            // Tell the two lines apart.
+            split(big, part == 1, mut xr.items.slice_mut(0, n / 2), mut xi.items.slice_mut(0, n / 2))
+            let to = who[g + part] * names + at + 8
+            if sharp_there {
+                if sharp_by == 4 {
+                    take(xr, xi, sharp, mut quarter)
+                    envelope(quarter, mut env2.items.slice_mut(0, n / 4))
+                } else {
+                    take(xr, xi, sharp, mut sharply)
+                    envelope(sharply, mut env2.items.slice_mut(0, n / 2))
+                }
+                let apart = (0.1 * fs / sharp_by.to_f64()).to_u64()
+                let m = usual(env2, mut room)
+                let found = events(env2, m, 6.0, apart)
+                out.each[to] = found.len().to_f64() / minutes
+                out.each[to + 1] = events(env2, m, 10.0, apart).len().to_f64() / minutes
+                for e in found { spikes.push(e) }
+            }
+            if there[6] {
+                take(xr, xi, ripple, mut quarter)
+                envelope(quarter, mut env.items.slice_mut(0, n / 4))
+                out.each[to + 2] = events(env, usual(env, mut room), 5.0, (fs / 40.0).to_u64()).len().to_f64() / minutes
+            }
+            if there[5] {
+                take(xr, xi, high, mut quarter)
+                envelope(quarter, mut env.items.slice_mut(0, n / 4))
+                for v in mut env { v = v.sqrt() }
+                thin(env, mut highs.items.slice_mut(0, n / slow_by))
+            }
+            take(xr, xi, spindle, mut slow)
+            envelope(slow, mut spindles.items.slice_mut(0, n / slow_by))
+            out.each[to + 3] = events(spindles, usual(spindles, mut room), 3.0, (0.5 * fs / slow_by.to_f64()).to_u64()).len().to_f64() / minutes
+            for v in mut spindles { v = v.sqrt() }
+            for i in 0..3u64 {
+                take(xr, xi, waves[i], mut slow)
+                if there[5] { out.each[to + 4 + (if i == 2 { 3 } else { i })] = follows(highs, slow) }
+                if i == 2 { out.each[to + 6] = follows(spindles, slow) }
+            }
+        }
+        g += 2
+    }
+
+    // Segments, sixteen at a time: eight neighbours as one half of the complex signals, the next eight as the other.
+    let power: Vec<f32> = Vec.filled(kept * wide, 0.0f32)
+    let own: Vec<f32> = Vec.filled(bins * WIDE, 0.0f32)
+    let turn: Vec<f64> = [(std.f64.TAU * i.to_f64() / long.to_f64()).cos() for i in 0..long]
+    let from_line = (3.0 / step - 0.000001).ceil().to_u64()
+    let to_line = (45.0 / step + 0.000001).floor().to_u64() + 1
+    for k in 0..c {
+        let y = signal[k * n..k * n + n]
+        let to = who[k] * names
+        let mean: Vec<f64> = Vec.filled(bins, 0.0)
+        let s: u64 = 0
+        while s < wide {
+            for v in mut small.re { v = 0.0f32 }
+            for v in mut small.im { v = 0.0f32 }
+            for q in 0..2 * WIDE {
+                if s + q >= segs { break }
+                let one = y[(s + q) * hop..(s + q) * hop + long]
+                if q < WIDE { lay_segment(one, window, q, mut small.re.items.slice_mut(0, long * WIDE)) } else { lay_segment(one, window, q - WIDE, mut small.im.items.slice_mut(0, long * WIDE)) }
+            }
+            small.go(false)
+            for part in 0..2u64 {
+                let place = s + part * WIDE
+                unfold(small, part == 1, kept, wide, place, mut tr.items.slice_mut(k * field, (k + 1) * field), mut ti.items.slice_mut(k * field, (k + 1) * field), mut power.items.slice_mut(0, kept * wide), mut own.items.slice_mut(0, bins * WIDE))
+                // Each segment counts the same, however strong it is.
+                share_out(own, mut mean)
+            }
+            s += 2 * WIDE
+        }
+        // Rhythms.
+        for b in 0..COUNT {
+            if !there[b] { continue }
+            let (lo, hi) = edges[b]
+            let line: Vec<f64> = Vec.filled(segs, 0.0)
+            for i in lo..hi {
+                for q in 0..segs { line[q] += power[i * wide + q].to_f64() }
+            }
+            for v in mut line { v = (v / (hi - lo).to_f64() * 2.0 / (energy * fs) + 0.000000000001).ln() }
+            let sum = 0.0
+            for v in line { sum += v }
+            let m = sum / segs.to_f64()
+            let squares = 0.0
+            for v in line { squares += (v - m) * (v - m) }
+            room.clear()
+            for v in line { room.push(v.to_f32()) }
+            out.each[to + b] = LN_TO_DB * middle(mut room.items.slice_mut(0, segs))
+            out.each[to + COUNT + b] = LN_TO_DB * (squares / segs.to_f64()).sqrt()
+            let length = squares.sqrt() + 0.000000001
+            let persist = 0.0
+            for q in 0..segs {
+                course[(k * COUNT + b) * segs + q] = ((line[q] - m) / length).to_f32()
+                if q > 0 { persist += (line[q] - m) * (line[q - 1] - m) }
+            }
+            out.each[to + 2 * COUNT + b] = persist / (length * length)
+        }
+        let p = to + 3 * COUNT
+        for i in 0..COUNT {
+            for j in i + 1..COUNT {
+                if there[i] && there[j] { out.each[p] = along(course[(k * COUNT + i) * segs..(k * COUNT + i + 1) * segs], course[(k * COUNT + j) * segs..(k * COUNT + j + 1) * segs]) }
+                p += 1
+            }
+        }
+        // How steeply power falls with frequency: a line through both logarithms, from 3 to 45 Hz.
+        if to_line <= kept {
+            let sx = 0.0
+            let sy = 0.0
+            let sxx = 0.0
+            let sxy = 0.0
+            for i in from_line..to_line {
+                room.clear()
+                for q in 0..segs { room.push(power[i * wide + q]) }
+                let vx = (i.to_f64() * step).ln()
+                let vy = (middle(mut room.items.slice_mut(0, segs)) + 0.000000001).ln()
+                sx += vx
+                sy += vy
+                sxx += vx * vx
+                sxy += vx * vy
+            }
+            let many = (to_line - from_line).to_f64()
+            out.each[to + at] = 0.0 - (many * sxy - sx * sy) / (many * sxx - sx * sx)
+        }
+        out.each[to + at + 1] = memory(mean, turn, long / 4) * 1000.0 / fs
+        // The course of the voltage itself.
+        out.each[to + at + 2] = path(y) * fs / (n - 1).to_f64()
+        let (_, squares) = total(y, 0.0f32)
+        let sd = (squares / n.to_f64()).sqrt() + 0.000000001
+        let (third, fourth) = powers_of(y, (1.0 / sd).to_f32())
+        out.each[to + at + 3] = third / n.to_f64()
+        out.each[to + at + 4] = fourth / n.to_f64()
+        room.clear()
+        for i in 0..n / 2 { room.push(y[2 * i] / sd.to_f32()) }
+        out.each[to + at + 5] = lopsided(room, std.num.max((fs / 32.0).round_ties_even().to_u64(), 1))
+        out.each[to + at + 6] = disorder(room, std.num.max((fs / 256.0).round_ties_even().to_u64(), 1))
+        out.each[to + at + 7] = disorder(room, std.num.max((fs / 64.0).round_ties_even().to_u64(), 1))
+    }
+    if c < 2 { return out }
+
+    // Between the lines. Every moment and frequency counts the same, so the lines' mean size there is divided out.
+    let sum: Vec<f32> = Vec.filled(field, 0.0f32)
+    for k in 0..c { add_size(tr[k * field..(k + 1) * field], ti[k * field..(k + 1) * field], mut sum.items.slice_mut(0, field)) }
+    for v in mut sum { v = c.to_f32() / (v + 0.000000001f32) }
+    for k in 0..c {
+        scaled_by(sum, mut tr.items.slice_mut(k * field, (k + 1) * field))
+        scaled_by(sum, mut ti.items.slice_mut(k * field, (k + 1) * field))
+    }
+    let place: Vec<(u64, u64, u64)> = []
+    for i in 0..c {
+        for j in i + 1..c {
+            let a = who[i]
+            place.push((i, j, a * lines - a * (a + 1) / 2 + who[j] - a - 1))
+        }
+    }
+    for b in 0..COUNT {
+        if !there[b] { continue }
+        let v: Vec<f64> = [along(course[(i * COUNT + b) * segs..(i * COUNT + b + 1) * segs], course[(j * COUNT + b) * segs..(j * COUNT + b + 1) * segs]) for (i, j, _) in place]
+        for q in 0..place.len() { out.pairs[b * all_pairs + place[q].2] = v[q] }
+        let (m, sd, own) = summary(v, c)
+        let to = b * 7
+        out.shared[to] = m
+        out.shared[to + 1] = sd
+        out.shared[to + 2] = own
+        let (lo, hi) = edges[b]
+        let sizes: Vec<f64> = Vec.filled(c, 0.0)
+        let re: Vec<f64> = Vec.filled(place.len(), 0.0)
+        let im: Vec<f64> = Vec.filled(place.len(), 0.0)
+        let a = lo * wide
+        while a < hi * wide {
+            let z = std.num.min(a + AT_A_TIME, hi * wide)
+            for k in 0..c { sizes[k] += along(tr[k * field + a..k * field + z], tr[k * field + a..k * field + z]) + along(ti[k * field + a..k * field + z], ti[k * field + a..k * field + z]) }
+            for q in 0..place.len() {
+                let (i, j, _) = place[q]
+                let (r, s) = cross(tr[i * field + a..i * field + z], ti[i * field + a..i * field + z], tr[j * field + a..j * field + z], ti[j * field + a..j * field + z])
+                re[q] += r
+                im[q] += s
+            }
+            a = z
+        }
+        let lagged = 0.0
+        for q in 0..place.len() {
+            let (i, j, to) = place[q]
+            let size = (sizes[i] * sizes[j]).sqrt() + 0.000000001
+            v[q] = (re[q] * re[q] + im[q] * im[q]).sqrt() / size
+            lagged += im[q].abs() / size
+            out.pairs[(COUNT + b) * all_pairs + to] = v[q]
+        }
+        let (m, sd, own) = summary(v, c)
+        out.shared[to + 3] = m
+        out.shared[to + 4] = sd
+        out.shared[to + 5] = lagged / v.len().to_f64()
+        out.shared[to + 6] = own
+    }
+    let v: Vec<f64> = Vec.filled(place.len(), 0.0)
+    let long2: Vec<f64> = Vec.filled(c, 0.0)
+    let a: u64 = 0
+    while a < n {
+        let z = std.num.min(a + AT_A_TIME, n)
+        for k in 0..c { long2[k] += along(signal[k * n + a..k * n + z], signal[k * n + a..k * n + z]) }
+        for q in 0..place.len() {
+            let (i, j, _) = place[q]
+            v[q] += along(signal[i * n + a..i * n + z], signal[j * n + a..j * n + z])
+        }
+        a = z
+    }
+    let size = 0.0
+    for q in 0..place.len() {
+        let (i, j, to) = place[q]
+        v[q] /= (long2[i] * long2[j]).sqrt() + 0.000000001
+        size += v[q].abs()
+        out.pairs[2 * COUNT * all_pairs + to] = v[q]
+    }
+    let (m, sd, own) = summary(v, c)
+    let to = 7 * COUNT
+    out.shared[to] = m
+    out.shared[to + 1] = size / v.len().to_f64()
+    out.shared[to + 2] = sd
+    out.shared[to + 3] = own
+    // Spikes less than 50 ms apart are one moment, and the more lines it reaches the wider it spreads.
+    spikes.sort()
+    let moments: Vec<u64> = []
+    for i in 0..spikes.len() {
+        if i == 0 || (spikes[i] - spikes[i - 1]).to_f64() > 0.05 * fs / sharp_by.to_f64() { moments.push(0) }
+        moments[moments.len() - 1] += 1
+    }
+    let most: u64 = 0
+    let several: u64 = 0
+    for m in moments {
+        most = std.num.max(most, m)
+        if m > 1 { several += 1 }
+    }
+    let many = std.num.max(moments.len(), 1).to_f64()
+    if !sharp_there { return out }
+    out.shared[to + 4] = moments.len().to_f64() / minutes
+    out.shared[to + 5] = spikes.len().to_f64() / many / c.to_f64()
+    out.shared[to + 6] = most.to_f64() / c.to_f64()
+    out.shared[to + 7] = several.to_f64() / many
+    out
+}
+
+/// Samples after which the autocorrelation has fallen to a half, at most `most`. The mean of the segments'
+/// autocorrelations is the transform of their mean spectrum.
+@overflow(wrap)
+priv fn memory(mean: Vec<f64>, turn: Vec<f64>, most: u64) -> f64 {
+    let n = turn.len()
+    let zero = 0.0
+    for v in mean { zero += v }
+    if !(zero > 0.0) { return std.f64.NAN }
+    let before = 1.0
+    for lag in 1..most {
+        let sum = 0.0
+        let at: u64 = 0
+        for v in mean {
+            sum += v * turn[at]
+            at += lag
+            if at >= n { at -= n }
+        }
+        let now = sum / zero
+        if now < 0.5 { return (lag - 1).to_f64() + (before - 0.5) / (before - now + 0.000000001) }
+        before = now
+    }
+    most.to_f64()
+}
+
+/// Copy the two lines of a complex signal out.
+priv fn keep(w: Long, mut signal: Vec<f32>, g: u64, two: bool) {
+    let n = w.n
+    let _ = std.slice.copy_from(mut signal.items.slice_mut(g * n, (g + 1) * n), w.re)
+    if two { let _ = std.slice.copy_from(mut signal.items.slice_mut((g + 1) * n, (g + 2) * n), w.im) }
+}
+
+/// The spectrum of the first or the second of the two lines in a complex signal.
+@overflow(wrap)
+priv fn split(w: Long, second: bool, mut xr: [f32], mut xi: [f32]) {
+    for i in 0..xr.len() {
+        let b = if i == 0 { 0 } else { w.n - i }
+        if second {
+            xr[i] = (w.im[i] + w.im[b]) * 0.5f32
+            xi[i] = (w.re[b] - w.re[i]) * 0.5f32
+        } else {
+            xr[i] = (w.re[i] + w.re[b]) * 0.5f32
+            xi[i] = (w.im[i] - w.im[b]) * 0.5f32
+        }
+    }
+}
+
+/// Every fourth sample, as the mean of the time around it.
+@overflow(wrap)
+priv fn thin(x: [f32], mut to: [f32]) {
+    let n = x.len()
+    // Fast bands are only there when the slow ones are kept at a quarter of their rate.
+    if n != 4 * to.len() { return }
+    for i in 0..to.len() {
+        let k = i * 4
+        to[i] = ((x[(k + n - 2) % n] + x[k + 2]) * 0.5f32 + x[(k + n - 1) % n] + x[k] + x[k + 1]) * 0.25f32
+    }
+}
+
+/// Sum of a row less a constant, and of the squares. Sums of 32 bits are kept short, or they lose what is small.
+@overflow(wrap)
+priv fn total(x: [f32], less: f32) -> (f64, f64) {
+    let one = 0.0
+    let two = 0.0
+    let c = std.simd.f32x8.splat(less)
+    let i: u64 = 0
+    while i < x.len() {
+        let to = std.num.min(i + 1024, x.len())
+        let s = std.simd.f32x8.splat(0.0f32)
+        let q = s
+        while i + WIDE <= to {
+            let v = load(x, i) - c
+            s = s + v
+            q = q + v * v
+            i += WIDE
+        }
+        one += std.simd.f32x8.reduce_add(s).to_f64()
+        two += std.simd.f32x8.reduce_add(q).to_f64()
+        while i < to {
+            let v = (x[i] - less).to_f64()
+            one += v
+            two += v * v
+            i += 1
+        }
+    }
+    (one, two)
+}
+
+/// How many samples are the same as the one before.
+@overflow(wrap)
+priv fn repeats(x: [f32]) -> u64 {
+    let n: u64 = 0
+    let i: u64 = 0
+    while i + WIDE < x.len() {
+        n += std.simd.boolx8.bitmask(load(x, i) == load(x, i + 1)).popcount().to_u64()
+        i += WIDE
+    }
+    n
+}
+
+/// Length of the way up and down.
+@overflow(wrap)
+priv fn path(x: [f32]) -> f64 {
+    let sum = 0.0
+    let i: u64 = 0
+    while i + 1 < x.len() {
+        let to = std.num.min(i + 1024, x.len() - 1)
+        let s = std.simd.f32x8.splat(0.0f32)
+        while i + WIDE <= to {
+            s = s + std.simd.f32x8.abs(load(x, i + 1) - load(x, i))
+            i += WIDE
+        }
+        sum += std.simd.f32x8.reduce_add(s).to_f64()
+        while i < to {
+            sum += (x[i + 1] - x[i]).abs().to_f64()
+            i += 1
+        }
+    }
+    sum
+}
+
+/// Sums of the third and fourth powers of a row times a constant.
+@overflow(wrap)
+priv fn powers_of(x: [f32], by: f32) -> (f64, f64) {
+    let three = 0.0
+    let four = 0.0
+    let c = std.simd.f32x8.splat(by)
+    let i: u64 = 0
+    while i + WIDE <= x.len() {
+        let to = std.num.min(i + 1024, x.len())
+        let s = std.simd.f32x8.splat(0.0f32)
+        let q = s
+        while i + WIDE <= to {
+            let v = load(x, i) * c
+            let two = v * v
+            s = s + two * v
+            q = q + two * two
+            i += WIDE
+        }
+        three += std.simd.f32x8.reduce_add(s).to_f64()
+        four += std.simd.f32x8.reduce_add(q).to_f64()
+    }
+    (three, four)
+}
+
+@overflow(wrap)
+priv fn mix(x: [f32], less: f32, share: f32, mut to: [f32]) {
+    let i: u64 = 0
+    while i + WIDE <= x.len() {
+        std.simd.f32x8.store_slice(load(to, i) + (load(x, i) - std.simd.f32x8.splat(less)) * std.simd.f32x8.splat(share), mut to, i)
+        i += WIDE
+    }
+    while i < x.len() {
+        to[i] += (x[i] - less) * share
+        i += 1
+    }
+}
+
+@overflow(wrap)
+priv fn scaled_by(by: [f32], mut to: [f32]) {
+    let i: u64 = 0
+    while i + WIDE <= by.len() {
+        std.simd.f32x8.store_slice(load(to, i) * load(by, i), mut to, i)
+        i += WIDE
+    }
+}
+
+@overflow(wrap)
+priv fn add_size(re: [f32], im: [f32], mut to: [f32]) {
+    let i: u64 = 0
+    while i + WIDE <= re.len() {
+        std.simd.f32x8.store_slice(load(to, i) + std.simd.f32x8.sqrt(load(re, i) * load(re, i) + load(im, i) * load(im, i)), mut to, i)
+        i += WIDE
+    }
+}
+
+@overflow(wrap)
+priv fn lay_line(x: [f32], less: f32, common: [f32], mut to: [f32]) {
+    for i in 0..x.len() { to[i] = x[i] - less - common[i] }
+}
+
+@overflow(wrap)
+priv fn lay_segment(x: [f32], window: [f32], lane: u64, mut to: [f32]) {
+    let at = lane
+    for i in 0..x.len() {
+        to[at] = x[i] * window[i]
+        at += WIDE
+    }
+}
+
+/// The spectra of eight segments out of their transform: the first `kept` frequencies go to the places from `place` on in
+/// rows of `wide` segments, and the power of all of them to `own`.
+@overflow(wrap)
+priv fn unfold(w: Wave, second: bool, kept: u64, wide: u64, place: u64, mut re: [f32], mut im: [f32], mut power: [f32], mut own: [f32]) {
+    let half = std.simd.f32x8.splat(0.5f32)
+    let two = std.simd.f32x8.splat(2.0f32)
+    for i in 0..w.n / 2 + 1 {
+        let b = (if i == 0 { 0 } else { w.n - i }) * WIDE
+        let ar = load(w.re, i * WIDE)
+        let ai = load(w.im, i * WIDE)
+        let br = load(w.re, b)
+        let bi = load(w.im, b)
+        let r = (if second { ai + bi } else { ar + br }) * half
+        let m = (if second { br - ar } else { ai - bi }) * half
+        let p = r * r + m * m
+        // Frequencies below 0 mirror those above, so all but the two ends count twice.
+        std.simd.f32x8.store_slice(if i == 0 || i == w.n / 2 { p } else { p * two }, mut own, i * WIDE)
+        if i < kept {
+            let to = i * wide + place
+            std.simd.f32x8.store_slice(r, mut re, to)
+            std.simd.f32x8.store_slice(m, mut im, to)
+            std.simd.f32x8.store_slice(p, mut power, to)
+        }
+    }
+}
+
+/// Add eight spectra to their mean, each divided by its own sum.
+@overflow(wrap)
+priv fn share_out(own: [f32], mut mean: Vec<f64>) {
+    let sum = std.simd.f32x8.splat(0.0f32)
+    for i in 0..mean.len() { sum = sum + load(own, i * WIDE) }
+    let one = std.simd.f32x8.splat(1.0f32) / (sum + std.simd.f32x8.splat(0.000000001f32))
+    for i in 0..mean.len() { mean[i] += std.simd.f32x8.reduce_add(load(own, i * WIDE) * one).to_f64() }
+}

@@ -1,0 +1,59 @@
+namespace bleeg
+
+@overflow(wrap)
+priv fn next_noise(state: u32) -> u32 { state * 1664525 + 1013904223 }
+
+priv fn place_of(name: str) -> u64 {
+    let all = measure_names()
+    for i in 0..all.len() { if all[i] == name { return i } }
+    all.len()
+}
+
+// Lines of noise that stays the same from run to run, each with a rhythm of its own strength at 10 Hz.
+priv fn noisy(lines: u64, n: u64, rate: f64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(lines * n)
+    let state: u32 = 1
+    for l in 0..lines {
+        let slow = 0.0f64
+        for i in 0..n {
+            state = next_noise(state)
+            slow = 0.95f64 * slow + (state >> 8).to_f64() / 8388608.0 - 1.0
+            out.push((10.0f64 * slow + 20.0f64 * l.to_f64() * (std.f64.TAU * 10.0 * i.to_f64() / rate).sin()).to_f32())
+        }
+    }
+    out
+}
+
+priv fn told(x: [f32], lines: u64, rate: f64) -> Measures {
+    measure(x, lines, rate, 50.0, false) catch { _ => Measures { each: [], shared: [], pairs: [], used: [], seconds: 0.0 } }
+}
+
+test "measures: a stronger rhythm shows in its own band" {
+    let m = told(noisy(3, 5120, 256.0), 3, 256.0)
+    let names = measure_names()
+    assert m.each.len() == 3 * names.len() && m.shared.len() == shared_names().len() && m.pairs.len() == 3 * pair_names().len()
+    let alpha = place_of("alpha_db")
+    let gamma = place_of("gamma_db")
+    assert m.each[names.len() + alpha] > m.each[alpha] + 3.0
+    // Twice the size is 6 dB.
+    assert (m.each[2 * names.len() + alpha] - m.each[names.len() + alpha] - 6.0).abs() < 1.0
+    assert (m.each[2 * names.len() + gamma] - m.each[gamma]).abs() < 1.5
+    assert m.seconds == 20.0
+}
+
+test "measures: flat lines, broken numbers and odd sizes" {
+    let x = noisy(3, 5120, 256.0)
+    for i in 5120..10240 { x[i] = 7.0f32 }
+    let m = told(x, 3, 256.0)
+    assert m.used[0] && !m.used[1] && m.used[2]
+    assert m.each[measure_names().len()].is_nan()
+    // Pairs are 0-1, 0-2 and 1-2.
+    let last = 3 * (pair_names().len() - 1)
+    assert m.pairs[last].is_nan() && !m.pairs[last + 1].is_nan() && m.pairs[last + 2].is_nan()
+    for i in 0..x.len() { x[i] = std.f32.NAN }
+    assert !told(x, 3, 256.0).used.any({ u => u })
+    assert told(x, 3, 60.0).used.len() == 0
+    assert told(x, 7, 256.0).used.len() == 0
+    assert told([], 1, 256.0).used.len() == 0
+    assert told(x, 0, 256.0).used.len() == 0
+}

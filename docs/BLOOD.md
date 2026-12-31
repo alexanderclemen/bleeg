@@ -18,6 +18,7 @@ each function are the reference.
 | `fif.blood`, `ctf.blood`, `meg.blood` | MEG: headers and places of the samples in FIF files and CTF folders, trigger codes, projections |
 | `epochs.blood` | epochs and their mean: `plan_epochs`, `epochs`, `Mean`, `window_means` |
 | `stats.blood`, `effect.blood`, `anova.blood` | `t_test`, `fdr`, `cluster_test`; `effects`; `anova`, `anova_clusters` |
+| `measures.blood` | many measures of a long recording at once: `measure`, `measure_names` |
 | `ica.blood` | independent components: `ica` |
 | `places.blood`, `topography.blood` | electrode places, `neighbours`, and maps of the head: `topography` |
 | `picture.blood` | a page as SVG: `Recording.svg` |

@@ -10,6 +10,7 @@ The work is done by the same WebAssembly engine that the JavaScript library uses
 from ._epochs import Average, Dropped, Epochs, Event, Trials
 from ._errors import EegError
 from ._ica import Ica, Likeness
+from ._measures import Measures, measures
 from ._places import neighbours, place, topography
 from ._recording import (
     Channel,
@@ -54,6 +55,7 @@ __all__ = [
     "Event",
     "Ica",
     "Likeness",
+    "Measures",
     "Note",
     "Pause",
     "Projection",
@@ -67,6 +69,7 @@ __all__ = [
     "cluster_test",
     "effect_size",
     "fdr",
+    "measures",
     "neighbours",
     "open",
     "open_sample",
