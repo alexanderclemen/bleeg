@@ -1,7 +1,7 @@
 # bleeg next to MNE and other readers
 
-Measured on 30 December 2026 with bleeg 0.1.0, MNE 1.13.2, pyedflib 0.1.42 and edfio 0.4.18 (Python 3.13, NumPy 2.6, SciPy 1.18) on a Linux
-machine with four cores of a 2.1 GHz Xeon.
+Measured on 30 December 2026, the speed on 31 December, with bleeg 0.1.0, MNE 1.13.2, pyedflib 0.1.42 and edfio 0.4.18 (Python 3.13, NumPy 2.6, SciPy 1.18) on a Linux
+machine with four cores of a Xeon at 2.1 GHz, for the speed 2.3 GHz.
 
 ## Same numbers
 
@@ -88,36 +88,40 @@ Milliseconds, the median of seven runs with the file in the disk cache:
 | | bleeg | MNE | pyedflib | edfio |
 |---|---:|---:|---:|---:|
 | **One hour, 23 channels, 256 Hz** | | | | |
-| ten seconds from the middle | 0.9 | 4.2 | 3.2 | 1.1 |
-| the whole recording | 131 | 212 | 1141 | 126 |
-| the whole recording, filtered | 460 | 1095 | | |
-| the whole recording, power spectra | 619 | 1497 | | |
-| start, filter ten seconds, save CSV | 18 | 2320 | | |
-| start, power spectra of the hour, save CSV | 514 | 3305 | | |
+| ten seconds from the middle | 0.4 | 1.7 | 1.8 | 0.5 |
+| the whole recording | 68 | 89 | 644 | 69 |
+| the whole recording, filtered | 197 | 663 | | |
+| the whole recording, power spectra | 205 | 637 | | |
+| ICA, 23 channels | 258 (109 rounds) | 2168 (74 rounds) | | |
+| start, filter ten seconds, save CSV | 7.6 | 826 | | |
+| start, power spectra of the hour, save CSV | 77 | 1376 | | |
+| start, ICA, save CSV | 321 | 3190 | | |
 | **Two minutes, 64 channels, 160 Hz** | | | | |
-| ten seconds from the middle | 1.1 | 10 | 6.9 | 2.2 |
-| the whole recording | 4.5 | 18 | 70 | 9.9 |
-| the whole recording, filtered | 16 | 86 | | |
-| the whole recording, power spectra | 34 | 90 | | |
-| load, filter, two averages of 15 epochs in all | 18 | 112 | | |
-| cluster test, 15 epochs, 1000 orders | 97 | 1740 | | |
-| ICA, 64 components | 2332 (156 rounds) | 2770 (136 rounds) | | |
-| start, filter ten seconds, save CSV | 21 | 1533 | | |
-| start, two averages, save CSV | 27 | 1582 | | |
-| start, ICA, save CSV | 2742 | 4769 | | |
+| ten seconds from the middle | 0.7 | 4.5 | 3.9 | 1.0 |
+| the whole recording | 1.8 | 6.9 | 40 | 3.2 |
+| the whole recording, filtered | 6.6 | 43 | | |
+| the whole recording, power spectra | 9.8 | 38 | | |
+| load, filter, two averages of 15 epochs in all | 7.2 | 52 | | |
+| cluster test, 15 epochs, 1000 orders | 48 | 609 | | |
+| ICA, 64 channels | 495 (156 rounds) | 1353 (136 rounds) | | |
+| start, filter ten seconds, save CSV | 12 | 828 | | |
+| start, two averages, save CSV | 14 | 855 | | |
+| start, ICA, save CSV | 580 | 2157 | | |
 
 What that means (single jobs vary by 10 to 60 % between runs, so take the ratios roughly):
 
-- **Filtering and power spectra take a bit less than half of MNE's time** on the hour. MNE's own default, a long FIR filter, takes 972 ms for the hour, about
-  as long as its Butterworth filter here.
-- **Loading a long recording is not a strength.** edfio is as fast or faster, and the lead over MNE is small and uncertain.
-- **Averages take about a sixth and the cluster test about an eighteenth of MNE's time.**
-- **ICA is about equal.** Both start at random and need different numbers of rounds, so another seed can turn the order round.
-- **Starting is where most of the difference is.** MNE spends one to two seconds on being loaded. Inside a running notebook that is gone.
+- **Filtering and power spectra take about a third of MNE's time** on the hour. MNE's own default, a long FIR filter, takes 413 ms for the hour,
+  about twice as long as bleeg's Butterworth filter.
+- **Loading a long recording is not a strength.** edfio is as fast, and the lead over MNE is small and uncertain.
+- **Averages take about a seventh and the cluster test about a thirteenth of MNE's time.**
+- **ICA takes about a third of MNE's time on 64 channels and an eighth on 23.** It uses all four cores; the rest of the library in this table uses one. Both start at random and need
+  different numbers of rounds, so another seed changes the ratio.
+- **The command line uses all cores** for spectra, bands, rhythms, time-frequency maps, connections, sleep, ICA, `repair`, `measures` and CSV. Results don't depend on how many there are.
+- **Starting is where most of the difference is.** MNE spends most of a second or more on being loaded. Inside a running notebook that is gone.
 - **Many contacts at a high rate** (30 seconds of 192 made-up channels at 2048 Hz, measured apart from the table): the average reference, a band-pass and three notches take 0.4 s, and 1.1 s
   or more with MNE's default filters. High gamma in eight parts takes 1.4 s, and 5.3 s with MNE's filters and Hilbert transforms.
 
-Not measured: several threads in bleeg (it has none), graphics cards, and the browser itself.
+Not measured: graphics cards, and the browser itself, where bleeg uses one core.
 
 A third file, a [22-hour sleep recording](https://physionet.org/content/sleep-edfx/1.0.0/), isn't in the table: its channels have different sample rates.
 MNE brings them all to the highest one and bleeg keeps them as they are, so the two do different work.
@@ -217,7 +221,7 @@ maps before you remove anything. Only blinks and heartbeats are proposed. The fi
 other scanners. Nothing in MEG can be written or de-identified. The projections in the file are the only way here to take out noise from outside. Maxwell filtering (SSS, tSSS) isn't there, and neither is
 moving the head to one place. A recording made with MaxShield can't be trusted without that filter, and bleeg says so: run MaxFilter or `mne.preprocessing.maxwell_filter` first and open what it
 writes. CTF signals keep the noise compensation with which they were stored. In a head map, the two gradiometers at one place become one strength without a sign.
-ICA of 102 magnetometers over eight minutes at 1100 Hz took five minutes and ended before it had settled. With `components` at 30 it settled in 50 seconds and found the heartbeat as well.
+ICA of 102 magnetometers over eight minutes at 1100 Hz took five minutes on one core and ended before it had settled. With `components` at 30 it settled in 50 seconds and found the heartbeat as well.
 
 **BrainVision.** Text data, big-endian and UINT_16 samples are refused, and so are frequency data. Electrode positions and impedances aren't read. A break without dates, or with dates that contradict the samples, has an unknown length, and no time of day
 is shown after it. Cleaned or de-identified copies can only be written of EDF and BDF.

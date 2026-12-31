@@ -2,7 +2,7 @@
 
 ## The package
 
-The library is the package `bleeg` in `core/`. It asks for no capabilities: it can't touch files, the network or the clock. The comments above
+The library is the package `bleeg` in `core/`. It asks for no capabilities: it can't touch files, the network or the clock. `ica` needs `std.tasks.Tasks`, through which the caller decides about processors. The comments above
 each function are the reference.
 
 | File in `core/src` | |
@@ -255,7 +255,7 @@ curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/
 export PATH="$HOME/.blood/bin:$PATH"
 
 sh build.sh                                  # js/dist: the package for browsers and Node, and eeg-viewer.html; cli/dist: the command line to download
-blood build cli -o build/bleeg            # the command line
+blood build terminal -o build/bleeg       # the command line
 ```
 
 Blood is early pre-alpha and changes a lot, so other versions may refuse this source. The files in `js/dist` and `cli/dist` work without it.

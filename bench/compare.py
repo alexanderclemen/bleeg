@@ -1,7 +1,7 @@
 """Time the same jobs in bleeg and in Python's EEG readers.
 
     pip install mne pyedflib edfio scikit-learn python-picard
-    blood build bench -o build/bench && blood build cli -o build/bleeg
+    blood build bench -o build/bench && blood build terminal -o build/bleeg
     python3 bench/compare.py LOW HIGH FILE...        results as JSON lines
     python3 bench/compare.py LOW HIGH --jobs ica,average FILE...
 
@@ -20,7 +20,7 @@ and from samples in memory, filtered already, to the result:
 `spectrum`, `ica` and later jobs need channels of one rate, `average` and `clusters` the annotations T1 and T2 (eegmmidb). For the
 last four the answers are compared too, except for ica (see tests/compare_ica.py).
 Every number is the median of 21 runs, seven in each of three warm processes (for ica one process, and three runs in Python), after a
-first run in each that doesn't count, with the file in the disk cache. Programs take turns, process by process, use one thread unless their libraries decide otherwise, and start up outside the clock. `start` times whole processes instead:
+first run in each that doesn't count, with the file in the disk cache. Programs take turns, process by process, use one thread unless their libraries decide otherwise (and bleeg for ica, which takes all processors), and start up outside the clock. `start` times whole processes instead:
 from the command to ten filtered seconds in a CSV file, and `start spectrum`, `start average` and `start ica` to a table of the result.
 """
 import json, os, resource, statistics, subprocess, sys, tempfile, time
