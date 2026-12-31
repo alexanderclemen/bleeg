@@ -166,17 +166,18 @@ export function spread(maps, lines, { groups, start, limit, marks, xlabel, title
 }
 
 /**
- * A page with one head that moves through time by itself or by a bar. `frames` has a map of the head (SVG) for every second from `start` on, all of one scale,
- * and `means` a value from -1 to 1 for each, which colours the bar. `long` is the length of the seizure.
+ * A page with one head that moves through time by itself or by a bar, and a list to choose from. Each of `people` is { name, long, rows }: `rows` holds the values
+ * of all `places` second by second from `start` on, 0 being the marked start and `long` the end. `frame` is any map of theirs. bleeg itself draws the maps, in the page.
  */
-export function moving(frames, { means, start, long, limit, title, note, search }) {
-  const parts = frames.map(svg => { const s = dark(svg).replace(/<title>.*?<\/title>/g, ''), a = s.indexOf('<g stroke="#1b1e23"'), b = s.indexOf('</g>', a) + 4; return { ground: s.slice(0, a).match(/<circle[^>]*\/>\s*$/)[0].trim(), inside: s.slice(a, b), before: s.slice(0, a).replace(/<circle[^>]*\/>\s*$/, '').replace(/<rect width="100%"[^>]*\/>/, ''), after: s.slice(b) }; });
-  const [w, h] = frames[0].match(/width="([\d.]+)" height="([\d.]+)"/).slice(1).map(Number), last = start + frames.length - 1, at = t => `${+(100 * (t - start) / (last - start)).toFixed(2)}%`;
-  // The colours of every second; the coordinates as whole numbers, which is half a pixel here.
-  const maps = parts.map(p => (p.ground + p.inside).replace(/\n/g, '').replace(/(d|cx|cy|r)="([^"]*)"/g, (_, k, v) => `${k}="${v.replace(/\d+\.\d+/g, n => Math.round(n))}"`));
-  const head = parts[0].before.replace(/<svg [^>]*>/, `<svg viewBox="0 0 ${w} ${+(h * .885).toFixed(0)}" role="img" aria-label="Map of the head seen from above">`) + '<g id="map"></g>' + parts[0].after.replace(/<rect x=[\s\S]*$/, '</svg>');
-  const steps = means.map((v, i) => `${shade(v)} ${+(100 * i / (means.length - 1)).toFixed(1)}%`).join(',');
-  const scale = Array.from({ length: 9 }, (_, i) => shade(i / 4 - 1)).join(',');
+export function moving(people, { places, frame, start, limit, chosen, title, note, search }) {
+  const engine = readFileSync(new URL('../../js/dist/index.script.js', import.meta.url), 'utf8'), s = dark(frame).replace(/<title>.*?<\/title>/g, '');
+  const [w, h] = s.match(/width="([\d.]+)" height="([\d.]+)"/).slice(1).map(Number), a = s.indexOf('<circle'), b = s.indexOf('</g>', a) + 4;
+  const head = s.slice(0, a).replace(/<svg [^>]*>/, `<svg viewBox="0 0 ${w} ${Math.round(h * .885)}" role="img" aria-label="Map of the head seen from above">`).replace(/<rect width="100%"[^>]*\/>/, '') + '<g id="map"></g>' + s.slice(b).replace(/<rect x=[\s\S]*$/, '</svg>');
+  const scale = Array.from({ length: 9 }, (_, i) => shade(i / 4 - 1)).join(','), longest = Math.max(...people.map(p => p.rows.length));
+  const data = people.map(({ name, long, rows }) => {
+    const colours = rows.map((r, i) => `${shade(mean(r.filter(Number.isFinite)) / limit)} ${+(100 * i / (rows.length - 1)).toFixed(1)}%`).join(',');
+    return { name, long, colours: `linear-gradient(90deg,${colours})`, rows: rows.map(r => r.map(v => Math.round(10 * v) / 10)) };
+  });
   return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>${text(title)}</title>
 <meta name="claude:search" content="${text(search)}">
@@ -184,8 +185,9 @@ export function moving(frames, { means, start, long, limit, title, note, search 
 <style>
 :root{color-scheme:dark}*{box-sizing:border-box;min-width:0}
 body{margin:0;background:${PAPER};color:${INK};font:16px/1.5 ${FONT}}
-main{max-width:620px;margin:auto;padding:20px 16px 28px}
-h1{font-size:19px;line-height:1.3;font-weight:600;margin:0}
+main{max-width:1100px;margin:auto;padding:20px 16px 28px;display:grid;grid-template-columns:minmax(0,1fr);gap:28px 44px}
+@media(min-width:880px){main{grid-template-columns:minmax(0,560px) minmax(0,1fr)}}
+h1,h2{font-size:19px;line-height:1.3;font-weight:600;margin:0}h2{font-size:16px;margin-bottom:8px}
 #stage{background:${PAPER}}
 #time{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin-top:10px}
 #second{font-size:40px;line-height:1.1;font-variant-numeric:tabular-nums}
@@ -195,42 +197,67 @@ h1{font-size:19px;line-height:1.3;font-weight:600;margin:0}
 #bar{position:relative;padding:24px 0 26px}
 #bar i{position:absolute;top:4px;bottom:26px;width:2px;background:${RED}}
 #bar b{position:absolute;bottom:0;font-weight:400;font-size:13px;color:${SOFT};transform:translateX(-50%);white-space:nowrap}
-#t{appearance:none;-webkit-appearance:none;display:block;width:100%;height:28px;margin:0;border-radius:0;background:linear-gradient(90deg,${steps});cursor:grab;touch-action:pan-y}
+#t{appearance:none;-webkit-appearance:none;display:block;width:100%;height:28px;margin:0;border-radius:0;cursor:grab;touch-action:pan-y}
 #t:active{cursor:grabbing}#t:focus-visible{outline:2px solid ${INK};outline-offset:4px}
 #t::-webkit-slider-thumb{-webkit-appearance:none;width:14px;height:44px;border:2px solid ${PAPER};border-radius:7px;background:${INK}}
 #t::-moz-range-thumb{width:10px;height:40px;border:2px solid ${PAPER};border-radius:7px;background:${INK}}
 #more{display:flex;flex-wrap:wrap;align-items:center;gap:12px 24px;margin-top:12px}
-button{min-width:96px;min-height:44px;font:inherit;color:${PAPER};background:${INK};border:0;border-radius:4px;cursor:pointer}button:focus-visible{outline:2px solid ${RED};outline-offset:3px}
+button{font:inherit;border:0;border-radius:4px;cursor:pointer}button:focus-visible{outline:2px solid ${RED};outline-offset:2px}
+#play{min-width:96px;min-height:44px;color:${PAPER};background:${INK}}
 #scale{flex:1 1 220px;font-size:13px;color:${SOFT}}#scale div{height:10px;background:linear-gradient(90deg,${scale})}#scale p{display:flex;justify-content:space-between;margin:4px 0 0}
-#note{color:${SOFT};font-size:14px;margin:20px 0 0}
+#list button{display:grid;grid-template-columns:3ch 5ch minmax(0,1fr);gap:10px;align-items:center;width:100%;height:30px;padding:0 8px;text-align:right;font-size:14px;color:${SOFT};background:none}
+#list button:hover{background:#1a1a1a}#list button[aria-pressed=true]{color:${PAPER};background:${INK}}
+#list span:last-child{position:relative;display:block;height:16px}#list i{position:absolute;top:-3px;bottom:-3px;width:2px;background:${RED}}
+#note{color:${SOFT};font-size:14px;max-width:76ch;margin:0;grid-column:1/-1}
 </style></head><body><main>
-<div id="stage"><h1>${text(title)}</h1>
+<div><div id="stage"><h1>${text(title)}</h1>
 <div id="time"><span id="second"></span><span id="phase"></span></div>
 <div id="head"><span>left</span><span>right</span>${head}</div>
-<div id="bar"><i style="left:${at(0)}"></i><i style="left:${at(long)}"></i><input id="t" type="range" min="${start}" max="${last}" value="${start}" step="1" aria-label="Seconds after the marked start of the seizure"><b style="left:${at(0)}">start</b><b style="left:${at(long)}">end</b></div></div>
-<div id="more"><button id="play">Pause</button><div id="scale"><div></div><p><span>-${limit} dB</span><span>as before</span><span>+${limit} dB</span></p></div></div>
+<div id="bar"><i></i><i></i><input id="t" type="range" step="1" aria-label="Seconds after the marked start of the seizure"><b>start</b><b>end</b></div></div>
+<div id="more"><button id="play">Pause</button><div id="scale"><div></div><p><span>-${limit} dB</span><span>as before</span><span>+${limit} dB</span></p></div></div></div>
+<div><h2>Choose one of ${people.length} seizures</h2><div id="list"></div></div>
 <p id="note">${text(note)}</p>
-</main><script>{
-const MAPS = ${JSON.stringify(maps)};
-const START = ${start}, LONG = ${long}, $ = id => document.getElementById(id), bar = $('t'), map = $('map');
-let clock = null;
-function show() {
-  const t = +bar.value;
-  map.innerHTML = MAPS[t - START];
+</main><script>${engine}</script><script>{
+const PEOPLE = ${JSON.stringify(data)};
+const PLACES = ${JSON.stringify(places.map(({ label, place: q }) => ({ label, place: { x: +q.x.toFixed(4), y: +q.y.toFixed(4), z: +q.z.toFixed(4) } })))};
+const START = ${start}, LIMIT = ${limit}, LONGEST = ${longest}, $ = id => document.getElementById(id), bar = $('t');
+let who = PEOPLE.find(p => p.name === ${JSON.stringify(chosen)}), clock = null, wanted = 0;
+const at = (t, seconds) => 100 * (t - START) / (seconds - 1) + '%';
+
+async function show() {
+  const t = +bar.value, mine = ++wanted;
   $('second').textContent = t + ' s';
-  $('phase').textContent = t < 0 ? 'before the seizure' : t <= LONG ? 'seizure' : 'after the seizure';
-  $('phase').className = t >= 0 && t <= LONG ? 'on' : '';
+  $('phase').textContent = 'person ' + who.name + ', ' + (t < 0 ? 'before the seizure' : t <= who.long ? 'seizure' : 'after the seizure');
+  $('phase').className = t >= 0 && t <= who.long ? 'on' : '';
   bar.setAttribute('aria-valuetext', t + ' seconds, ' + $('phase').textContent);
+  try {
+    const svg = await EEG.topography(who.rows[t - START].map(v => v ?? NaN), PLACES, { limit: LIMIT, size: ${w} });
+    // Only the colours change; the head around them stays.
+    const a = svg.indexOf('<circle'), b = svg.indexOf('</g>', a) + 4;
+    if (mine !== wanted) return;
+    $('map').innerHTML = svg.slice(a, b);
+    bar.dataset.shown = t;
+  } catch (e) { play(false); $('phase').textContent = 'This browser could not draw the map: ' + e.message; }
 }
 function play(on) {
   clearInterval(clock);
   clock = on ? setInterval(() => { bar.value = +bar.value < +bar.max ? +bar.value + 1 : START; show(); }, 100) : null;
   $('play').textContent = on ? 'Pause' : 'Play';
 }
+function choose(p) {
+  who = p;
+  bar.min = START; bar.max = START + p.rows.length - 1; bar.value = START;
+  bar.style.background = p.colours;
+  document.querySelectorAll('#bar i, #bar b').forEach((e, i) => { e.style.left = at(i % 2 ? p.long : 0, p.rows.length); });
+  [...$('list').children].forEach((b, i) => b.setAttribute('aria-pressed', PEOPLE[i] === p));
+  show();
+}
+$('list').innerHTML = PEOPLE.map(p => '<button aria-label="Person ' + p.name + ', ' + p.long + ' seconds"><span>' + p.name + '</span><span>' + p.long + ' s</span><span><span style="display:block;height:100%;width:' + 100 * p.rows.length / LONGEST + '%;background:' + p.colours + '"></span><i style="left:' + at(0, LONGEST) + '"></i><i style="left:' + at(p.long, LONGEST) + '"></i></span></button>').join('');
+[...$('list').children].forEach((b, i) => b.addEventListener('click', () => { choose(PEOPLE[i]); play(true); }));
 bar.addEventListener('pointerdown', () => play(false));
 bar.addEventListener('input', () => { play(false); show(); });
 $('play').addEventListener('click', () => play(!clock));
-show();
+choose(who);
 play(!matchMedia('(prefers-reduced-motion: reduce)').matches);
 }</script></body></html>
 `;

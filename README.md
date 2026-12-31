@@ -88,7 +88,7 @@ al. 2000, PhysioNet), [ODC-BY 1.0](https://opendatacommons.org/licenses/by/1-0/)
 | [![Response to wrong and right presses](examples/gallery/figures/errors.svg)](examples/gallery/README.md#noticing-a-mistake) | [![Response to target letters and others](examples/gallery/figures/oddball.svg)](examples/gallery/README.md#a-letter-that-matters) |
 | **Noticing a mistake**, within 100 ms of a wrong press. 27 people | **A letter that matters** among others that don't. 30 people |
 | [![A head from above whose colours change through a seizure](examples/gallery/figures/seizure-moving.gif)](examples/gallery/README.md#a-seizure-from-far-away) | [![Spectra of three stages of sleep](examples/gallery/figures/mice.svg)](examples/gallery/README.md#how-a-mouse-sleeps) |
-| **A seizure spreading over the head.** [Download the page](examples/gallery/figures/seizure-moving.html) to move through it by hand | **How a mouse sleeps.** 9 mice |
+| **A seizure spreading over the head.** [Download the page](examples/gallery/figures/seizure-moving.html) to move through this one and 21 others by hand | **How a mouse sleeps.** 9 mice |
 | [![High gamma power after a picture appears](examples/gallery/figures/looking.svg)](examples/gallery/README.md#seeing-from-inside-the-skull) | |
 | **Seeing, from inside the skull.** 9 people | |
 

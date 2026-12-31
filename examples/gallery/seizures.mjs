@@ -26,33 +26,31 @@ function onset(path) {
 async function closely(recording, start, end) {
   const channels = ROWS.flat().map(name => recording.signals.find(s => s.label === name));
   const from = async (a, b, step) => { const out = []; for (let t = a; t < b; t += step) out.push((await recording.spectrum({ channels, from: t, to: t + WINDOW, segment: WINDOW })).map(s => 10 * Math.log10(bandPower(s, 1, 30) + 1e-3))); return out; };
-  const usual = middle(await from(start - BEFORE, start - 60, WINDOW)), all = await from(start - SPAN - WINDOW / 2, end + SPAN - WINDOW / 2, 1);
+  const usual = middle(await from(start - BEFORE, start - 60, WINDOW)), all = await from(start - SPAN - WINDOW / 2, Math.min(end + SPAN, recording.seconds - WINDOW / 2 + .5) - WINDOW / 2, 1);
   return usual.map((u, k) => all.map(v => v[k] - u));
 }
 
-/** A function that draws a map of the head from one value per pair of electrodes. A pair sits halfway between the two. */
-async function mapper(options) {
-  const names = ROWS.flat(), places = await Promise.all(names.map(async label => { const [a, b] = await Promise.all(label.split('-').map(place)); return { label, place: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, z: (a.z + b.z) / 2 } }; }));
-  // The middle between the two temples is inside the head, so that pair is only in the heatmap.
-  return values => topography(values.map((v, i) => names[i] === 'FT9-FT10' ? NaN : v), places, { unit: 'dB', ...options });
-}
-const largest = lines => Math.ceil(Math.max(...lines.flat().map(Math.abs)));
+/** Where the pairs of electrodes sit: halfway between the two. */
+const places = () => Promise.all(ROWS.flat().map(async label => { const [a, b] = await Promise.all(label.split('-').map(place)); return { label, place: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, z: (a.z + b.z) / 2 } }; }));
+/** The middle between the two temples is inside the head, so that pair is only in the heatmap. */
+const onHead = values => values.map((v, i) => ROWS.flat()[i] === 'FT9-FT10' ? NaN : v);
 
 /** Eight maps of the head, each the mean of SPAN seconds, above the heatmap. */
 async function drawSpread(lines, long) {
-  const limit = largest(lines), draw = await mapper({ limit }), maps = [];
-  for (let k = 0; k < 8; k++) maps.push({ title: `${(k - 1) * SPAN} to ${k * SPAN} s`, svg: await draw(lines.map(l => mean(l.slice(k * SPAN, (k + 1) * SPAN)))) });
+  const limit = Math.ceil(Math.max(...lines.flat().map(Math.abs))), where = await places(), maps = [];
+  for (let k = 0; k < 8; k++) maps.push({ title: `${(k - 1) * SPAN} to ${k * SPAN} s`, svg: await topography(onHead(lines.map(l => mean(l.slice(k * SPAN, (k + 1) * SPAN)))), where, { limit, unit: 'dB' }) });
   return spread(maps, lines, { groups: ROWS, start: -SPAN, limit, marks: [0, long], xlabel: 'Time after the marked start of the seizure, s', title: `One seizure of ${long} seconds: power 1 to 30 Hz against the minutes before` });
 }
 
-/** One head for every second. Neighbouring seconds are blended, so that it moves instead of flickering. */
-async function drawMoving(lines, long) {
-  const smooth = lines.map(l => l.map((_, i) => { const w = [1, 2, 3, 2, 1].map((v, k) => [v, l[i + k - 2]]).filter(([, v]) => v !== undefined); return sum(w.map(([a, v]) => a * v)) / sum(w.map(([a]) => a)); }));
-  const limit = largest(smooth), draw = await mapper({ limit, size: 640 }), frames = [];
-  for (let i = 0; i < smooth[0].length; i++) frames.push(await draw(smooth.map(l => l[i])));
-  return moving(frames, { means: middle(smooth).map(v => v / limit), start: -SPAN, long, limit, title: 'One seizure spreading over the head',
-    note: 'Power from 1 to 30 Hz between neighbouring electrodes on the scalp, in dB against three to one minutes before, blended over five seconds. The colour of the bar is the mean of all pairs. It shows where signals reach the scalp, not where in the brain they begin. Not for diagnosis. Data: chb05 of the CHB-MIT Scalp EEG Database, PhysioNet, ODC-BY 1.0. Computed with bleeg.',
-    search: 'A map of the head seen from above that shows how the power of the EEG changes during one epileptic seizure, second by second. It plays by itself, and a bar under it moves through time by hand. Dark, with colours from blue to red. Also a topographic map, topomap or brain heatmap animation.' });
+/** The page with one moving head and a list of all seizures. Neighbouring seconds are blended, so that it moves instead of flickering. */
+async function drawMoving(all) {
+  const smooth = l => l.map((_, i) => { const w = [1, 2, 3, 2, 1].map((v, k) => [v, l[i + k - 2]]).filter(([, v]) => v !== undefined); return sum(w.map(([a, v]) => a * v)) / sum(w.map(([a]) => a)); });
+  const people = all.map(({ who, long, lines }) => { const s = lines.map(smooth); return { name: String(parseInt(who.slice(3))), long, rows: s[0].map((_, i) => onHead(s.map(l => l[i]))) }; });
+  // One scale for everyone, so that the seizures can be compared. What goes beyond it has the last colour.
+  const where = await places(), limit = 18;
+  return moving(people, { places: where, frame: await topography(people[0].rows[0], where, { limit, size: 640 }), start: -SPAN, limit, chosen: String(parseInt(SHOWN.slice(3))), title: 'A seizure on the head, second by second',
+    note: 'Power from 1 to 30 Hz between neighbouring electrodes on the scalp, in dB against three to one minutes before, blended over five seconds. The colour of a bar is the mean of all pairs, and the red lines are the start and end that experts marked. Movement and loose electrodes change the power too. The maps show where signals reach the scalp, not where in the brain they begin, and at the rim, beyond the outer dots, they are only a guess. Not for diagnosis. Data: the first long enough seizure of everyone in the CHB-MIT Scalp EEG Database, PhysioNet, ODC-BY 1.0. The numbers are those of the database. Computed and drawn with bleeg.',
+    search: 'A map of the head seen from above that shows how the power of the EEG changes during an epileptic seizure, second by second. It plays by itself, a bar under it moves through time by hand, and a list chooses between the seizures of 22 people. Dark, with colours from blue to red. Also a topographic map, topomap or brain heatmap animation.' });
 }
 
 async function person(path) {
@@ -64,7 +62,7 @@ async function person(path) {
     course.push(there ? mean((await recording.spectrum({ channels, from, to: from + STEP })).map(s => Math.log10(bandPower(s, 1, 30) + 1e-3))) : NaN);
   }
   const usual = mean(course.slice(0, 30));
-  return { course: course.map(v => v - usual), start, long: end - start, lines: path.includes(`/${SHOWN}/`) ? await closely(recording, start, end) : null };
+  return { course: course.map(v => v - usual), start, long: end - start, who: path.split('/').at(-2), lines: await closely(recording, start, end) };
 }
 
 await run(import.meta.url, {
@@ -77,10 +75,10 @@ await run(import.meta.url, {
     numbers([0, 11].map(i => ({ path: paths[i], start: got[i].start, values: got[i].course })));
     save(figure([{ title: `Grey: each of ${got.length} people. Red: their mean`, xlabel: 'Time after the marked start of the seizure, s', zero: true, xlim: [-BEFORE, AFTER],
       draw: [...all.map(y => ({ x: t, y, color: GREY, width: 1, opacity: .55 })), { x: t, y: t.map((_, i) => mean(all.map(x => x[i]).filter(Number.isFinite))), color: RED, width: 3 }] }], { ylabel: 'Power 1 to 30 Hz, dB' }), 'seizures');
-    const one = got.find(g => g.lines);
+    const one = got.find(g => g.who === SHOWN);
     if (one) {
       save(await drawSpread(one.lines, one.long), 'seizures-spread');
-      savePage(await drawMoving(one.lines, one.long), 'seizure-moving');
+      savePage(await drawMoving(got), 'seizure-moving');
     }
   },
 });

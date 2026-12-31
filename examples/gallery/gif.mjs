@@ -17,6 +17,7 @@ try {
   const [first, last] = await page.evaluate(() => { const t = document.getElementById('t'); return [+t.min, +t.max]; });
   for (let t = first; t <= last; t++) {
     await page.evaluate(v => { const bar = document.getElementById('t'); bar.value = v; bar.dispatchEvent(new Event('input')); }, t);
+    await page.waitForFunction(v => document.getElementById('t').dataset.shown === String(v), t);
     await page.locator('#stage').screenshot({ path: join(folder, `${String(t - first).padStart(4, '0')}.png`) });
   }
   execFileSync('ffmpeg', ['-y', '-v', 'error', '-framerate', '10', '-i', join(folder, '%04d.png'), '-vf', 'split[a][b];[a]palettegen=max_colors=64[p];[b][p]paletteuse=dither=none:diff_mode=rectangle', figure('seizure-moving.gif')]);
