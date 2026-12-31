@@ -88,6 +88,14 @@ A long file has to be read to its end once before its annotations can be average
 Spectrum uses no filters. ICA takes the ticked head electrodes of the whole recording, and the components that you remove are gone from traces,
 spectrum and average until you put them back. The file itself never changes.
 
+<picture>
+<source media="(prefers-color-scheme: dark)" srcset="ica-dark.png">
+<img src="ica.png" alt="ICA in the viewer: component 2 has a forehead map and is ticked as a blink">
+</picture>
+
+*ICA of subject 1, run 4 of the [EEG Motor Movement/Imagery Dataset](https://physionet.org/content/eegmmidb/1.0.0/) (Schalk et al. 2004; Goldberger et
+al. 2000, PhysioNet), [ODC-BY 1.0](https://opendatacommons.org/licenses/by/1-0/). The viewer proposes component 2 as blinks.*
+
 **MEG** starts with the good magnetometers, and the buttons above each kind of sensor in the list show or hide it. One sensitivity serves all: 1 µV, 50 fT and 20 fT/cm are drawn equally high. When the file describes
 outside noise it is taken out, and "Outside noise" puts it back. An analysis takes one kind of sensor at a time. Of a CTF recording drop the folder, or choose all files in it.
 

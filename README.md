@@ -1,19 +1,38 @@
 <h1 align="center"><img src="docs/banner.png" alt="bleeg: a head with electrodes sends eight brain waves into a drop of blood"></h1>
 
-<p align="center"><b>Bleeg is blood and EEG: an EEG library and viewer, written in <a href="https://github.com/anomalyco/blood">Blood</a>.</b></p>
-
 <p align="center">
-<a href="#use-it">Use it</a> ·
-<a href="examples/gallery/README.md">Ten worked examples</a> ·
-<a href="docs/BLOOD.md">Command line and Blood</a> ·
-<a href="docs/API.md">JavaScript and the viewer</a> ·
-<a href="python/README.md">Python</a> ·
-<a href="docs/COMPARED.md">Next to MNE</a>
+<a href="#open-a-recording"><img src="docs/front/button-recording.png" height="34" alt="Open a recording"></a>
+<a href="examples/gallery/README.md"><img src="docs/front/button-examples.png" height="34" alt="Ten examples"></a>
+<a href="#command-line"><img src="docs/front/button-terminal.png" height="34" alt="Command line"></a>
+<a href="docs/API.md"><img src="docs/front/button-javascript.png" height="34" alt="JavaScript"></a>
+<a href="python/README.md"><img src="docs/front/button-python.png" height="34" alt="Python"></a>
 </p>
 
-Read, show, filter, analyse, convert and de-identify EEG recordings (EDF, EDF+, BDF, BrainVision and EEGLAB) and MEG recordings (FIF and CTF, all but de-identifying) in the browser, from the
-command line, in Node and from Blood. None of it needs Python, though there is a Python package for those who work there. The analyses are power spectra, epochs and averages, t-tests, analysis of variance, cluster tests, effect sizes, head maps, time-frequency maps and ICA. Recordings from inside the skull (iEEG) have montages along each electrode and high gamma power. The project is
-laid out like [3Bloodicom](https://github.com/threebdev/3Bloodicom), which does this for DICOM.
+<p align="center"><b>Bleeg is blood and EEG: a viewer and a library for recordings of the brain, written in <a href="https://github.com/anomalyco/blood">Blood</a>.</b><br>
+For everyone who wants to look at EEG, MEG or iEEG and work with it, in the browser, in the terminal or in code.</p>
+
+<a href="examples/gallery/README.md#a-seizure-from-far-away"><img src="docs/front/moving.gif" width="100%" alt="A map of the head whose colours change through a seizure, next to the power of 22 people over the same time"></a>
+
+*This moves by hand too: [download the page](examples/gallery/figures/seizure-moving.html) and choose one of 22 seizures.*
+
+**Not for diagnosis.** This is not a medical device. bleeg is young and Blood is pre-alpha, so check results that matter with another tool.
+
+## What it can show
+
+<p align="center">
+<a href="examples/gallery/README.md#noticing-a-mistake"><img src="docs/front/tile-mistake.png" width="49%" alt="Response to wrong and right presses. The two part within a tenth of a second. 27 people"></a>
+<a href="examples/gallery/README.md#a-letter-that-matters"><img src="docs/front/tile-letter.png" width="49%" alt="Response to the letter that people wait for and to all others. 30 people"></a>
+<a href="examples/gallery/README.md#propofol-brings-alpha-to-the-front"><img src="docs/front/tile-sedation.png" width="49%" alt="Map of the head: alpha power grows most at the front under propofol. 20 people"></a>
+<a href="docs/BLOOD.md#the-command-line"><img src="docs/front/tile-connections.png" width="49%" alt="Lines between electrodes whose beta waves go together. 1 person"></a>
+<a href="examples/gallery/README.md#how-a-mouse-sleeps"><img src="docs/front/tile-mouse.png" width="49%" alt="Spectra of REM sleep, NREM sleep and awake. 9 mice"></a>
+<a href="examples/gallery/README.md#seeing-from-inside-the-skull"><img src="docs/front/tile-seeing.png" width="49%" alt="High gamma power after a picture appears: up at five chosen places, hardly at the others. 9 people"></a>
+</p>
+
+Click a picture for its axes, numbers and script. All [ten worked examples](examples/gallery/README.md) use public recordings.
+
+## Open a recording
+
+Download [`eeg-viewer.html`](js/dist/eeg-viewer.html) and open it in your browser. There is nothing to install, and your files stay on your computer.
 
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="docs/viewer-dark.png">
@@ -22,21 +41,26 @@ laid out like [3Bloodicom](https://github.com/threebdev/3Bloodicom), which does 
 
 *The built-in example. It is made up; no person was measured.*
 
-**Not for diagnosis.** This is not a medical device. bleeg is young and Blood is pre-alpha, so check results that matter with another tool.
+| | |
+|---|---|
+| **Reads** | EDF, EDF+, BDF, BrainVision, EEGLAB, and MEG as FIF or CTF |
+| **Analyses** | spectra, averages, statistics, head maps, time-frequency maps, ICA, connections, stages of sleep |
+| **Cleans** | filters, references, broken electrodes, blinks, and the person's name in EDF and BDF |
 
-## Use it
+Time-frequency maps, connections, stages of sleep and the search for broken electrodes are in the [command line](docs/BLOOD.md#the-command-line) only.
 
-**Just look at a recording:** download [`js/dist/eeg-viewer.html`](js/dist/eeg-viewer.html) and open it. Nothing to install, and files stay on
-your computer. Open the three files of a BrainVision recording together, an EEGLAB `.set` together with its `.fdt` if it has one, and drop the folder (.ds) of a CTF recording. "Analyse" has spectra, averages and ICA.
+A BrainVision recording has three files: open them together. The same goes for an EEGLAB `.set` with its `.fdt`. Of a CTF recording drop the whole folder (.ds).
 
-**From the command line**, on Linux (x86-64, such as Ubuntu 22.04 or later): one file of 1.7 MB, nothing to install. On other systems [build it](docs/BLOOD.md#building).
+## Command line
+
+One file for Linux (x86-64, such as Ubuntu 22.04 or later). On other systems [build it](docs/BLOOD.md#building).
 
 ```
 curl -o bleeg https://raw.githubusercontent.com/alexanderclemen/bleeg/main/cli/dist/bleeg-linux-x86_64
 chmod +x bleeg
 ```
 
-Two one-minute recordings of one person, with open and with closed eyes:
+Try it on one person with open and with closed eyes:
 
 ```
 P=https://physionet-open.s3.amazonaws.com
@@ -45,18 +69,15 @@ curl -O $P/eegmmidb/1.0.0/S001/S001R01.edf -O $P/eegmmidb/1.0.0/S001/S001R02.edf
 ./bleeg bands S001R02.edf closed.csv --channels O1,Oz,O2
 ```
 
-Alpha power at Oz is 233 µV² with open eyes and 2885 µV² with closed eyes. [More examples with their numbers](examples/README.md) show a night by sleep
-stage, an averaged response to tones, and taking blinks out.
+Alpha power at the back of the head (Oz) is 233 µV² with open eyes and 2885 µV² with closed eyes. `./bleeg connect S001R02.edf net.svg --reference average` draws which
+electrodes go together. [More examples](examples/README.md) · [all commands](docs/BLOOD.md#the-command-line)
 
-For days of recording, `measures` writes down what the brain does piece by piece, and `foretell` tests whether that would have foretold seizures
-([how](docs/BLOOD.md#days-of-recording)):
+## In your code
 
-```
-./bleeg measures days.edf days.csv --length 60 --every 600
-./bleeg foretell days.csv risk.csv --seizures seizures.csv
-```
+<details>
+<summary><b>JavaScript</b>, in the browser or Node 20 and later</summary>
 
-**In JavaScript**, with the folder [`js/dist`](js/dist), in the browser or Node 20 and later:
+With the folder [`js/dist`](js/dist):
 
 ```js
 import { open } from './dist/index.js';
@@ -66,7 +87,11 @@ const erp = await recording.average({ events: 'T1', reference: 'average', low: 1
 const clean = await recording.deidentify({ removeNotes: true });        // a Blob without the person
 ```
 
-**In Python** 3.10 and later, if you like, for example to hand data over to MNE:
+[Everything it can do](docs/API.md)
+</details>
+
+<details>
+<summary><b>Python</b> 3.10 and later, also to hand data over to MNE</summary>
 
 ```
 pip install "bleeg @ git+https://github.com/alexanderclemen/bleeg#subdirectory=python"
@@ -78,61 +103,35 @@ erp = rec.average("T1", reference="average", low=1, high=30)            # erp.me
 raw = rec.to_mne()                                                      # needs MNE
 ```
 
-**In a web page:** `<script src="viewer.script.js"></script>` and `<eeg-viewer src="night.edf" style="height: 90vh"></eeg-viewer>`.
+[Everything it can do](python/README.md)
+</details>
 
-<picture>
-<source media="(prefers-color-scheme: dark)" srcset="docs/ica-dark.png">
-<img src="docs/ica.png" alt="ICA in the viewer: component 2 has a forehead map and is ticked as a blink">
-</picture>
+<details>
+<summary><b>The viewer in a web page</b> of your own</summary>
 
-*ICA of subject 1, run 4 of the [EEG Motor Movement/Imagery Dataset](https://physionet.org/content/eegmmidb/1.0.0/) (Schalk et al. 2004; Goldberger et
-al. 2000, PhysioNet), [ODC-BY 1.0](https://opendatacommons.org/licenses/by/1-0/). The viewer proposes component 2 as blinks.*
+```html
+<script src="viewer.script.js"></script>
+<eeg-viewer src="night.edf" style="height: 90vh"></eeg-viewer>
+```
 
-## What it can show
-
-| | |
-|---|---|
-| [![Response to wrong and right presses](examples/gallery/figures/errors.svg)](examples/gallery/README.md#noticing-a-mistake) | [![Response to target letters and others](examples/gallery/figures/oddball.svg)](examples/gallery/README.md#a-letter-that-matters) |
-| **Noticing a mistake**, within 100 ms of a wrong press. 27 people | **A letter that matters** among others that don't. 30 people |
-| [![A head from above whose colours change through a seizure](examples/gallery/figures/seizure-moving.gif)](examples/gallery/README.md#a-seizure-from-far-away) | [![Spectra of three stages of sleep](examples/gallery/figures/mice.svg)](examples/gallery/README.md#how-a-mouse-sleeps) |
-| **A seizure spreading over the head.** [Download the page](examples/gallery/figures/seizure-moving.html) to move through this one and 21 others by hand | **How a mouse sleeps.** 9 mice |
-| [![High gamma power after a picture appears](examples/gallery/figures/looking.svg)](examples/gallery/README.md#seeing-from-inside-the-skull) | [![All frequencies over time around the start of a seizure](docs/timefreq.svg)](docs/BLOOD.md#the-command-line) |
-| **Seeing, from inside the skull.** 9 people | **All frequencies of a seizure over time.** 1 child, mean of 23 channels |
-
-All [ten worked examples](examples/gallery/README.md) use public recordings and come with their scripts, from ageing to flickering lights.
+[More on the viewer](docs/API.md#viewer)
+</details>
 
 ## Good to know
 
-- **Filters run forwards and backwards**, so waves don't shift in time. A cutoff therefore halves the signal; one pass would leave 71 %.
-- **The average reference is the mean of all head electrodes of the recording**, whichever ones you show. In the viewer it is the mean of the ticked ones, so
-  untick a bad channel there. Elsewhere name it with `--bad` or `bad`.
-- **Head electrodes are recognised by name:** the 10-20, 10-10 and 10-5 systems, and caps numbered A1 to D32 (BioSemi) or E1 to E128 (EGI). Without a unit,
-  such a channel is taken to be in µV. `bleeg info` shows what each channel was taken for.
-- **Contacts inside the skull are recognised by name too**, as rows such as LAH1 to LAH10 or B'1 to B'12. They have an average of their own, a montage of
-  neighbours along each electrode (`--montage shafts`), and `--power 70:150` gives high gamma over time in dB. [How it is told apart, and when it fails](docs/COMPARED.md#limits).
-- **MEG** is read from FIF files (Elekta, MEGIN, and whatever MNE wrote) and CTF folders, in fT and fT/cm. The codes on the trigger channel become annotations named by their number,
-  channels that the file marks as bad stay out unless you name them, and `mag`, `grad` and `eeg` stand for all good channels of a kind. `--projections` takes out the outside noise that a FIF file
-  describes; the viewer does so by itself and says it. [What this can't do](docs/COMPARED.md#limits).
-- **Days of recording** go through `bleeg measures`, which writes 58 numbers per channel and 57 for all together, for every piece, about rhythms, spikes, ripples and how lines go together, and
-  goes on where it stopped. [What it measures](docs/BLOOD.md#days-of-recording).
-- **Interrupted recordings** (EDF+D, breaks in BrainVision, EEGLAB, FIF and CTF) are read with their pauses. All times count recorded signal only. No filter, spectrum
-  segment or epoch runs across a pause.
-- **De-identifying** (EDF and BDF only) clears patient, staff, equipment and date in the header, keeps the time of day, and drops anything behind the last record. Annotations stay unless you remove
-  them. Channel names and filter texts always stay, so look at them before you share a file.
-- **There is no source localisation**, on purpose. [Why, what else is missing, and the limits of each analysis](docs/COMPARED.md#limits).
+- **The average reference is the mean of all head electrodes**, whichever ones you show. In the viewer it is the mean of the ticked ones, so untick a bad channel there.
+- **De-identifying leaves some things in:** the time of day, annotations unless you remove them, channel names and filter texts. Look at them before you share a file.
+- **Filters run forwards and backwards**, so waves don't shift in time. A cutoff therefore halves the signal.
+- **There is no source localisation**, on purpose. [Why, and the limits of each analysis](docs/COMPARED.md#limits).
 
-## Speed, and next to MNE
+[More of this](docs/DETAILS.md), on channel names, iEEG, MEG, days of recording and pauses.
 
-![Time for five jobs on a one-hour recording: bleeg next to MNE, pyedflib and edfio](docs/speed.svg)
+## Next to MNE
 
-Filters and spectra of an hour take a bit less than half of MNE's time, averages about a sixth. Loading a long file and ICA are about equal. The command line is ready in
-18 ms, where MNE needs one to two seconds to start.
-MNE does far more analysis and has years of use behind it. [All numbers and what each tool can do](docs/COMPARED.md).
+Filters and spectra of an hour take a bit less than half of MNE's time, averages about a sixth. Loading a long file and ICA are about equal. MNE does far more analysis and has
+years of use behind it. Results were compared with MNE, SciPy, R, pyedflib or edfio: [what agrees, how closely, and what differs](docs/COMPARED.md).
 
-## Checked against
+The viewer was tried in Chromium only, the Python package on Linux only.
 
-Samples, filters, references, spectra, epochs, averages, statistics and electrode places were compared with MNE, SciPy, R, pyedflib or edfio.
-[What agrees, how closely, and what differs](docs/COMPARED.md#same-numbers), and [how to repeat it](docs/BLOOD.md#tests). The viewer was tried in Chromium
-only, the Python package on Linux only.
-
-MIT, see [LICENSE](LICENSE) and [NOTICE](NOTICE).
+MIT, see [LICENSE](LICENSE) and [NOTICE](NOTICE). The seizures are from the [CHB-MIT Scalp EEG Database](https://physionet.org/content/chbmit/1.0.0/) and the connections from the
+[EEG Motor Movement/Imagery Dataset](https://physionet.org/content/eegmmidb/1.0.0/) (PhysioNet, ODC-BY 1.0). [Where all other recordings come from](examples/gallery/README.md#where-the-recordings-come-from).
