@@ -354,7 +354,7 @@ priv fn nth(mut v: [f32], k: u64) -> f32 {
     v[k]
 }
 
-priv fn middle(mut v: [f32]) -> f64 {
+fn middle(mut v: [f32]) -> f64 {
     let n = v.len()
     if n % 2 == 1 { return nth(mut v, n / 2).to_f64() }
     let a = nth(mut v, n / 2 - 1).to_f64()

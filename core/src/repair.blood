@@ -1,0 +1,223 @@
+namespace bleeg
+
+// Electrodes that didn't work: which ones, and what they would have shown. An electrode is judged by how it differs from
+// the others at the same time, in many short windows. What it should have shown follows from the others by the spherical
+// splines that also draw the maps.
+
+/// As soft as MNE-Python's splines, so that the results agree.
+const SOFT: f64 = 1e-5
+
+/// What an electrode does in one window of time.
+@derive(Copy)
+pub struct Signs {
+    /// How far it usually is from its middle, in µV, like a standard deviation but blind to single peaks.
+    pub spread: f64
+    /// The same for what is faster than `LOW_END`, and for what is slower.
+    pub fast: f64
+    pub slow: f64
+    /// The strongest correlation with any other electrode, without its sign.
+    pub alike: f64
+}
+
+/// Fast activity begins here, in Hz: beyond it an electrode on the head shows muscles, the mains and its own noise.
+pub const LOW_END: f64 = 40.0
+
+priv fn width_of(x: [f64]) -> f64 {
+    if x.len() == 0 { return 0.0 }
+    let v: Vec<f32> = [a.to_f32() for a in x]
+    let n = v.len()
+    let m = middle(mut v.items.slice_mut(0, n))
+    for i in 0..n { v[i] = (x[i] - m).abs().to_f32() }
+    1.4826 * middle(mut v.items.slice_mut(0, n))
+}
+
+/// The signs of every electrode in one window: its samples without slow drifts, and those also without what is faster
+/// than `LOW_END`.
+pub fn signs(all: Vec<Vec<f64>>, low: Vec<Vec<f64>>) -> Vec<Signs> fails { Bad } {
+    let n = all.len()
+    if n == 0 || low.len() != n { fail .BadShape }
+    let long = all[0].len()
+    if long == 0 || all.any({ x => x.len() != long }) || low.any({ x => x.len() != long }) { fail .MixedRates }
+    let even: Vec<Vec<f64>> = []
+    let out: Vec<Signs> = []
+    for k in 0..n {
+        let mean = 0.0
+        for v in low[k] { mean += v / long.to_f64() }
+        let size = 0.0
+        for v in low[k] { size += (v - mean) * (v - mean) }
+        let by = if size > 0.0 && size.is_finite() { 1.0 / size.sqrt() } else { 0.0 }
+        even.push([(v - mean) * by for v in low[k]])
+        let fast: Vec<f64> = [all[k][i] - low[k][i] for i in 0..long]
+        out.push(Signs { spread: width_of(all[k]), fast: width_of(fast), slow: width_of(low[k]), alike: 0.0 })
+    }
+    for a in 0..n {
+        for b in a + 1..n {
+            let sum = 0.0
+            for i in 0..long { sum += even[a][i] * even[b][i] }
+            out[a].alike = std.f64.max(out[a].alike, sum.abs())
+            out[b].alike = std.f64.max(out[b].alike, sum.abs())
+        }
+    }
+    out
+}
+
+/// What is wrong with an electrode.
+@derive(Copy, Eq)
+pub enum Fault {
+    Nothing
+    /// Hardly anything varies. An electrode near the recording's reference is quiet too, but not by this much.
+    Dead
+    /// Much larger than the others.
+    Loud
+    /// Much more fast activity than the others, and more of it than of anything slower.
+    Noisy
+    /// It goes along with no other electrode.
+    Alone
+}
+
+pub fn Fault.word(f: Fault) -> str {
+    match f {
+        .Nothing => "",
+        .Dead => "flat",
+        .Loud => "much too large",
+        .Noisy => "noisy",
+        .Alone => "unlike all others",
+    }
+}
+
+// In µV: less than this is no brain.
+const DEAD: f64 = 0.1
+// Against the usual electrode of the same window. Beside the reference an electrode may show a tenth of what others
+// do, which is why a small one isn't bad until it is this small.
+const SMALL: f64 = 0.05
+const LARGE: f64 = 4.0
+const RESTLESS: f64 = 4.0
+const UNLIKE: f64 = 0.4
+
+/// Fewer electrodes than this can't tell which of them is odd.
+pub const FEWEST: u64 = 8
+
+priv fn usual_of(x: Vec<f64>) -> f64 {
+    let v: Vec<f32> = [a.to_f32() for a in x]
+    let n = v.len()
+    if n == 0 { 0.0 } else { middle(mut v.items.slice_mut(0, n)) }
+}
+
+/// What is wrong with each electrode in one window; nothing at all in a window in which none of them records.
+fn faults(s: Vec<Signs>) -> Vec<Fault> {
+    let size = usual_of([if e.spread.is_finite() { e.spread } else { 0.0 } for e in s])
+    let fast = usual_of([if e.fast.is_finite() { e.fast } else { 0.0 } for e in s])
+    if size < DEAD { return [Fault.Nothing for _ in s] }
+    [fault(e, size, fast) for e in s]
+}
+
+priv fn fault(e: Signs, size: f64, fast: f64) -> Fault {
+    if !e.spread.is_finite() || e.spread < std.f64.max(DEAD, SMALL * size) { return .Dead }
+    if e.fast > std.f64.max(RESTLESS * fast, e.slow) { return .Noisy }
+    if e.spread > LARGE * size { return .Loud }
+    if !(e.alike >= UNLIKE) { return .Alone }
+    .Nothing
+}
+
+/// How an electrode did over the whole recording.
+@derive(Copy)
+pub struct Judged {
+    /// What was wrong with it most often, if anything was wrong at least half of the time.
+    pub fault: Fault
+    /// The share of the time in which something was wrong, from 0 to 1.
+    pub share: f64
+    /// What it usually showed.
+    pub signs: Signs
+}
+
+/// Bring together the signs of many windows, each with every electrode in the same order.
+pub fn odd_ones(windows: Vec<Vec<Signs>>) -> Vec<Judged> fails { Bad } {
+    if windows.len() == 0 { fail .TooFew }
+    let n = windows[0].len()
+    if n < FEWEST { fail .FewElectrodes }
+    if windows.any({ w => w.len() != n }) { fail .BadShape }
+    let kept = windows.filter { w => usual_of([if e.spread.is_finite() { e.spread } else { 0.0 } for e in w]) >= DEAD }
+    if kept.len() == 0 { fail .Flat }
+    let found: Vec<Vec<Fault>> = [faults(w) for w in kept]
+    let out: Vec<Judged> = []
+    for k in 0..n {
+        let worst: Fault = .Nothing
+        let most: u64 = 0
+        let wrong: u64 = 0
+        for f in [Fault.Dead, .Loud, .Noisy, .Alone] {
+            let many: u64 = 0
+            for w in found {
+                if w[k] == f { many += 1 }
+            }
+            wrong += many
+            if many > most {
+                most = many
+                worst = f
+            }
+        }
+        let e = Signs {
+            spread: usual_of([w[k].spread for w in kept]),
+            fast: usual_of([w[k].fast for w in kept]),
+            slow: usual_of([w[k].slow for w in kept]),
+            alike: usual_of([w[k].alike for w in kept]),
+        }
+        out.push(Judged { fault: if 2 * wrong >= kept.len() { worst } else { .Nothing }, share: wrong.to_f64() / kept.len().to_f64(), signs: e })
+    }
+    out
+}
+
+/// Bad channels, and how to make up each of them from good ones.
+pub struct Patch {
+    pub channels: Vec<u32>
+    pub from: Vec<u32>
+    /// A row per bad channel with a share for each good one.
+    pub shares: Vec<f64>
+}
+
+/// Work out how to fill in these channels from all other electrodes on the head that have a place and the same rate.
+pub fn Recording.mend(r: Recording, bad: Vec<u32>) -> Patch fails { Bad } {
+    let where = places([c.label.clone() for c in r.channels])
+    let p = Patch { channels: bad.clone(), from: [], shares: [] }
+    if bad.len() == 0 { return p }
+    let at: Vec<(f64, f64, f64)> = []
+    for c in 0..r.channels.len() {
+        if !(r.channels[c].kind is .Scalp) || r.channels[c].bad || bad.contains(c.to_u32()) || r.channels[c].count != r.channels[bad[0].to_u64()].count { continue }
+        if where[c] is .Some(w) {
+            let d = on_sphere(w.0, w.1, w.2)
+            // Two electrodes at one place, such as T3 and T7, would leave the equations without an answer.
+            if at.any({ q => (q.0 - d.0).abs() + (q.1 - d.1).abs() + (q.2 - d.2).abs() < 1e-9 }) { continue }
+            at.push(d)
+            p.from.push(c.to_u32())
+        }
+    }
+    if at.len() < 3 { fail .Placeless }
+    for c in bad {
+        if r.channels[c.to_u64()].count != r.channels[bad[0].to_u64()].count { fail .MixedRates }
+        let .Some(w) = where[c.to_u64()] else { fail .Placeless }
+        for s in shares(at, on_sphere(w.0, w.1, w.2), SOFT) { p.shares.push(s) }
+    }
+    p
+}
+
+/// Fill in bad channels in a run of whole records, in place; `d` is the header. Returns how many samples would have left
+/// the range that the header gives, and stay at its edge.
+pub fn Recording.repair(r: Recording, d: [u8], mut part: [u8], p: Patch) -> u64 fails { Bad } {
+    let n = p.from.len()
+    if p.shares.len() != n * p.channels.len() { fail .BadShape }
+    if p.channels.len() == 0 { return 0 }
+    let who = p.channels.clone()
+    for c in p.from { who.push(c) }
+    let (x, _) = r.compared(part, 0, plain(who))?
+    let gone: Vec<Vec<f64>> = []
+    for k in 0..p.channels.len() {
+        let y = x[k].clone()
+        for i in 0..n {
+            let z = x[p.channels.len() + i].clone()
+            if z.len() != y.len() { fail .MixedRates }
+            let s = p.shares[k * n + i]
+            for t in 0..y.len() { y[t] -= s * z[t] }
+        }
+        gone.push(move y)
+    }
+    r.lower(d, mut part, p.channels, gone)?
+}

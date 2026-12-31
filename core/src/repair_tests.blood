@@ -1,0 +1,113 @@
+namespace bleeg
+
+const CAP: [str; 19] = ["Fp1", "Fp2", "F7", "F3", "Fz", "F4", "F8", "T7", "C3", "Cz", "C4", "T8", "P7", "P3", "Pz", "P4", "P8", "O1", "O2"]
+
+test "the shares for a place give the same as the spline" {
+    let at: Vec<(f64, f64, f64)> = []
+    let values: Vec<f64> = []
+    let random: u64 = 3
+    for n in CAP {
+        let (x, y, z) = place(n) ?? (0.0, 0.0, 1.0)
+        at.push(on_sphere(x, y, z))
+        values.push(100.0 * random_unit(mut random))
+    }
+    let f = spline(at, values)
+    for n in ["FCz", "C1", "TP8", "Oz"] {
+        let (x, y, z) = place(n) ?? (0.0, 0.0, 1.0)
+        let to = on_sphere(x, y, z)
+        let w = shares(at, to, 0.0)
+        let value = 0.0
+        let sum = 0.0
+        for i in 0..w.len() {
+            value += w[i] * values[i]
+            sum += w[i]
+        }
+        assert((sum - 1.0).abs() < 1e-9)
+        assert((value - f.value(to.0, to.1, to.2)).abs() < 1e-6)
+    }
+}
+
+/// One window of nineteen electrodes that share a wave and have some noise of their own; five may be broken.
+priv fn window(broken: bool, mut random: u64) -> Vec<Signs> fails { Bad } {
+    let long: u64 = 1000
+    let slow: Vec<Vec<f64>> = []
+    let all: Vec<Vec<f64>> = []
+    for k in 0..19 {
+        let s: Vec<f64> = []
+        let a: Vec<f64> = []
+        for i in 0..long {
+            let t = i.to_f64() / 250.0
+            let v = 20.0 * (9.0 * t).sin() + 8.0 * (random_unit(mut random) - 0.5)
+            let fast = 4.0 * (random_unit(mut random) - 0.5)
+            if broken {
+                if k == 1 {
+                    v = 0.0
+                    fast = 0.0
+                } else if k == 2 { v *= 10.0 } else if k == 3 { fast *= 60.0 } else if k == 4 { v = 40.0 * (random_unit(mut random) - 0.5) } else if k == 5 { v = std.f64.NAN }
+            }
+            s.push(v)
+            a.push(v + fast)
+        }
+        slow.push(move s)
+        all.push(move a)
+    }
+    signs(all, slow)?
+}
+
+test "broken electrodes are found when they are broken half of the time" {
+    for (many, found) in [(10u64, true), (5, true), (4, false), (0, false)] {
+        let random: u64 = 11
+        let w: Vec<Vec<Signs>> = []
+        for i in 0..10 { w.push(window(i < many, mut random)?) }
+        let j = odd_ones(w)?
+        let want: Vec<Fault> = [.Nothing, .Dead, .Loud, .Noisy, .Alone, .Dead]
+        for k in 0..19 {
+            assert(j[k].fault == (if found && k < 6 { want[k] } else { .Nothing }))
+            assert((j[k].share - (if k > 0 && k < 6 { many.to_f64() / 10.0 } else { 0.0 })).abs() < 1e-9)
+        }
+    }
+}
+
+test "a pause of the whole recording says nothing, and few electrodes can't be judged" {
+    let random: u64 = 5
+    let off: Vec<Signs> = [Signs { spread: 0.0, fast: 0.0, slow: 0.0, alike: 0.0 } for _ in 0..19]
+    let j = odd_ones([off.clone(), off.clone(), off.clone(), window(true, mut random)?])?
+    assert(j[1].fault is .Dead && j[1].share == 1.0 && j[0].fault is .Nothing)
+    let why = ""
+    let none: Vec<Judged> = []
+    let _ = odd_ones([off.clone()]) catch { e => { why = e.message(); none.clone() } }
+    assert(why == Bad.Flat.message())
+    let _ = odd_ones([off[0..7].to_vec()]) catch { e => { why = e.message(); none.clone() } }
+    assert(why == Bad.FewElectrodes.message())
+}
+
+test "a repaired copy differs only in the electrode that was bad" {
+    let d = sample()
+    let r = parse(d, d.len())?
+    let c = (r.find("C3") ?? 0).to_u32()
+    let p = r.mend([c])?
+    assert(!p.from.contains(c) && p.shares.len() == p.from.len())
+    let body = d[r.header..d.len()].to_vec()
+    let n = body.len()
+    assert(r.repair(d, mut body.items.slice_mut(0, n), p)? == 0)
+    for i in 0..r.channels.len() {
+        if r.channels[i].kind is .Notes { continue }
+        let old = r.samples(d[r.header..d.len()], 0, i, 0, 500)?
+        let new = r.samples(body, 0, i, 0, 500)?
+        for t in 0..500 {
+            let want = old[t]
+            if i == c.to_u64() {
+                want = 0.0
+                for k in 0..p.from.len() { want += p.shares[k] * r.samples(d[r.header..d.len()], 0, p.from[k].to_u64(), t, t + 1)?[0] }
+            }
+            assert((new[t] - want).abs() <= 0.5001 * r.channels[i].gain)
+        }
+    }
+    let why = ""
+    for i in 0..r.channels.len() {
+        if r.channels[i].kind is .Scalp { continue }
+        let _ = r.mend([i.to_u32()]) catch { e => { why = e.message(); Patch { channels: [], from: [], shares: [] } } }
+        assert(why == Bad.Placeless.message() || why == Bad.MixedRates.message())
+        break
+    }
+}

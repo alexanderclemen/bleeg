@@ -646,15 +646,20 @@ fn Recording.taken(r: Recording, d: [u8], first: u64, cut: Cut) -> Vec<Vec<f64>>
 /// steps, so a sample that changes by less than half a step stays as it is. Returns how many samples would have left
 /// the range that the header gives, and stay at its edge.
 pub fn Recording.patch(r: Recording, d: [u8], mut part: [u8], cut: Cut) -> u64 fails { Bad } {
-    if d.len() < r.header { fail .Truncated }
     let gone = r.taken(part, 0, cut)?
+    r.lower(d, mut part, cut.channels, gone)?
+}
+
+/// Take these values off the samples of some channels in a run of whole records, in place, as `patch` does.
+fn Recording.lower(r: Recording, d: [u8], mut part: [u8], channels: Vec<u32>, gone: Vec<Vec<f64>>) -> u64 fails { Bad } {
+    if d.len() < r.header { fail .Truncated }
     let ns = r.channels.len()
     let w = r.width()
     let edge: u64 = 0
-    for i in 0..cut.channels.len() {
+    for i in 0..channels.len() {
         // A channel that was named twice holds the same twice and loses it once.
-        if cut.channels[0..i].to_vec().contains(cut.channels[i]) { continue }
-        let c = cut.channels[i].to_u64()
+        if channels[0..i].to_vec().contains(channels[i]) { continue }
+        let c = channels[i].to_u64()
         let n = r.channels[c].count
         let one = number(d, 256 + 120 * ns + 8 * c, 8)?
         let two = number(d, 256 + 128 * ns + 8 * c, 8)?

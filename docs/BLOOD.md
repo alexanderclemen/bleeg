@@ -23,6 +23,7 @@ each function are the reference.
 | `alike.blood` | how alike patterns are within people and between them: `alike` |
 | `forecast.blood` | whether measures foretell seizures, and how good a forecast is: `foretell`, `score_forecast` |
 | `ica.blood` | independent components: `ica` |
+| `repair.blood` | bad electrodes: `signs` and `odd_ones` find them, `Recording.mend` and `Recording.repair` make them up |
 | `places.blood`, `topography.blood` | electrode places, `neighbours`, and maps of the head: `topography` |
 | `picture.blood` | a page as SVG: `Recording.svg` |
 | `clean.blood` | taking the person out: `Recording.clean_header`, `Recording.clean_notes` |
@@ -81,6 +82,18 @@ dealt out to the people at random, 1000 times or `--permutations`.
 
 `ica FILE OUT.csv` writes the components with their maps, `ica FILE OUT.edf --remove blinks` a copy without them. A copy keeps its format,
 so its name has to end like the original's: `.edf` or `.bdf`. `map` draws the tables of `bands`, `average` and `ica`.
+
+`repair FILE OUT.csv` tells which electrodes on the head look broken, and `repair FILE OUT.edf` writes a copy in which these are made up from the others, or those named with `--bad A,B`. All else in
+the copy stays as it is. Look at the table and at the traces before you trust it with your data.
+
+An electrode is judged against all others in windows of four seconds, at most 150 of them spread over the recording, after a high-pass of 1 Hz. In a window it is bad when it is
+
+- flat: it varies by less than 0.1 µV or a twentieth of what the others do,
+- noisy: above 40 Hz it is more than four times as strong as the others, and stronger than its own slower activity,
+- much too large: more than four times as large as the others,
+- unlike all others: it correlates with none of them by 0.4 or more.
+
+It counts as broken when that holds for at least half of the time. This needs eight electrodes or more. What it would have shown follows from the good ones by spherical splines, for which its place has to be known by its name.
 
 MEG: name the first `.fif` file, or the `.ds` folder. `--channels mag`, `grad` or `eeg` chooses all good channels of a kind, `--projections` takes out the outside noise that `info` lists, and `--reject mag=4000,grad=3000`
 gives each kind its limit. The sensors have no standard places, so `map` and its `--places RECORDING` take them from the recording.
@@ -159,4 +172,4 @@ pytest python/tests                          # the Python package, after pip ins
 
 The viewer's tests need `playwright-core` and a Chromium, and the outside checks need Python; they say how at the top:
 [`js/test/viewer.test.mjs`](../js/test/viewer.test.mjs), and the `compare_*.py` in
-[`tests`](../tests). `compare_forecast.py` sets `measures`, `foretell` and `score` against the Python package, and `compare_gallery.py` the [worked examples](../examples/gallery/README.md) against MNE. Whole questions on public recordings, answered by MNE and by bleeg, are in [`demos`](../demos).
+[`tests`](../tests). `compare_forecast.py` sets `measures`, `foretell` and `score` against the Python package, and `compare_gallery.py` the [worked examples](../examples/gallery/README.md) against MNE. `compare_repair.py` sets `repair` against MNE and plants faults in recordings. Whole questions on public recordings, answered by MNE and by bleeg, are in [`demos`](../demos).

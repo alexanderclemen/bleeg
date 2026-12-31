@@ -30,6 +30,8 @@ pub enum Bad {
     NoRaw
     OddFif
     NotCtf
+    FewElectrodes
+    Placeless
 }
 
 pub fn Bad.message(b: Bad) -> str {
@@ -59,6 +61,8 @@ pub fn Bad.message(b: Bad) -> str {
         .NoRaw => "This FIF file holds no continuous recording. Averages, epochs and other results of an analysis can't be opened.",
         .OddFif => "This FIF file stores its samples in a way that isn't supported.",
         .NotCtf => "These files don't fit together as a CTF recording (.ds).",
+        .FewElectrodes => "Which electrodes are bad can only be told by comparing eight or more on the head.",
+        .Placeless => "A bad electrode can only be made up when its place and those of three or more good ones are known, by names of the 10-20 or 10-10 system.",
     }
 }
 

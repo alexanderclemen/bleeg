@@ -27,6 +27,7 @@ The scripts are in [`tests`](../tests); each fails when the tools disagree.
 | Effect sizes and their intervals | SciPy, R (effectsize) | 1e-8 |
 | Analysis of variance: one to three factors, groups of different size | MNE, SciPy, R (afex) | 1e-8 |
 | Clusters of F | MNE | the same clusters, p within chance |
+| Bad electrodes made up from the others (at the same places) | MNE | half a step of the file, from rounding |
 | Electrode places | MNE | 0.05 mm, from rounding |
 
 **On many kinds of files:** [`compare_openneuro.py`](../tests/compare_openneuro.py) takes one recording from every OpenNeuro dataset that has EDF, BDF or
@@ -114,6 +115,8 @@ Repeat it with [`bench/compare.py`](../bench/compare.py). EDFbrowser and EEGLAB 
 | Power spectrum, frequency bands | yes | yes | no | no |
 | Epochs, averages, evoked potentials | yes | yes | no | no |
 | Artefact removal (ICA) | FastICA | FastICA, Infomax, Picard | no | no |
+| Make up bad electrodes | yes | yes | no | no |
+| Find bad channels | on the head | yes, EEG and MEG in other ways | no | no |
 | t-tests, analysis of variance, cluster permutation test | yes | yes | no | no |
 | Effect sizes with intervals; a table of trials for R | yes | the table | no | no |
 | Regression, threshold-free clusters (TFCE) | no | yes | no | no |
@@ -131,6 +134,11 @@ doesn't know artefacts.
 **Inside the skull.** Contacts are told from electrodes on the head by their names alone, by rows of numbers that no cap has. Checked against the channel lists of 16 public datasets; what is missed are mostly electrodes with one or two contacts.
 Unused inputs with such names count as contacts too, so name them, and bad contacts, with `bad`. Caps with names of their own could be mistaken; among 338 public recordings only the
 implanted ones changed. More than 18 contacts on one electrode are taken for a grid with rows of eight. Lists of bad channels (BIDS `channels.tsv`), places in the brain and the subtraction of white matter aren't there.
+
+**Bad electrodes.** Tried on 32 public recordings of rest with 64 electrodes ([`compare_repair.py`](../tests/compare_repair.py)), each with six planted faults: a flat, a noisy and a disconnected electrode were found in all 32,
+also when it was disconnected for 70 % of the time only, and one that was eight times too large in 28. One that was disconnected for a quarter of the time counts as good. Without planted faults 5 of the 2048 electrodes were called
+broken; nobody has checked those by eye. Strong muscles at the temples can look like a noisy electrode. What is made up is an estimate that adds nothing new: its correlation with what the electrode really showed was 0.89 in the median recording, and
+below 0.5 in five, so don't draw conclusions from a repaired electrode alone. The recording's own reference, if it is kept as a channel of zeros, is called flat.
 
 **Power of a band over time** varies as slowly as the parts of 10 Hz are wide, so a sudden start looks spread over about 50 ms to both sides. Remove the mains hum inside the band with several notches.
 

@@ -27,7 +27,7 @@ struct Spline {
     steps: Vec<(f64, f64, f64)>
 }
 
-priv fn on_sphere(x: f64, y: f64, z: f64) -> (f64, f64, f64) {
+fn on_sphere(x: f64, y: f64, z: f64) -> (f64, f64, f64) {
     let r = (x * x + y * y + z * z).sqrt()
     (x / r, y / r, z / r)
 }
@@ -57,19 +57,21 @@ priv fn bump(cosine: f64, how: [(f64, f64, f64)]) -> f64 {
     one * c - two / 2.0
 }
 
-/// The field through these values at these directions, which have to differ from each other.
-fn spline(at: Vec<(f64, f64, f64)>, values: Vec<f64>) -> Spline {
-    // One equation per electrode, and one that lets the weights add up to 0.
+/// Weights at these directions, and last a level, so that the field is `values` there and the weights add up to `sum`.
+/// `soft` lets the field pass a little beside the values, which keeps the weights of close neighbours small.
+fn fitted(at: Vec<(f64, f64, f64)>, values: Vec<f64>, sum: f64, soft: f64, how: [(f64, f64, f64)]) -> Vec<f64> {
+    // One equation per electrode, and one for the sum of the weights.
     let n = at.len()
     let w = n + 2
-    let how = steps()
     let m: Vec<f64> = Vec.filled((n + 1) * w, 0.0)
     for i in 0..n {
         for j in 0..n { m[i * w + j] = bump(at[i].0 * at[j].0 + at[i].1 * at[j].1 + at[i].2 * at[j].2, how) }
+        m[i * w + i] += soft
         m[i * w + n] = 1.0
         m[n * w + i] = 1.0
         m[i * w + n + 1] = values[i]
     }
+    m[n * w + n + 1] = sum
     for c in 0..n + 1 {
         let best = c
         for r in c + 1..n + 1 {
@@ -87,8 +89,23 @@ fn spline(at: Vec<(f64, f64, f64)>, values: Vec<f64>) -> Spline {
             for k in c..w { m[r * w + k] -= f * m[c * w + k] }
         }
     }
-    let x: Vec<f64> = [m[i * w + n + 1] / m[i * w + i] for i in 0..n + 1]
+    [m[i * w + n + 1] / m[i * w + i] for i in 0..n + 1]
+}
+
+/// The field through these values at these directions, which have to differ from each other.
+fn spline(at: Vec<(f64, f64, f64)>, values: Vec<f64>) -> Spline {
+    let n = at.len()
+    let how = steps()
+    let x = fitted(at, values, 0.0, 0.0, how)
     Spline { at: at.clone(), weights: x[0..n].to_vec(), level: x[n], steps: move how }
+}
+
+/// How much of the value at each of these directions makes up the value of the field at `to`; together 1. The
+/// equations of a spline are the same from both sides, so solving them once for `to` is enough.
+fn shares(at: Vec<(f64, f64, f64)>, to: (f64, f64, f64), soft: f64) -> Vec<f64> {
+    let how = steps()
+    let x = fitted(at, [bump(p.0 * to.0 + p.1 * to.1 + p.2 * to.2, how) for p in at], 1.0, soft, how)
+    x[0..at.len()].to_vec()
 }
 
 fn Spline.value(f: Spline, x: f64, y: f64, z: f64) -> f64 {

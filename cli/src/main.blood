@@ -30,6 +30,10 @@ Tables are written as CSV and pictures as SVG. Every table has a line of names o
   ica FILE OUT.csv [options]   take the recording apart into components: their maps, and which are blinks or heartbeats
   ica FILE OUT.edf --remove blinks|1,4 [--heartbeat]
                                a copy without these components, everything else untouched
+  repair FILE OUT.csv          which electrodes on the head look broken, and why
+  repair FILE OUT.edf [--bad A,B]
+                               a copy in which these electrodes, or those that look broken, are made up from the others,
+                               everything else untouched
   measures FILE OUT [options]  what a long recording does over time: 58 measures of each channel and 57 of all together, for
                                one piece after another. A run that stopped goes on where it was when you repeat it
   foretell TABLE OUT --seizures TABLE [options]
@@ -95,6 +99,8 @@ Options for ica, which finds the components in what --from, --seconds, --low (1)
   --components N               at most so many
   --eog A,B, --ecg A           channels that show the eyes and the heart, if their names don't say so
   --seed N                     another start of the search (1)
+Options for repair:
+  --from S, --seconds S        look for broken electrodes only in this part; what is found is made up everywhere
 Options for svg:
   --scale UV                   microvolts per row (100)
   --width PX, --row PX, --positive-up
@@ -124,7 +130,7 @@ Options for map:
 
 priv fn known(cmd: str) -> bool {
     match cmd {
-        "info" | "notes" | "csv" | "svg" | "clean" | "spectrum" | "bands" | "average" | "epochs" | "map" | "compare" | "trials" | "effect" | "ica" | "sample" | "measures" | "foretell" | "score" | "group" | "alike" => true,
+        "info" | "notes" | "csv" | "svg" | "clean" | "spectrum" | "bands" | "average" | "epochs" | "map" | "compare" | "trials" | "effect" | "ica" | "sample" | "measures" | "foretell" | "score" | "group" | "alike" | "repair" => true,
         _ => false,
     }
 }
@@ -622,7 +628,7 @@ priv fn run(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fa
     let power = cmd == "spectrum" || cmd == "bands"
     let windowed = cmd == "trials" || cmd == "effect"
     let cuts = cmd == "average" || cmd == "epochs" || cmd == "compare" || windowed
-    let writes = cmd == "measures" || cmd == "csv" || cmd == "svg" || cmd == "clean" || cmd == "ica" || power || cuts
+    let writes = cmd == "measures" || cmd == "csv" || cmd == "svg" || cmd == "clean" || cmd == "ica" || cmd == "repair" || power || cuts
     if !writes && cmd != "info" && cmd != "notes" { fail Wrong { why: "no command called $cmd" } }
     if a[1].starts_with("--") { fail Wrong { why: "the recording comes first: bleeg $cmd FILE${if writes { " OUT [options]" } else { "" }}" } }
     if writes && (a.len() < 3 || a[2].starts_with("--")) { fail Wrong { why: "$cmd needs a name for the result, right after the recording" } }
@@ -639,6 +645,11 @@ priv fn run(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fa
     if cmd == "notes" {
         if r.pauses.len() > 0 { std.sys.Stdio.eprintln("This recording has ${r.pauses.len()} ${if r.pauses.len() == 1 { "pause" } else { "pauses" }}. Times count what was recorded and leave them out; see them with: bleeg info ${a[1]}") }
         for n in annotations(a[1], file, "")? { say("${n.at}\t${n.lasts}\t${n.text.replace("\t", " ").replace("\n", " ")}\n") }
+        return
+    }
+    if cmd == "repair" {
+        spare(a[2], parts_of(a[1], file))?
+        repair(a, r, file.head)?
         return
     }
     let o = options(cmd, a, 3)?

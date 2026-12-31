@@ -218,4 +218,17 @@ for want, *a in (("3 tables and 2 names", *A, "--people", "1,1", *COLUMN), ("3 t
     says(want, "alike", "o", *a)
 says("the name of the result comes first", "alike", *A, "--people", "1,2", *COLUMN)
 says("alike needs a name", "alike", "--people", "1,2", *A)
+# Bad electrodes: found, or named and made up in a copy that is otherwise the same.
+says("no electrode looks broken", "repair", "s.edf", "odd.csv", code=0)
+g = table("odd.csv")
+check("a verdict for every electrode", g[0][:3] == ["channel", "verdict", "bad (% of the time)"] and len(g) > 19 and all(r[1] == "good" for r in g[1:]), g)
+says("1 electrode made up from", "repair", "s.edf", "fixed.edf", "--bad", "C3", code=0)
+old, new = (open(n, "rb").read() for n in ("s.edf", "fixed.edf"))
+check("a copy of the same length and with the same header", len(old) == len(new) and old != new and old[:256] == new[:256])
+run("csv", "s.edf", "old.csv", "--bad", "C3"); run("csv", "fixed.edf", "new.csv", "--bad", "C3")
+check("the other channels stay", open("old.csv", "rb").read() == open("new.csv", "rb").read())
+for want, *a in (("there is no broken electrode", "s.edf", "o.edf"), ("can't be a .csv", "s.edf", "o.csv", "--bad", "C3"), ("no channel called X9", "s.edf", "o.edf", "--bad", "X9"), ("has to end in .edf", "s.edf", "o.bdf", "--bad", "C3"),
+                 ("eight or more", "ears.edf", "o.csv"), ("three or more good ones", "ears.edf", "o.edf", "--bad", "Fz"), ("no single electrode", "slow.edf", "o.edf", "--bad", "EMG"), ("repair doesn't know --low", "s.edf", "o.csv", "--low", 1),
+                 ("is only", "s.edf", "o.csv", "--from", 1e6), ("--bad needs a value", "s.edf", "o.edf", "--bad"), ("can't replace", "s.edf", "s.edf", "--bad", "C3")):
+    says(want, "repair", *a)
 sys.exit(bad > 0)
