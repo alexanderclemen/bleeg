@@ -164,3 +164,75 @@ export function spread(maps, lines, { groups, start, limit, marks, xlabel, title
   out.push(`<g fill="${SOFT}" text-anchor="middle">${ticks([start, start + many], 9).map(t => `<text x="${f(X(t))}" y="${f(end + 19)}">${t}</text>`).join('')}<text x="${left + wide / 2}" y="${f(end + 41)}">${text(xlabel)}</text></g>`);
   return out.join('\n') + '\n</svg>\n';
 }
+
+/**
+ * A page with one head that moves through time by itself or by a bar. `frames` has a map of the head (SVG) for every second from `start` on, all of one scale,
+ * and `means` a value from -1 to 1 for each, which colours the bar. `long` is the length of the seizure.
+ */
+export function moving(frames, { means, start, long, limit, title, note, search }) {
+  const parts = frames.map(svg => { const s = dark(svg).replace(/<title>.*?<\/title>/g, ''), a = s.indexOf('<g stroke="#1b1e23"'), b = s.indexOf('</g>', a) + 4; return { ground: s.slice(0, a).match(/<circle[^>]*\/>\s*$/)[0].trim(), inside: s.slice(a, b), before: s.slice(0, a).replace(/<circle[^>]*\/>\s*$/, '').replace(/<rect width="100%"[^>]*\/>/, ''), after: s.slice(b) }; });
+  const [w, h] = frames[0].match(/width="([\d.]+)" height="([\d.]+)"/).slice(1).map(Number), last = start + frames.length - 1, at = t => `${+(100 * (t - start) / (last - start)).toFixed(2)}%`;
+  // The colours of every second; the coordinates as whole numbers, which is half a pixel here.
+  const maps = parts.map(p => (p.ground + p.inside).replace(/\n/g, '').replace(/(d|cx|cy|r)="([^"]*)"/g, (_, k, v) => `${k}="${v.replace(/\d+\.\d+/g, n => Math.round(n))}"`));
+  const head = parts[0].before.replace(/<svg [^>]*>/, `<svg viewBox="0 0 ${w} ${+(h * .885).toFixed(0)}" role="img" aria-label="Map of the head seen from above">`) + '<g id="map"></g>' + parts[0].after.replace(/<rect x=[\s\S]*$/, '</svg>');
+  const steps = means.map((v, i) => `${shade(v)} ${+(100 * i / (means.length - 1)).toFixed(1)}%`).join(',');
+  const scale = Array.from({ length: 9 }, (_, i) => shade(i / 4 - 1)).join(',');
+  return `<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>${text(title)}</title>
+<meta name="claude:search" content="${text(search)}">
+<meta name="viewport" content="width=device-width">
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box;min-width:0}
+body{margin:0;background:${PAPER};color:${INK};font:16px/1.5 ${FONT}}
+main{max-width:620px;margin:auto;padding:20px 16px 28px}
+h1{font-size:19px;line-height:1.3;font-weight:600;margin:0}
+#stage{background:${PAPER}}
+#time{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin-top:10px}
+#second{font-size:40px;line-height:1.1;font-variant-numeric:tabular-nums}
+#phase{color:${SOFT};text-align:right}#phase.on{color:#ff5a70}
+#head{position:relative;max-width:500px;margin:0 auto}#head svg{display:block;width:100%;height:auto}
+#head span{position:absolute;bottom:4%;color:${SOFT};font-size:14px}#head span:first-child{left:0}#head span:nth-child(2){right:0}
+#bar{position:relative;padding:24px 0 26px}
+#bar i{position:absolute;top:4px;bottom:26px;width:2px;background:${RED}}
+#bar b{position:absolute;bottom:0;font-weight:400;font-size:13px;color:${SOFT};transform:translateX(-50%);white-space:nowrap}
+#t{appearance:none;-webkit-appearance:none;display:block;width:100%;height:28px;margin:0;border-radius:0;background:linear-gradient(90deg,${steps});cursor:grab;touch-action:pan-y}
+#t:active{cursor:grabbing}#t:focus-visible{outline:2px solid ${INK};outline-offset:4px}
+#t::-webkit-slider-thumb{-webkit-appearance:none;width:14px;height:44px;border:2px solid ${PAPER};border-radius:7px;background:${INK}}
+#t::-moz-range-thumb{width:10px;height:40px;border:2px solid ${PAPER};border-radius:7px;background:${INK}}
+#more{display:flex;flex-wrap:wrap;align-items:center;gap:12px 24px;margin-top:12px}
+button{min-width:96px;min-height:44px;font:inherit;color:${PAPER};background:${INK};border:0;border-radius:4px;cursor:pointer}button:focus-visible{outline:2px solid ${RED};outline-offset:3px}
+#scale{flex:1 1 220px;font-size:13px;color:${SOFT}}#scale div{height:10px;background:linear-gradient(90deg,${scale})}#scale p{display:flex;justify-content:space-between;margin:4px 0 0}
+#note{color:${SOFT};font-size:14px;margin:20px 0 0}
+</style></head><body><main>
+<div id="stage"><h1>${text(title)}</h1>
+<div id="time"><span id="second"></span><span id="phase"></span></div>
+<div id="head"><span>left</span><span>right</span>${head}</div>
+<div id="bar"><i style="left:${at(0)}"></i><i style="left:${at(long)}"></i><input id="t" type="range" min="${start}" max="${last}" value="${start}" step="1" aria-label="Seconds after the marked start of the seizure"><b style="left:${at(0)}">start</b><b style="left:${at(long)}">end</b></div></div>
+<div id="more"><button id="play">Pause</button><div id="scale"><div></div><p><span>-${limit} dB</span><span>as before</span><span>+${limit} dB</span></p></div></div>
+<p id="note">${text(note)}</p>
+</main><script>{
+const MAPS = ${JSON.stringify(maps)};
+const START = ${start}, LONG = ${long}, $ = id => document.getElementById(id), bar = $('t'), map = $('map');
+let clock = null;
+function show() {
+  const t = +bar.value;
+  map.innerHTML = MAPS[t - START];
+  $('second').textContent = t + ' s';
+  $('phase').textContent = t < 0 ? 'before the seizure' : t <= LONG ? 'seizure' : 'after the seizure';
+  $('phase').className = t >= 0 && t <= LONG ? 'on' : '';
+  bar.setAttribute('aria-valuetext', t + ' seconds, ' + $('phase').textContent);
+}
+function play(on) {
+  clearInterval(clock);
+  clock = on ? setInterval(() => { bar.value = +bar.value < +bar.max ? +bar.value + 1 : START; show(); }, 100) : null;
+  $('play').textContent = on ? 'Pause' : 'Play';
+}
+bar.addEventListener('pointerdown', () => play(false));
+bar.addEventListener('input', () => { play(false); show(); });
+$('play').addEventListener('click', () => play(!clock));
+show();
+play(!matchMedia('(prefers-reduced-motion: reduce)').matches);
+}</script></body></html>
+`;
+}
+export const savePage = (html, name) => writeFileSync(`${FIGURES}${name}.html`, html);

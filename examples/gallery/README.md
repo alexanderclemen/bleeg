@@ -53,7 +53,12 @@ power doesn't rise, and movement raises power too, so this is no detector. [`sei
 
 ![Eight maps of the head and a heatmap of all pairs of electrodes during one seizure](figures/seizures-spread.svg)
 
-How one of these seizures spreads, second by second. Each row is a pair of neighbouring electrodes, and the red lines are the marked start and end. From 15 to 45 seconds the power at the
+![One head from above: the colours change second by second through a seizure](figures/seizure-moving.gif)
+
+The same seizure as one moving head. To go through it by hand, download [`seizure-moving.html`](figures/seizure-moving.html) and open it: the bar under the head moves through time.
+Red is more power than in the minutes before, up to 18 dB, and blue is less. Neighbouring seconds are blended here, and at the rim, beyond the outer dots, the colours are only a guess.
+
+How this seizure spreads: in the heatmap each row is a pair of neighbouring electrodes, and the red lines are the marked start and end. From 15 to 45 seconds the power at the
 left temple (F7-T7) is 8 to 9 dB above the minutes before, at the right one (F8-T8) only 1 to 2 dB. After 45 seconds the right side follows, and both reach about 12 dB. At the end
 it stops everywhere at once. This person (chb05) was picked from the 22 because the spread shows well; in many others the power rises everywhere at nearly the same time. The scalp
 shows where the signals arrive, not where in the brain they begin.
