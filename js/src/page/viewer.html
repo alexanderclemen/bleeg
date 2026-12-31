@@ -53,7 +53,7 @@
     <label title="Peak to peak, in any channel"><span>Drop above, <span id="rejectunit">µV</span></span><input id="reject" type="number" min="0" step="10" placeholder="Off"></label>
     <button id="test" hidden>Test the difference</button>
   </div>
-  <div class="ask" data-view="ica" hidden><button id="find">Find components</button><span id="spent" aria-hidden="true"></span><button id="cut" hidden>Remove from the traces</button><button id="uncut" hidden>Put back</button></div>
+  <div class="ask" data-view="ica" hidden><button id="find">Find components</button><span id="spent" aria-hidden="true"></span><button id="cut" hidden>Remove from the traces</button><button id="uncut" hidden>Put back</button><button id="keepcleaned" hidden title="Three files in the BrainVision format, which belong together">Save cleaned copy</button></div>
   <div class="ask" data-view="more" hidden>
     <label>Analysis<select id="task"><option value="rhythms">Rhythms and background<option value="timefreq">Time and frequency<option value="connect">Connections<option value="decode">Decoding<option value="microstates">Microstates<option value="sleep">Sleep stages<option value="repair">Broken electrodes</select></label>
     <label data-field="around">Around<select id="around"></select></label>

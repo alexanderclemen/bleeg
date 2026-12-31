@@ -228,8 +228,11 @@ def gather(what: Any) -> tuple[Source | Joined, np.ndarray, dict[str, Any]]:
     data, marks = beside(names["data"]), beside(names["markers"])
     if data is None:
         raise EegError("missing-file", f"This header belongs to {names['data']}, which isn't beside it." if names["data"] else "This header doesn't name the file with the samples.")
+    own = [source.path, data, marks]
     source = Source(data)
     facts = json.loads(engine.text("eeg_open", head, source.size))
+    # A copy may take the place of none of these.
+    facts["own"] = [p for p in own if p]
     if marks is not None:
         markers = Source(marks)
         if markers.size > MOST_MARKERS:

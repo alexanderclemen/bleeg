@@ -1,0 +1,145 @@
+namespace bleeg
+
+// Writing a recording of any format as a BrainVision one: it holds numbers as they are, runs of any length between pauses, and
+// annotations, and most programs for EEG read it. The two text files are made here and the samples are 32-bit floats, a frame after another.
+
+/// Seconds from 1970 to the start in the header, or none when it doesn't tell a day.
+priv fn Recording.began(r: Recording) -> Option<i64> {
+    let d = r.date.split(".")
+    let t = r.time.replace(":", ".").split(".")
+    if d.len() != 3 || t.len() != 3 { return .None }
+    let n: Vec<i64> = [std.num.parse_i64((if i < 3 { d[i] } else { t[i - 3] }).trim()) ?? -1 for i in 0..6]
+    if n[0] < 1 || n[0] > 31 || n[1] < 1 || n[1] > 12 || n[2] < 0 || n[2] > 99 || n[3] < 0 || n[3] > 23 || n[4] < 0 || n[4] > 59 || n[5] < 0 || n[5] > 59 { return .None }
+    let y = if n[2] >= 85 { 1900 + n[2] } else { 2000 + n[2] }
+    .Some(day_number(y, n[1], n[0]) * 86400 + n[3] * 3600 + n[4] * 60 + n[5])
+}
+
+/// Days since 1970, with the year beginning in March, so that the leap day comes last.
+fn day_number(y: i64, m: i64, day: i64) -> i64 {
+    let yy = if m <= 2 { y - 1 } else { y }
+    let mm = if m <= 2 { m + 9 } else { m - 3 }
+    365 * yy + yy / 4 - yy / 100 + yy / 400 + (153 * mm + 2) / 5 + day - 1 - 719468
+}
+
+priv fn padded(x: i64, width: u64) -> str {
+    let s = "$x"
+    while s.len() < width { s = "0$s" }
+    s
+}
+
+/// "20131113161403794232" for microseconds since 1970.
+fn stamp(micros: i64) -> str {
+    let days = micros / 86400000000
+    let rest = micros % 86400000000
+    if rest < 0 {
+        rest += 86400000000
+        days -= 1
+    }
+    let y: i64 = 1970 + days / 366
+    while day_number(y + 1, 1, 1) <= days { y += 1 }
+    while day_number(y, 1, 1) > days { y -= 1 }
+    let m: i64 = 12
+    while day_number(y, m, 1) > days { m -= 1 }
+    let s = rest / 1000000
+    "${padded(y, 4)}${padded(m, 2)}${padded(days - day_number(y, m, 1) + 1, 2)}${padded(s / 3600, 2)}${padded(s / 60 % 60, 2)}${padded(s % 60, 2)}${padded(rest % 1000000, 6)}"
+}
+
+/// A name or text for these files, in which a comma ends a field and a line ends an entry.
+priv fn one_field(s: str) -> str {
+    let out = s.replace(",", "\\1")
+    for x in ["\r", "\n", "\t", "\0"] { out = out.replace(x, " ") }
+    out.trim().clone()
+}
+
+/// What a copy holds.
+pub struct Kept {
+    /// The name of the three files without their endings.
+    pub stem: str
+    /// Name and unit of each line.
+    pub lines: Vec<(str, str)>
+    pub rate: f64
+    /// Which samples of the recording, counted at this rate.
+    pub from: u64
+    pub to: u64
+    pub notes: Vec<Note>
+    /// Say when it was recorded.
+    pub dated: bool = true
+}
+
+pub fn Kept.header(k: Kept) -> str {
+    let o = std.bytes.Bytes.new()
+    o.push_str("Brain Vision Data Exchange Header File Version 1.0\r\n; Written by bleeg\r\n\r\n[Common Infos]\r\nCodepage=UTF-8\r\nDataFile=${k.stem}.eeg\r\nMarkerFile=${k.stem}.vmrk\r\n")
+    o.push_str("DataFormat=BINARY\r\nDataOrientation=MULTIPLEXED\r\nDataType=TIMEDOMAIN\r\nNumberOfChannels=${k.lines.len()}\r\nDataPoints=${k.to - k.from}\r\nSamplingInterval=${1000000.0 / k.rate}\r\n")
+    o.push_str("\r\n[Binary Infos]\r\nBinaryFormat=IEEE_FLOAT_32\r\n\r\n[Channel Infos]\r\n; name, reference, resolution, unit\r\n")
+    for i in 0..k.lines.len() {
+        let (name, unit) = k.lines[i].clone()
+        // Without a unit everybody takes it for microvolts.
+        o.push_str("Ch${i + 1}=${one_field(name)},,1,${if unit.trim().len() == 0 { "n/a" } else { one_field(unit) }}\r\n")
+    }
+    o.to_str() ?? ""
+}
+
+/// The markers: where each run without a pause begins and when that was, and the annotations.
+pub fn Recording.kept_markers(r: Recording, k: Kept) -> str {
+    let o = std.bytes.Bytes.new()
+    o.push_str("Brain Vision Data Exchange Marker File Version 1.0\r\n\r\n[Common Infos]\r\nCodepage=UTF-8\r\nDataFile=${k.stem}.eeg\r\n\r\n[Marker Infos]\r\n; type, description, position, size, channel (0 is all), date\r\n")
+    let began: Option<i64> = if k.dated { r.began() } else { .None }
+    let number: u64 = 0
+    // A pause of unknown length says so by having no date. The first run always has its line.
+    let runs: Vec<(u64, bool)> = [(k.from, true)]
+    for p in r.pauses {
+        let at = (r.pause_at(p) * k.rate).round().to_u64()
+        if at > k.from && at < k.to { runs.push((at, p.lasts.is_finite())) }
+    }
+    for (at, sure) in runs {
+        number += 1
+        let when = if began is .Some(s) && sure { ",${stamp(s * 1000000 + (r.elapsed(at.to_f64() / k.rate) * 1000000.0).round().to_i64())}" } else { "" }
+        o.push_str("Mk$number=New Segment,,${at - k.from + 1},1,0$when\r\n")
+    }
+    for n in k.notes {
+        let at = (n.at * k.rate).round_ties_even()
+        if !(at >= k.from.to_f64()) || !(at < k.to.to_f64()) { continue }
+        // BrainVision has a type and a description, and bleeg and MNE put a slash between them.
+        let cut: u64 = 0
+        while cut < n.text.len() && n.text.byte(cut) != '/' { cut += 1 }
+        let sort = n.text[0..cut].clone()
+        if sort == "New Segment" { continue }
+        let known = cut < n.text.len() && ["Stimulus", "Response", "Comment", "SyncStatus", "Bad Interval", "Trigger", "Toggle"].any({ s => s == sort })
+        let text = if known { n.text[cut + 1..n.text.len()].clone() } else { n.text.clone() }
+        let place = at.to_u64() - k.from
+        let size = std.f64.min(std.f64.max((n.lasts * k.rate).round(), 1.0), (k.to - k.from - place).to_f64())
+        number += 1
+        o.push_str("Mk$number=${if known { sort } else if says_bad(n.text) { "Bad Interval" } else { "Comment" }},${one_field(text)},${place + 1},${size.to_u64()},0\r\n")
+    }
+    o.to_str() ?? ""
+}
+
+/// Lines of equal length as the bytes of these files.
+pub fn frames(lines: Vec<Vec<f64>>, mut out: std.bytes.Bytes) {
+    if lines.len() == 0 { return }
+    for i in 0..lines[0].len() {
+        for l in lines { out.push_u32_le(l[i].to_f32().to_bits()) }
+    }
+}
+
+/// Put what the good electrodes make up in place of the bad ones, in lines that are channels as recorded.
+pub fn Patch.fill(p: Patch, channels: Vec<u32>, mut x: Vec<Vec<f64>>) fails { Bad } {
+    let n = p.from.len()
+    let place: Vec<u64> = []
+    for c in p.from {
+        let i: u64 = 0
+        while i < channels.len() && channels[i] != c { i += 1 }
+        if i == channels.len() { fail .BadShape }
+        place.push(i)
+    }
+    for k in 0..p.channels.len() {
+        let y: Vec<f64> = Vec.filled(x[0].len(), 0.0)
+        for i in 0..n {
+            let s = p.shares[k * n + i]
+            for t in 0..y.len() { y[t] += s * x[place[i]][t] }
+        }
+        for i in 0..channels.len() {
+            if channels[i] == p.channels[k] { x[i] = y.clone() }
+        }
+    }
+}

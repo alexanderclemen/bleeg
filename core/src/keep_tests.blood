@@ -1,0 +1,28 @@
+namespace bleeg
+
+test "dates become stamps, also around midnight and leap days" {
+    assert stamp(0) == "19700101000000000000"
+    assert stamp(day_number(2024, 2, 29) * 86400000000 + 86399999999) == "20240229235959999999"
+    assert stamp(day_number(2024, 12, 31) * 86400000000) == "20241231000000000000"
+    assert stamp(-1) == "19691231235959999999"
+}
+
+test "a copy reads as what was written" {
+    let d = sample()
+    let r = parse(d, d.len()) catch { _ => return }
+    let notes: Vec<Note> = [Note { at: 1.0, lasts: 0.0, text: "Stimulus/S  1" }, Note { at: 2.0, lasts: 1.5, text: "BAD, very" }, Note { at: 3.0, lasts: 0.0, text: "T1" }, Note { at: 200.0, lasts: 0.0, text: "late" }]
+    let k = Kept { stem: "x", lines: [("Cz", "µV"), ("a,b", "")], rate: 256.0, from: 256, to: 1024, notes: notes }
+    let bytes = std.bytes.Bytes.new()
+    frames([[1.5, -2.0], [0.25, 1000000.0]], mut bytes)
+    let c = parse(std.bytes.of_str(k.header()), 768 * 8) catch { _ => return }
+    assert c.records == 768 && c.rate(0) == 256.0 && !c.short
+    assert c.channels[1].label == "a,b" && c.channels[0].kind is .Scalp && c.channels[1].kind is .Other
+    assert (c.samples(std.bytes.Bytes.into_vec(move bytes), 0, 1, 0, 2) ?? []) == [0.25, 1000000.0]
+    let m = c.markers(std.bytes.of_str(r.kept_markers(k))) ?? Markers { notes: [], segments: [], date: "", time: "" }
+    assert m.date == "01.01.26" && m.time == "10.00.01"
+    assert m.notes.len() == 3 && m.notes[0].text == "Stimulus/S  1" && m.notes[1].text == "Bad Interval/BAD, very" && m.notes[2].text == "Comment/T1"
+    assert m.notes[0].at == 0.0 && m.notes[1].at == 1.0 && m.notes[1].lasts == 1.5
+    k.dated = false
+    let bare = c.markers(std.bytes.of_str(r.kept_markers(k))) ?? Markers { notes: [], segments: [], date: "x", time: "" }
+    assert bare.date == ""
+}

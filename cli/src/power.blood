@@ -89,6 +89,24 @@ struct Part {
 
 /// The stretches of time that the options ask for, each of which gets its own row.
 fn parts(path: str, file: Opened, o: Options) -> Vec<Part> needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+    let out = all_parts(path, file, o)?
+    if o.keep_bad { return out }
+    let notes = if o.notes.len() > 0 { annotations(path, file, o.notes)? } else { worded(path, file)? }
+    let lost = 0.0
+    for p in mut out {
+        // Whoever names such an annotation wants to see it.
+        if bleeg.says_bad(p.during) { continue }
+        let left = bleeg.unspoiled(p.spans, bleeg.bad_spans(notes, []))
+        lost += long(p.spans) - long(left)
+        p.spans = left
+    }
+    if lost > 0.0 { tell("${bleeg.brief((lost * 10.0).round() / 10.0)} s are left out because they are marked as bad; --keep-bad takes them in") }
+    out
+}
+
+priv fn long(spans: Vec<(f64, f64)>) -> f64 { spans.fold(0.0, { sum, s => sum + s.1 - s.0 }) }
+
+priv fn all_parts(path: str, file: Opened, o: Options) -> Vec<Part> needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
     let r = file.r.clone()
     let end = if o.seconds > 0.0 { std.f64.min(o.from + o.seconds, r.seconds()) } else { r.seconds() }
     if o.each_note || o.during.len() > 0 {

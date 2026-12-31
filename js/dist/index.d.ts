@@ -51,7 +51,7 @@ export interface Spectrum { label: string; unit: string; rate: number; /** How m
 /** The power of a spectrum from one frequency up to, not including, another, in µV²; NaN when it doesn't reach that far. */
 export function bandPower(spectrum: Pick<Spectrum, 'hz' | 'power'>, low: number, high: number): number;
 
-export interface EpochWindow extends Filters, Power {
+export interface EpochWindow extends Filters, Power, Marks {
   /** Default: every voltage. They have to share one sample rate. */
   channels?: readonly Which[];
   /** The text of the annotations to cut around; several texts are taken together. */
@@ -65,9 +65,11 @@ export interface EpochWindow extends Filters, Power {
   /** Annotations from elsewhere, such as a scoring file. */
   notes?: readonly Note[];
 }
+/** Annotations whose text begins with "bad" (BAD_muscle) mark stretches that stay out. */
+export interface Marks { /** Default: true. With `false` these stretches are used as well. */ skipBad?: boolean; }
 export interface EpochEvent { at: number; text: string; }
-/** outside: past the recording's start or end; pause: across a pause of the recording; too-large: above `reject`. */
-export interface DroppedEvent extends EpochEvent { why: 'outside' | 'too-large' | 'pause'; }
+/** outside: past the recording's start or end; pause: across a pause of the recording; too-large: above `reject`; marked-bad: it touches a stretch that an annotation marks as bad. */
+export interface DroppedEvent extends EpochEvent { why: 'outside' | 'too-large' | 'pause' | 'marked-bad'; }
 export interface EpochLine { label: string; unit: string; }
 export interface Epochs { lines: EpochLine[]; rate: number; /** Seconds from the event. */ times: Float64Array; count: number; /** epochs × lines × samples */ data: Float64Array; kept: EpochEvent[]; dropped: DroppedEvent[]; }
 export interface Average { lines: EpochLine[]; rate: number; times: Float64Array; count: number; dropped: DroppedEvent[]; /** lines × samples; NaN when no epoch was left. */ mean: Float64Array; /** Standard error (n - 1), lines × samples; NaN with fewer than two epochs. */ error: Float64Array; }
@@ -131,10 +133,12 @@ export class Recording {
   lines(window: Window & { from: number; to: number; columns: number }): Promise<{ electrodes: number; lines: Line[] }>;
   /** All annotations, at the recorded time where their samples are. `found` hears of them piece by piece and may return false to stop. */
   notes(found?: (all: Note[]) => boolean | void): Promise<Note[]>;
+  /** What annotations beginning with "bad" mark, of the file or of `notes`, as start and end one after the other. Those in `asked` don't count. */
+  bad(notes?: readonly Note[], skip?: boolean, asked?: readonly string[]): Promise<Float64Array>;
   /** When annotations with this text hold, as [start, end]: for their own length, or until the next annotation. */
   stretches(text: string, notes?: readonly Note[]): Promise<[number, number][]>;
   /** Power per frequency (Welch, Hamming window, half overlap), by default of every voltage and the whole recording. */
-  spectrum(how?: Window & { /** Only while this annotation holds. */ during?: string; /** Annotations from elsewhere, such as a scoring file. */ notes?: readonly Note[]; /** Seconds, 4 by default. */ segment?: number }): Promise<Spectrum[]>;
+  spectrum(how?: Window & Marks & { /** Only while this annotation holds. */ during?: string; /** Annotations from elsewhere, such as a scoring file. */ notes?: readonly Note[]; /** Seconds, 4 by default. */ segment?: number }): Promise<Spectrum[]>;
   /** The time around every annotation with one of these texts. */
   epochs(how: EpochWindow): Promise<Epochs>;
   /** The mean of those epochs (ERP). Only a part of them is in memory at a time. */
@@ -145,15 +149,20 @@ export class Recording {
    * Take the recording apart into independent components (FastICA), by default all head electrodes above 1 Hz, or without any the contacts inside the skull; of a MEG recording the magnetometers, or without any the gradiometers.
    * `eog` and `ecg` name channels that show the eyes and the heart; without them the names decide.
    */
-  ica(how?: Window & { /** At most so many. */ components?: number; seed?: number; eog?: Which | readonly Which[]; ecg?: Which | readonly Which[] }): Promise<Ica>;
+  ica(how?: Window & Marks & { /** Annotations from elsewhere, for the stretches that they mark as bad. */ notes?: readonly Note[]; /** At most so many. */ components?: number; seed?: number; eog?: Which | readonly Which[]; ecg?: Which | readonly Which[] }): Promise<Ica>;
   /** A page of traces as SVG. `scale` is microvolts per row. */
   toSVG(page?: Window & { width?: number; row?: number; scale?: number; negativeUp?: boolean }): Promise<string>;
+  /**
+   * A copy as BrainVision with these channels, filters and reference, whatever format this has: header (.vhdr), samples (.eeg) and markers (.vmrk).
+   * By default every channel but MEG sensors. `name` is that of the files without an ending; `dated: false` leaves out when it was recorded; `notes` go in place of its own annotations.
+   */
+  toBrainVision(how?: Window & Power & { name?: string; dated?: boolean; notes?: readonly Note[] }): Promise<File[]>;
   /** A copy without patient, staff, equipment and date in the header. Annotations stay unless `removeNotes`. EDF and BDF only. */
   deidentify(how?: { keepDate?: boolean; removeNotes?: boolean }): Promise<Blob>;
 }
 
 /** One event. Dropped ones keep their row, with NaN as `values`, so that the rows fit a list of trials from elsewhere. */
-export interface Trial { /** From 1, in order of time. */ trial: number; text: string; at: number; dropped: 'outside' | 'pause' | 'too-large' | null; /** One per column. */ values: Float64Array; }
+export interface Trial { /** From 1, in order of time. */ trial: number; text: string; at: number; dropped: 'outside' | 'pause' | 'too-large' | 'marked-bad' | null; /** One per column. */ values: Float64Array; }
 export interface Trials {
   lines: { label: string; unit: string }[]; rate: number; windows: [number, number][];
   /** What `values` hold: the line, with several windows followed by the window, as in Cz_0.3_0.5. */ columns: string[];

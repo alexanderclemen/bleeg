@@ -36,6 +36,8 @@ The scripts are in [`tests`](../tests); each fails when the tools disagree.
 | Effect sizes and their intervals | SciPy, R (effectsize) | 1e-8 |
 | Analysis of variance: one to three factors, groups of different size | MNE, SciPy, R (afex) | 1e-8 |
 | Clusters of F | MNE | the same clusters, p within chance |
+| Copies as BrainVision, of EDF, EEGLAB and BrainVision with pauses | MNE | 1e-7 of the value, from 32-bit floats |
+| Epochs kept around stretches marked as bad | MNE | the same |
 | Bad electrodes made up from the others (at the same places) | MNE | half a step of the file, from rounding |
 | Electrode places | MNE | 0.05 mm, from rounding |
 
@@ -137,6 +139,8 @@ Repeat it with [`bench/compare.py`](../bench/compare.py). EDFbrowser and EEGLAB 
 | Read EDF, EDF+ and BDF | yes | yes | yes | yes |
 | Open interrupted recordings (EDF+D) | yes | yes | no | yes |
 | Read other formats | BrainVision, EEGLAB, FIF, CTF | about 30 readers | no | no |
+| Write a cleaned recording | EDF and BDF as they were, anything but MEG as BrainVision | EDF, BrainVision, EEGLAB, FIF | EDF, BDF | EDF |
+| Skip stretches marked as bad | yes | yes | no | no |
 | Band-pass, notch | yes | yes | no | no |
 | Average, ear or any other reference; bipolar montages | yes | yes | no | no |
 | Look at traces | in a browser, one file of 1.5 MB | window from Python | no | no |
@@ -185,7 +189,8 @@ instead of the person's MRI, a single source was found 10 to 15 mm off (median),
 the response to a sound, a single dipole landed about 5 cm from either and still explained 95 % of the voltages. Nothing in the result gives
 that away. These numbers rest on one head model. Use MNE with the person's MRI.
 
-**Epochs.** `reject` looks at every voltage among the chosen channels, also ECG and EOG. MNE drops epochs under annotations that begin with "BAD"; bleeg doesn't.
+**Epochs.** `reject` looks at every voltage among the chosen channels, also ECG and EOG. Like MNE, bleeg drops epochs under annotations that begin with "BAD", and leaves such stretches out of spectra, bands, rhythms, connections, microstates and ICA;
+`--keep-bad`, `skip_bad=False` and `skipBad: false` turn that off. `measures`, `sleep`, `repair` and `timefreq` of a whole stretch use everything.
 
 **Statistics.** The p of a cluster says that the conditions differ somewhere, not exactly where or when. Epochs have to be independent of each other, so they may not
 overlap in time. Keep their numbers similar when one condition is noisier: with 8 epochs of twice the spread against 30, 9 % of tests without any difference had a p up to 0.05 instead
@@ -224,7 +229,7 @@ writes. CTF signals keep the noise compensation with which they were stored. In 
 ICA of 102 magnetometers over eight minutes at 1100 Hz took five minutes on one core and ended before it had settled. With `components` at 30 it settled in 50 seconds and found the heartbeat as well.
 
 **BrainVision.** Text data, big-endian and UINT_16 samples are refused, and so are frequency data. Electrode positions and impedances aren't read. A break without dates, or with dates that contradict the samples, has an unknown length, and no time of day
-is shown after it. Cleaned or de-identified copies can only be written of EDF and BDF.
+is shown after it. Copies of any format but MEG are written as BrainVision, with 32-bit floats, so they can differ from the original in the seventh digit. They hold neither the reference, nor what the recorder filtered, nor which channels were marked as bad.
 
 **EEGLAB.** Read are `.set` files of any MATLAB version since 5, with the samples inside or in a `.fdt` or `.dat` file. Epochs are read one after the other with a break between them, and a boundary event is a break too. An event
 between two samples keeps its place. The date isn't in such a file. ICA weights, epoch fields other than the events, and what a study adds aren't read. A channel's kind comes from its type if EEGLAB was told one, otherwise from its

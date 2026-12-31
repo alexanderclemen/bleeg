@@ -20,6 +20,12 @@ const distinct = labels => labels.map((l, i) => { const n = labels.slice(0, i).f
 const largest = lists => { let most = 0; for (const l of lists) for (const v of l) if (Math.abs(v) > most) most = Math.abs(v); return most || 1; };
 const several = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
+/** Hand a file to the person. */
+function save(name, bytes, type = 'application/octet-stream') {
+  const a = element('a', undefined, { href: URL.createObjectURL(new Blob([bytes], { type })), download: name });
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+
 /** Wire the window up. `now` tells the open recording, the lines on screen and the time that they show; `remove` takes components out of the traces. */
 function lab(host, root, now, remove) {
   const $ = id => root.getElementById(id), box = $('lab'), { ask, stop } = aside();
@@ -93,7 +99,7 @@ function lab(host, root, now, remove) {
       if (!channels.length) { halt(); clear(); return say('No voltages are on screen.'); }
       // How long an annotation holds is only known once the next one is.
       if (over.startsWith('at ') && now().reading) { halt(); clear(); return say('The annotations are still being read …'); }
-      run(ask => ask('spectrum', { ...montage, without, channels, ...(over === 'page' ? { from, to } : over === 'all' ? {} : { during: over.slice(3), notes }) }), got => {
+      run(ask => ask('spectrum', { ...montage, without, channels, notes: now().reading ? undefined : notes, ...(over === 'page' ? { from, to } : over === 'all' ? {} : { during: over.slice(3) }) }), got => {
         const labels = distinct(got.map(s => s.label)), inside = channels.some(c => (c.plus ?? c).kind === 'contact'),
           // Inside the skull there is something to see above the usual bands.
           unit = got[0].unit, top = inside ? Math.min(150, got[0].rate / 2) : BANDS.gamma[1], names = Object.keys(BANDS), dB = v => 10 * Math.log10(Math.max(v, 1e-6)), gone = got.filter(s => s.power.some(Number.isNaN)).length;
@@ -204,4 +210,4 @@ function lab(host, root, now, remove) {
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if (box.open) paint(); });
   return { open, heard };
 }
-export { lab, element, several, largest, placesOf, distinct };
+export { lab, save, element, several, largest, placesOf, distinct };

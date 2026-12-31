@@ -35,7 +35,9 @@ priv fn judged(path: str, r: bleeg.Recording, who: Vec<u32>, from: f64, to: f64)
 
 priv fn percent(share: f64) -> u64 { (100.0 * share).round().to_u64() }
 
-fn repair(a: Vec<str>, r: bleeg.Recording, d: Vec<u8>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+fn repair(a: Vec<str>, file: Opened) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let r = file.r.clone()
+    let d = file.head.clone()
     let path = a[1].clone()
     let to = a[2].clone()
     let from = 0.0
@@ -53,8 +55,9 @@ fn repair(a: Vec<str>, r: bleeg.Recording, d: Vec<u8>) needs { std.sys.Fs, std.s
     }
     let table = std.text.ascii_lower_str(to).ends_with(".csv")
     if table && names.len() > 0 { fail Wrong { why: "--bad says what to make up in a copy of the recording, so the result can't be a .csv" } }
-    if !table && !(r.family is .Edf) { fail Wrong { why: "only EDF and BDF recordings can be written; name the result .csv for a table of the electrodes that look broken" } }
-    if !table { same_sort(r, to)? }
+    let anew = is_header(to)
+    if !table && !anew && !(r.family is .Edf) { fail Wrong { why: "a copy of this recording is written as BrainVision, so its name has to end in .vhdr; or name the result .csv for a table of the electrodes that look broken" } }
+    if !table && !anew { same_sort(r, to)? }
     let end = if long > 0.0 { std.f64.min(from + long, r.seconds()) } else { r.seconds() }
     if !(from >= 0.0) || from >= end { fail Wrong { why: "the recording is only ${bleeg.clock(r.seconds())} long" } }
     let bad: Vec<u32> = []
@@ -97,6 +100,12 @@ fn repair(a: Vec<str>, r: bleeg.Recording, d: Vec<u8>) needs { std.sys.Fs, std.s
         if 4 * bad.len() > who.len() { std.sys.Stdio.eprintln("That is more than a quarter of the electrodes. What is made up from so few others is a rough guess.") }
     }
     let p = r.mend(bad) catch { e => fail wrong(e) }
+    if anew {
+        let others = p.from.len()
+        keep(path, to, file, bleeg.plain(keepable(r)?), bleeg.Look {}, 0.0, r.seconds(), .Some(p), annotations(path, file, "")?, true)?
+        std.sys.Stdio.eprintln("${bad.len()} ${if bad.len() == 1 { "electrode" } else { "electrodes" }} made up from $others others")
+        return
+    }
     let whole = piece(path, 0, length(path)?)?
     let many = std.num.max((4u64 << 20) / r.size, 1)
     let edge: u64 = 0

@@ -50,7 +50,7 @@ fn wanted(o: Options, notes: Vec<bleeg.Note>) -> Vec<str> fails { Wrong } {
 }
 
 /// Cut epochs around these events, in order of time.
-fn cut(path: str, r: bleeg.Recording, m: bleeg.Montage, o: Options, events: Vec<bleeg.Note>, want: Want) -> Cut needs { std.sys.Fs } fails { Wrong } {
+fn cut(path: str, r: bleeg.Recording, m: bleeg.Montage, o: Options, events: Vec<bleeg.Note>, bad: Vec<(f64, f64)>, want: Want) -> Cut needs { std.sys.Fs } fails { Wrong } {
     let c = m.traces[0].plus.to_u64()
     for t in m.traces {
         if r.channels[t.plus.to_u64()].count != r.channels[c].count { fail Wrong { why: "these channels have different sample rates; choose some of one rate with --channels" } }
@@ -64,7 +64,7 @@ fn cut(path: str, r: bleeg.Recording, m: bleeg.Montage, o: Options, events: Vec<
     let runs = r.runs(c)
     let gap = (2.0 * bleeg.margin(o.look) * rate).to_i64()
     let at: Vec<i64> = [bleeg.event_sample(n.at, rate) for n in events]
-    let p = bleeg.plan_epochs(s, at, runs, lines, gap)
+    let p = bleeg.plan_epochs(s, at, runs, lines, gap, bleeg.spoiled(s, at, rate, bad))
     let left: Vec<u64> = []
     for i in 0..events.len() {
         out.fates.push(p.dropped[i])
@@ -128,7 +128,7 @@ fn told(what: str, kept: u64, dropped: Vec<bleeg.Why>, o: Options) needs { std.s
     let reasons = ""
     let limit = o.reject
     let most = if limit == limit.floor() && limit < 1000000000.0 { "${limit.to_u64()}" } else { "$limit" }
-    for (why, text) in [(bleeg.Why.Outside, "past the recording's start or end"), (bleeg.Why.Pause, "across a pause"), (bleeg.Why.TooLarge, if o.reject_mag > 0.0 || o.reject_grad > 0.0 { "too large from peak to peak" } else { "with more than $most µV from peak to peak" })] {
+    for (why, text) in [(bleeg.Why.Outside, "past the recording's start or end"), (bleeg.Why.Pause, "across a pause"), (bleeg.Why.TooLarge, if o.reject_mag > 0.0 || o.reject_grad > 0.0 { "too large from peak to peak" } else { "with more than $most µV from peak to peak" }), (.Marked, "marked as bad")] {
         let n = dropped.filter { w => w == why }.len()
         if n > 0 { reasons = "$reasons${if reasons.len() > 0 { ", " } else { "" }}$n $text" }
     }
@@ -141,23 +141,24 @@ priv fn names(r: bleeg.Recording, m: bleeg.Montage, look: bleeg.Look, what: str)
     out
 }
 
-/// The events in the part of the recording that --from and --seconds choose, in order of time, and the texts of --events.
-fn events_in(path: str, file: Opened, o: Options) -> (Vec<bleeg.Note>, Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+/// The events in the part of the recording that --from and --seconds choose, in order of time, the texts of --events, and what is marked as bad.
+fn events_in(path: str, file: Opened, o: Options) -> (Vec<bleeg.Note>, Vec<str>, Vec<(f64, f64)>) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
     let list = annotations(path, file, o.notes)?
     let texts = wanted(o, list)?
+    let bad: Vec<(f64, f64)> = if o.keep_bad { [] } else { bleeg.bad_spans(list, texts) }
     let end = if o.seconds > 0.0 { o.from + o.seconds } else { std.f64.INFINITY }
     // Before 0 there is no recording, but such an event was asked for and is counted as dropped.
     list = list.filter { n => (n.at >= o.from || o.from == 0.0) && n.at < end }
     for t in texts {
         if !(list.any { n => n.text == t }) { fail Wrong { why: "there is no $t in this part of the recording" } }
     }
-    (list, texts)
+    (list, texts, bad)
 }
 
 /// One mean per text of --events: a row per moment, the means of all channels and then their standard errors.
 fn average_table(path: str, file: Opened, m: bleeg.Montage, o: Options) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
     let r = file.r.clone()
-    let (notes, texts): (Vec<bleeg.Note>, Vec<str>) = events_in(path, file, o)?
+    let (notes, texts, bad): (Vec<bleeg.Note>, Vec<str>, Vec<(f64, f64)>) = events_in(path, file, o)?
     if o.together {
         notes = notes.filter { n => texts.contains(n.text) }
         texts = Vec.filled(1, o.events.clone())
@@ -166,7 +167,7 @@ fn average_table(path: str, file: Opened, m: bleeg.Montage, o: Options) -> Vec<u
     out.push_str("${if texts.len() > 1 { "event," } else { "" }}seconds${names(r, m, o.look, "")}${names(r, m, o.look, " error")}\n")
     let any = false
     for t in texts {
-        let c = cut(path, r, m, o, if o.together { notes.clone() } else { notes.filter { n => n.text == t } }, .Mean)?
+        let c = cut(path, r, m, o, if o.together { notes.clone() } else { notes.filter { n => n.text == t } }, bad, .Mean)?
         tally(t, c, o)
         if c.mean.count == 0 { continue }
         any = true
@@ -189,8 +190,8 @@ fn average_table(path: str, file: Opened, m: bleeg.Montage, o: Options) -> Vec<u
 /// Every epoch by itself: a row per epoch and moment.
 fn epochs_table(path: str, file: Opened, m: bleeg.Montage, o: Options) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
     let r = file.r.clone()
-    let (notes, texts): (Vec<bleeg.Note>, Vec<str>) = events_in(path, file, o)?
-    let c = cut(path, r, m, o, notes.filter { n => texts.contains(n.text) }, .Rows)?
+    let (notes, texts, bad): (Vec<bleeg.Note>, Vec<str>, Vec<(f64, f64)>) = events_in(path, file, o)?
+    let c = cut(path, r, m, o, notes.filter { n => texts.contains(n.text) }, bad, .Rows)?
     tally(o.events, c, o)
     if c.kept.len() == 0 { fail Wrong { why: "no epoch was left" } }
     let out = std.bytes.Bytes.new()

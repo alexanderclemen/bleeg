@@ -1,0 +1,26 @@
+namespace bleeg
+
+priv fn mark(at: f64, lasts: f64, text: str) -> Note { Note { at: at, lasts: lasts, text: text.clone() } }
+
+test "bad stretches are found, joined and put in order" {
+    let notes: Vec<Note> = [mark(8.0, 1.0, "BAD_muscle"), mark(2.0, 1.0, "bad"), mark(2.5, 2.0, " Bad blink"), mark(3.0, 9.0, "not bad"), mark(20.0, 0.0, "BAD")]
+    assert bad_spans(notes, []) == [(2.0, 4.5), (8.0, 9.0), (20.0, 20.0)]
+    assert bad_spans(notes, ["BAD_muscle", "BAD"]) == [(2.0, 4.5)]
+}
+
+test "stretches lose what is bad in them" {
+    let bad: Vec<(f64, f64)> = [(2.0, 4.5), (8.0, 9.0), (20.0, 20.0)]
+    assert unspoiled([(0.0, 30.0)], bad) == [(0.0, 2.0), (4.5, 8.0), (9.0, 30.0)]
+    assert unspoiled([(3.0, 4.0), (4.5, 8.0), (8.5, 10.0)], bad) == [(4.5, 8.0), (9.0, 10.0)]
+    assert unspoiled([(1.0, 2.0)], []) == [(1.0, 2.0)]
+}
+
+test "epochs that touch a bad stretch are dropped" {
+    // Ten samples a second; the epoch goes from the event to the third sample after it.
+    let s = Shape { first: 0, size: 4 }
+    let bad: Vec<(f64, f64)> = [(2.0, 3.0), (5.0, 5.0)]
+    assert spoiled(s, [15, 16, 17, 29, 30, 47, 49, 51], 10.0, bad) == [false, false, true, true, false, true, true, false]
+    let p = plan_epochs(s, [10, 25], [(0, 100)], 1, 0, spoiled(s, [10, 25], 10.0, bad))
+    assert p.loads.len() == 1 && p.loads[0].events == [10]
+    assert p.dropped[1] is .Some(.Marked)
+}

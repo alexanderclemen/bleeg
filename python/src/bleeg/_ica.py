@@ -66,6 +66,7 @@ Without = tuple[Ica, Sequence[int]]
 def take_apart(
     rec: Recording, lines: list[Channel | Difference], reference: Reference, bad: Bad, projections: bool, start: float, end: float, components: int,
     filters: tuple[float, float, float], seed: int, eog: list[Channel | Difference] | None, ecg: list[Channel | Difference] | None,
+    gone: NDArray[np.float64],
 ) -> Ica:
     engine, n = boot(), len(lines)
     if not n:
@@ -82,7 +83,7 @@ def take_apart(
         raise EegError("no-memory", "This is too much to take apart at once. Take a shorter part or fewer channels.")
 
     def thinned(which: list[Channel | Difference], filters: tuple[float, float, float], run: int, plain: bool = False) -> NDArray[np.float64]:
-        """Every ``step``-th run of ``run`` samples of these lines; ``plain`` as recorded, without the reference."""
+        """Every ``step``-th run of ``run`` samples of these lines without the ``gone`` seconds; ``plain`` as recorded, without the reference."""
         look = rec._look(*filters, average and not plain, projections=projections and not plain)
         parts, a, began, long = [], start, None, max(120, 2000 / rate)
         while a < end:
@@ -91,7 +92,10 @@ def take_apart(
             x = rec._values(which, refs[:0] if plain else refs, a, b, look)
             first = sample_at(a, rate)
             began = first if began is None else began
-            parts.append(x if step == 1 else x[:, (first - began + np.arange(x.shape[1])) // run % step == 0])
+            good = (first - began + np.arange(x.shape[1])) // run % step == 0
+            for c, d in gone.reshape(-1, 2).tolist():
+                good[max(sample_at(max(c, 0), rate) - first, 0) : max(sample_at(max(d, 0), rate) - first, 0)] = False
+            parts.append(x if good.all() else x[:, good])
             a += long
         return np.concatenate(parts, axis=1)
 

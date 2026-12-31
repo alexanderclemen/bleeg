@@ -2,15 +2,18 @@ import { boot, EegError } from './engine.js';
 
 // Independent components: which samples take part, and what the engine makes of them.
 
-/** Every `step`th run of `run` samples of these lines, line after line. */
-async function thinned(recording, { from, to, ...window }, step, run) {
+/** Every `step`th run of `run` samples of these lines without the `gone` seconds, line after line. */
+async function thinned(recording, { from, to, gone, ...window }, step, run) {
   // Two minutes at a time, or more where samples are so rare that this would be next to nothing.
   const parts = [], long = Math.max(120, 2000 / window.channels[0].rate);
   let size = 0, start = null;
   for (let a = from; a < to; a += long) {
     const got = (await recording.samples({ ...window, from: a, to: Math.min(a + long, to) })).map(({ start: at, rate, values }) => {
       const first = Math.round(at * rate) - (start ??= Math.round(at * rate));
-      return step === 1 ? values : values.filter((_, i) => Math.floor((first + i) / run) % step === 0);
+      if (step === 1 && !gone.length) return values;
+      const own = Math.round(at * rate), good = Uint8Array.from(values, (_, i) => Math.floor((first + i) / run) % step === 0 ? 1 : 0);
+      for (let k = 0; k < gone.length; k += 2) good.fill(0, ...[gone[k], gone[k + 1]].map(t => Math.min(Math.max(Math.ceil(t * rate - 1e-6) - own, 0), good.length)));
+      return values.filter((_, i) => good[i]);
     });
     parts.push(got); size += got[0].length;
   }
@@ -20,8 +23,8 @@ async function thinned(recording, { from, to, ...window }, step, run) {
   return out;
 }
 
-async function takeApart(recording, lines, { reference, bad, projections, from = 0, to = recording.seconds, components = 0, low = 1, high = 0, notch = 0, seed = 1, eog, ecg }) {
-  const engine = await boot(), n = lines.length, { rate } = lines[0] ?? {}, window = { channels: lines, reference, bad, projections, from, to: Math.min(to, recording.seconds) };
+async function takeApart(recording, lines, { reference, bad, projections, from = 0, to = recording.seconds, components = 0, low = 1, high = 0, notch = 0, seed = 1, eog, ecg, notes, skipBad = true }) {
+  const engine = await boot(), n = lines.length, { rate } = lines[0] ?? {}, window = { channels: lines, reference, bad, projections, from, to: Math.min(to, recording.seconds), gone: await recording.bad(notes, skipBad) };
   if (!n) throw new EegError('no-signals', 'There are no signals to take apart.');
   if (lines.some(l => l.plus)) throw new EegError('no-such-channel', 'An ICA takes single channels, not differences. What it leaves can be shown in any montage.');
   if (lines.some(l => l.rate !== rate) || [eog, ecg].some(list => list?.some(l => l.rate !== rate))) throw new EegError('mixed-rates', 'These channels have different sample rates. Choose some of one rate.');

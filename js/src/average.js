@@ -5,7 +5,7 @@ import { element, several, largest, placesOf, distinct } from './lab.js';
 
 const TONES = ['--mark', '--other'];
 const LIMIT = 0.05;
-const WHY = { outside: 'too close to the start or end', 'too-large': 'over the limit', pause: 'across a pause' };
+const WHY = { outside: 'too close to the start or end', 'too-large': 'over the limit', pause: 'across a pause', 'marked-bad': 'marked as bad' };
 
 function averageView(lab) {
   const { $, now, say, run, halt, clear, table, texts, offer, lines, sortOf } = lab;

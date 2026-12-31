@@ -264,7 +264,7 @@ struct NoteFacts {
 /// Which stretches to load one after the other, as pairs of start and end; see `bleeg.pieces`. Returns how many numbers.
 @export("eeg_pieces") pub fn eeg_pieces(from: f64, to: f64, rate: f64, n: u32, mut out: [f64]) -> i32 { spans(bleeg.pieces(from, to, rate, n.to_u64()), mut out) }
 
-priv fn spans(list: Vec<(f64, f64)>, mut out: [f64]) -> i32 {
+fn spans(list: Vec<(f64, f64)>, mut out: [f64]) -> i32 {
     if 2 * list.len() <= out.len() {
         for i in 0..list.len() {
             out[2 * i] = list[i].0
@@ -274,7 +274,7 @@ priv fn spans(list: Vec<(f64, f64)>, mut out: [f64]) -> i32 {
     (2 * list.len()).to_i32()
 }
 
-priv fn read_notes(b: [u8]) -> Vec<bleeg.Note> fails { bleeg.Bad } {
+fn read_notes(b: [u8]) -> Vec<bleeg.Note> fails { bleeg.Bad } {
     let text = std.text.from_utf8_slice(b) catch { _ => fail .BadWindow }
     let given: Vec<NoteFacts> = std.json.decode(text) catch { _ => fail .BadWindow }
     let list: Vec<bleeg.Note> = []

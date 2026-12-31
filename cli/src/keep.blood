@@ -1,0 +1,75 @@
+namespace bleeg_cli
+
+// A recording written anew, whatever format it had, as BrainVision: three files, named by the header (.vhdr).
+
+fn is_header(path: str) -> bool { std.text.ascii_lower_str(path).ends_with(".vhdr") }
+
+/// The result's other files.
+fn kept_files(to: str) -> Vec<str> {
+    let stem = to[0..to.len() - 5]
+    [to.clone(), "$stem.eeg", "$stem.vmrk"]
+}
+
+/// Every channel that a copy can hold: all but annotations and the sensors of an MEG, whose places BrainVision has no room for.
+fn keepable(r: bleeg.Recording) -> Vec<u32> fails { Wrong } {
+    let out: Vec<u32> = [c.to_u32() for c in 0..r.channels.len() if !(r.channels[c].kind is .Notes | .Magnet | .Gradient)]
+    if out.len() == 0 { fail Wrong { why: "there is nothing here that a copy could hold; MEG can't be written" } }
+    out
+}
+
+/// Seconds that are read at once.
+const KEEP_LOAD: f64 = 60.0
+
+/// Write these lines from one time to another. `patch` makes up broken electrodes, for which the lines have to be plain channels.
+fn keep(path: str, to: str, file: Opened, m: bleeg.Montage, look: bleeg.Look, from: f64, until: f64, patch: Option<bleeg.Patch>, notes: Vec<bleeg.Note>, dated: bool) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let r = file.r.clone()
+    let c = m.traces[0].plus.to_u64()
+    for t in m.traces {
+        if r.trace_kind(t) is .Magnet | .Gradient { fail Wrong { why: "MEG can't be written; choose the electrodes with --channels eeg" } }
+        if r.channels[t.plus.to_u64()].count != r.channels[c].count { fail Wrong { why: "these channels have different sample rates, and a BrainVision recording has one; choose some with --channels" } }
+    }
+    let first = r.sample_at(c, from)
+    let end = r.sample_at(c, until)
+    if end <= first { fail Wrong { why: "there is no sample in this part" } }
+    let labels: Vec<str> = [r.trace_name(t) for t in m.traces]
+    let short: Vec<str> = [if t.minus == bleeg.NOTHING { bleeg.short_name(r.trace_name(t)) } else { r.trace_name(t) } for t in m.traces]
+    let alone: std.Set<str> = std.Set.new()
+    let twice = short.any { s => !alone.insert(s.clone()) }
+    let names = if twice { labels } else { short }
+    let files = kept_files(to)
+    let own = last(to)
+    let k = bleeg.Kept { stem: own[0..own.len() - 5].clone(), lines: [(names[i].clone(), unit(r, m.traces[i], look)) for i in 0..names.len()], rate: r.rate(c), from: first, to: end, notes: notes.clone(), dated: dated }
+    let step = std.num.max((KEEP_LOAD * k.rate).to_u64(), 1)
+    let spans: Vec<(f64, f64)> = []
+    let a = first
+    while a < end {
+        let b = std.num.min(a + step, end)
+        spans.push((a.to_f64() / k.rate, b.to_f64() / k.rate))
+        a = b
+    }
+    let channels: Vec<u32> = [t.plus for t in m.traces]
+    let out = std.bytes.Bytes.with_capacity((end - first) * names.len() * 4)
+    let at: u64 = 0
+    while at < spans.len() {
+        let some = loads(path, r, look, spans, at)?
+        let got = std.tasks.par_map_dynamic(some, 1, { l => try {
+            let x = l.values(r, m, look, spans)?
+            if patch is .Some(p) { p.fill(channels, mut x)? }
+            let part = std.bytes.Bytes.new()
+            bleeg.frames(x, mut part)
+            part
+        } })
+        for g in got {
+            match g {
+                .Ok(part) => out.push_bytes(part.view_of()),
+                .Err(e) => fail wrong(e),
+            }
+        }
+        at += some.len()
+    }
+    if out.len() != (end - first) * names.len() * 4 { fail wrong(bleeg.Bad.BadShape) }
+    save(files[1], std.bytes.Bytes.into_vec(move out))?
+    save(files[2], std.bytes.of_str(r.kept_markers(k)))?
+    save(files[0], std.bytes.of_str(k.header()))?
+    tell("written as ${own}, with ${last(files[1])} and ${last(files[2])}, which belong to it")
+}

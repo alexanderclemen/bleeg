@@ -1,7 +1,7 @@
 // BrainVision recordings with the packed library in Node: node --test js/test/brainvision.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { open } from '../dist/index.js';
+import { open, openSample } from '../dist/index.js';
 import { night } from './night.mjs';
 
 test('three files open as one recording, in any order and layout', async () => {
@@ -63,4 +63,17 @@ test('the clock keeps the fraction of a second that the start time leaves out', 
   assert.deepEqual([whole.time, whole.pauses, whole.elapsed(3)], ['10.15.00', [], 3.75]);
   assert.deepEqual([cut.pauses, cut.elapsed(1), cut.elapsed(2)], [[{ at: 2, lasts: 9.5 }], 1.75, 12.25]);
   assert.deepEqual(await whole.samples({ low: 1 }), await (await open(night())).samples({ low: 1 }));
+});
+
+test('a copy of any recording as BrainVision holds the same', async () => {
+  for (const r of [await openSample(), await open(night())]) {
+    const files = await r.toBrainVision({ name: 'copy' }), back = await open(files);
+    assert.deepEqual(files.map(f => f.name), ['copy.vhdr', 'copy.eeg', 'copy.vmrk']);
+    assert.deepEqual([back.date, back.time, back.seconds, back.pauses, (await back.notes()).length], [r.date, r.time, r.seconds, r.pauses, (await r.notes()).length]);
+    const [a, b] = [await r.samples({ to: 2 }), await back.samples({ to: 2 })];
+    a.forEach((l, i) => { assert.equal(l.unit, b[i].unit); l.values.forEach((v, k) => assert.ok(Math.abs(v - b[i].values[k]) <= 1e-7 * Math.abs(v))); });
+  }
+  const r = await openSample(), part = await open(await r.toBrainVision({ channels: ['O1', 'Cz-Pz'], from: 2, to: 5, low: 1, dated: false }));
+  assert.deepEqual([part.seconds, part.date, part.channels.map(c => c.name)], [3, '', ['O1', 'Cz-Pz']]);
+  await assert.rejects(r.toBrainVision({ from: 5, to: 5 }), { code: 'bad-window' });
 });

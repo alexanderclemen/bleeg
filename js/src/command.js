@@ -1,4 +1,4 @@
-import { element } from './lab.js';
+import { element, save } from './lab.js';
 
 // The command line inside the page: the same Blood program as in the terminal, given the opened files. It runs in the worker,
 // where files can be read piece by piece, and draws the pictures itself.
@@ -73,9 +73,11 @@ function commandView(lab) {
     if (projections) out.push('--projections');
     return out.flatMap((w, i) => w === '' ? [] : out[i + 1] === '' ? [] : [w]);
   }
+  /** The format of a copy: that of the recording if it can be written, or else BrainVision. */
+  const copyAs = () => { const { format } = now().r; return /^BDF/.test(format) ? 'bdf' : /^EDF/.test(format) ? 'edf' : 'vhdr'; };
   /** The words of the chosen command, for a result with this ending. */
   function words(ending) {
-    const t = task(), { from, to, look } = now(), out = [t, `result.${ending}`], span = $('span').value, around = $('around').value.slice(3), versus = $('against').value.slice(3), fields = TASKS[t].fields;
+    const t = task(), { from, to, look } = now(), out = [t, `${ending === copyAs() ? 'repaired' : 'result'}.${ending}`], span = $('span').value, around = $('around').value.slice(3), versus = $('against').value.slice(3), fields = TASKS[t].fields;
     if (t === 'sleep' || t === 'repair') return out;
     out.push(...channels());
     const events = fields.includes('around') && around;
@@ -98,7 +100,7 @@ function commandView(lab) {
     const events = own.includes('around') && $('around').value !== '';
     for (const l of root.querySelectorAll('[data-field]')) l.hidden = !own.includes(l.dataset.field) || l.dataset.field === 'span' && events || l.dataset.field === 'epoch' && !events;
     $('go').disabled = none;
-    for (const b of root.querySelectorAll('[data-save]')) { b.hidden = !TASKS[t].save.includes(b.dataset.save) || !shown || b.dataset.save === 'copy' && !(broken && /^[EB]DF/.test(now().r.format)); b.textContent = SAVE[b.dataset.save]; }
+    for (const b of root.querySelectorAll('[data-save]')) { b.hidden = !TASKS[t].save.includes(b.dataset.save) || !shown || b.dataset.save === 'copy' && !broken; b.textContent = SAVE[b.dataset.save]; }
     $('savepicture').hidden = !shown?.picture;
     return none ? 'This needs two different annotations.' : now().reading ? 'The annotations are still being read …' : '';
   }
@@ -106,10 +108,6 @@ function commandView(lab) {
     clear(); shown = null; $('result').replaceChildren();
     if (address) { URL.revokeObjectURL(address); address = null; }
     say(fields() || `${TASKS[task()].about}${now().without ? ' It uses the recording as it is, without taking the components out.' : ''}`);
-  }
-  function save(name, bytes, type) {
-    const a = element('a', undefined, { href: URL.createObjectURL(new Blob([bytes], { type })), download: name });
-    a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
   }
   /** A table as it was written, for the eyes. */
   function lay(text) {
@@ -134,9 +132,9 @@ function commandView(lab) {
     }, () => { fields(); });
   }
   function keep(what) {
-    const bdf = /^BDF/.test(now().r.format) ? 'bdf' : 'edf', ending = what === 'copy' ? bdf : what, name = `${task()}.${ending}`;
+    const copy = what === 'copy', ending = copy ? copyAs() : what;
     // The picture stays while the other file is made.
-    run(ask => command(ask, ending), ({ said, out }) => { save(what === 'copy' ? `repaired.${ending}` : name, out[0].bytes, ending === 'csv' ? 'text/csv' : 'application/octet-stream'); say(said || 'Saved.'); });
+    run(ask => command(ask, ending), ({ said, out }) => { for (const { name, bytes } of out) save(copy ? name.split('/').pop() : `${task()}.${ending}`, bytes, ending === 'csv' ? 'text/csv' : undefined); say(said || 'Saved.'); });
   }
 
   $('task').onchange = reset;

@@ -18,6 +18,8 @@ What bleeg does by itself, and what can trip you up. The limits of each analysis
   goes on where it stopped. [What it measures](BLOOD.md#days-of-recording).
 - **Interrupted recordings** (EDF+D, breaks in BrainVision, EEGLAB, FIF and CTF) are read with their pauses. All times count recorded signal only. No filter, spectrum
   segment or epoch runs across a pause.
-- **De-identifying** (EDF and BDF only) clears patient, staff, equipment and date in the header, keeps the time of day, and drops anything behind the last record. Annotations stay unless you remove
+- **Stretches marked as bad**, by annotations that begin with "bad", stay out of epochs, spectra and ICA, as in MNE. Ask for all with `--keep-bad`, `skip_bad=False` or `skipBad: false`. An annotation that you name yourself, such as the word "bad" in an experiment, marks nothing.
+- **Cleaned copies** of EDF and BDF keep their format and everything that wasn't changed. Of any other format but MEG they become BrainVision, three files that belong together.
+- **De-identifying** (the header of EDF and BDF; other formats become a new BrainVision recording) clears patient, staff, equipment and date in the header, keeps the time of day, and drops anything behind the last record. Annotations stay unless you remove
   them. Channel names and filter texts always stay, so look at them before you share a file.
 - **There is no source localisation**, on purpose. [Why, what else is missing, and the limits of each analysis](COMPARED.md#limits).

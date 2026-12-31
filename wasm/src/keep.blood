@@ -1,0 +1,28 @@
+namespace bleeg_wasm
+
+@derive(std.Json)
+struct LineFacts {
+    name: str
+    unit: str
+}
+
+/// The header (`what` 0) or the markers (1) of a BrainVision copy, see `bleeg.Kept`. `lines` are JSON with name and unit, `notes` the
+/// annotations as JSON, `from` and `to` samples at `rate`, and `day` and `time` those of the recording, or empty to leave them out. The samples go beside it as 32-bit floats, frame after frame.
+@export("eeg_kept") pub fn eeg_kept(d: [u8], size: f64, what: u32, stem: [u8], lines: [u8], rate: f64, from: f64, to: f64, notes: [u8], day: [u8], time: [u8], mut out: [u8]) -> i32 {
+    let r = recall(d, size) catch { e => return code(e) }
+    if !(rate > 0.0) || !(from >= 0.0) || !(to > from) || !(to < 1000000000000.0) { return -7 }
+    let given: Vec<LineFacts> = std.json.decode(std.text.from_utf8_slice(lines) ?? "") catch { _ => return -7 }
+    let k = bleeg.Kept {
+        stem: (std.text.from_utf8_slice(stem) ?? "").clone()
+        lines: [(l.name.clone(), l.unit.clone()) for l in given]
+        rate: rate
+        from: from.to_u64()
+        to: to.to_u64()
+        notes: read_notes(notes) catch { e => return code(e) }
+        dated: day.len() > 0
+    }
+    // Of a BrainVision recording only the markers tell these, which the caller has read.
+    r.date = (std.text.from_utf8_slice(day) ?? "").clone()
+    r.time = (std.text.from_utf8_slice(time) ?? "").clone()
+    give(if what == 0 { k.header() } else { r.kept_markers(k) }, mut out)
+}

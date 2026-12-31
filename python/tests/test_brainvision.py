@@ -111,3 +111,20 @@ def test_against_mne(tmp_path):
         assert np.abs(ours.get_data() - theirs.get_data()).max() < 1e-15
         notes = [[(a["onset"], a["description"]) for a in raw.annotations if "boundary" not in a["description"]] for raw in (ours, theirs)]
         assert notes[0] == notes[1] and len(notes[0]) == 3
+
+
+def test_a_copy_of_any_recording(rec, tmp_path):
+    rec.save(tmp_path / "a.vhdr")
+    back = bleeg.open(tmp_path / "a.vhdr")
+    np.testing.assert_allclose(back.samples().data, rec.samples().data, rtol=1e-7)
+    assert (back.date, back.time, back.seconds) == (rec.date, rec.time, rec.seconds)
+    assert [n.at for n in back.notes()] == [n.at for n in rec.notes()]
+    back.save(tmp_path / "b.vhdr", ["O1", "Cz-Pz"], 2, 5, low=1, dated=False, notes=[bleeg.Note(3, 1, "BAD, moved")])
+    part = bleeg.open(tmp_path / "b.vhdr")
+    assert (part.date, part.seconds, [c.name for c in part.channels]) == ("", 3, ["O1", "Cz-Pz"])
+    assert part.notes() == [bleeg.Note(1, 1, "Bad Interval/BAD, moved")]
+    np.testing.assert_allclose(part.samples().data, back.samples(["O1", "Cz-Pz"], 2, 5, low=1).data, rtol=1e-6, atol=1e-5)
+    with pytest.raises(ValueError, match="place of the recording"):
+        back.save(tmp_path / "a.vhdr")
+    with pytest.raises(ValueError, match="vhdr"):
+        rec.save(tmp_path / "a.edf")

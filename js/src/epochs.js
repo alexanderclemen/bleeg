@@ -1,10 +1,10 @@
 import { EegError, lookOf, unitOf } from './engine.js';
 
 // Epochs: the same stretch of time around every event, and their average. Loads what lies around the events, not the whole recording.
-const WHY = [null, 'outside', 'pause', 'too-large'];
+const WHY = [null, 'outside', 'pause', 'too-large', 'marked-bad'];
 
 /** Cut epochs and hand them to `take(epochs, count, lines × samples)`, one load at a time. `lines` is what the recording made of `channels`. */
-async function eachEpoch(engine, recording, lines, { events, before = 0.2, after = 0.8, baseline, reject = 0, notes, reference, bad, projections, low = 0, high = 0, notch = 0, power, without }, take) {
+async function eachEpoch(engine, recording, lines, { events, before = 0.2, after = 0.8, baseline, reject = 0, notes, skipBad = true, reference, bad, projections, low = 0, high = 0, notch = 0, power, without }, take) {
   if (!lines.length) throw new EegError('no-signals', 'There are no signals to cut epochs from.');
   const { rate } = lines[0], texts = [events ?? []].flat();
   if (lines.some(l => l.rate !== rate)) throw new EegError('mixed-rates', 'These channels have different sample rates. Choose some of one rate.');
@@ -23,7 +23,7 @@ async function eachEpoch(engine, recording, lines, { events, before = 0.2, after
   const base = baseline === undefined ? (before > 0 ? [-before, 0] : null) : baseline;
   const how = new Float64Array([rate, before, after, base ? 1 : 0, base?.[0] ?? 0, base?.[1] ?? 0]);
   const runs = new Float64Array(recording.runs(rate).flat());
-  const plan = engine.sized(Float64Array, 1 << 12, 'eeg_epochs_plan', Float64Array.from(found, n => n.at), how, runs, lines.length, lookOf({ low, high, notch, power }));
+  const plan = engine.sized(Float64Array, 1 << 12, 'eeg_epochs_plan', Float64Array.from(found, n => n.at), how, runs, lines.length, lookOf({ low, high, notch, power }), await recording.bad(all, skipBad, texts));
   const [first, size, loads] = plan, samples = found.map((_, i) => plan[3 + 2 * i]), why = found.map((_, i) => plan[4 + 2 * i]);
   const limits = Float64Array.from(lines, limitOf);
   const left = [...found.keys()].filter(i => !why[i]), each = lines.length * size;

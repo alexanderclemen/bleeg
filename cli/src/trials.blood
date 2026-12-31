@@ -25,9 +25,9 @@ priv fn means(c: Cut, w: Vec<(f64, f64)>) -> Vec<f64> fails { Wrong } { bleeg.wi
 fn trials_table(path: str, file: Opened, m: bleeg.Montage, o: Options) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
     let r = file.r.clone()
     let w = windows(o)?
-    let (notes, texts): (Vec<bleeg.Note>, Vec<str>) = events_in(path, file, o)?
+    let (notes, texts, bad): (Vec<bleeg.Note>, Vec<str>, Vec<(f64, f64)>) = events_in(path, file, o)?
     let events = notes.filter { n => texts.contains(n.text) }
-    let c = cut(path, r, m, o, events, .Data)?
+    let c = cut(path, r, m, o, events, bad, .Data)?
     tally(o.events, c, o)
     let x = means(c, w)?
     let wide = m.traces.len() * w.len()
@@ -44,6 +44,7 @@ fn trials_table(path: str, file: Opened, m: bleeg.Montage, o: Options) -> Vec<u8
             .Some(.Outside) => "outside",
             .Some(.Pause) => "pause",
             .Some(.TooLarge) => "too-large",
+            .Some(.Marked) => "marked-bad",
         }
         out.push_str("${cell(last(path))},${i + 1},${cell(events[i].text)},${events[i].at},$why")
         for q in 0..wide { out.push_str(if why.len() > 0 { "," } else { ",${x[k * wide + q]}" }) }
@@ -57,11 +58,11 @@ fn trials_table(path: str, file: Opened, m: bleeg.Montage, o: Options) -> Vec<u8
 fn effect_table(path: str, file: Opened, m: bleeg.Montage, o: Options) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
     let r = file.r.clone()
     let w = windows(o)?
-    let (notes, texts): (Vec<bleeg.Note>, Vec<str>) = events_in(path, file, o)?
+    let (notes, texts, bad): (Vec<bleeg.Note>, Vec<str>, Vec<(f64, f64)>) = events_in(path, file, o)?
     if texts.len() > 2 { fail Wrong { why: "effect needs one annotation or two: --events A,B" } }
     let x: Vec<Vec<f64>> = [[], []]
     for i in 0..texts.len() {
-        let c = cut(path, r, m, o, notes.filter { n => n.text == texts[i] }, .Data)?
+        let c = cut(path, r, m, o, notes.filter { n => n.text == texts[i] }, bad, .Data)?
         tally(texts[i], c, o)
         x[i] = means(c, w)?
     }

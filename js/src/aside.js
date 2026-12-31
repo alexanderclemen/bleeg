@@ -13,6 +13,7 @@ function answers(EEG, perform) {
     if (kind === 'spectrum') return r.spectrum(options);
     if (kind === 'average') { const got = []; for (const events of options.events) got.push(await r.average({ ...options, events })); return got; }
     if (kind === 'ica') { tell('Reading and separating the signal'); return r.ica(options); }
+    if (kind === 'keep') return r.toBrainVision(options);
     tell('Cutting out the epochs');
     const [a, b] = [await r.epochs({ ...options, events: options.events[0] }), await r.epochs({ ...options, events: options.events[1] })];
     tell('Shuffling the epochs 1000 times');

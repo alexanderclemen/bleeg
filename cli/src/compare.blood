@@ -76,14 +76,14 @@ priv fn adjacent(r: bleeg.Recording, m: bleeg.Montage) -> Vec<(u32, u32)> {
 /// The clusters between the epochs of two or more events, heaviest first, each with the times of its first and last sample.
 fn compare_table(path: str, file: Opened, m: bleeg.Montage, o: Options) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
     let r = file.r.clone()
-    let (notes, texts): (Vec<bleeg.Note>, Vec<str>) = events_in(path, file, o)?
+    let (notes, texts, bad): (Vec<bleeg.Note>, Vec<str>, Vec<(f64, f64)>) = events_in(path, file, o)?
     if texts.len() < 2 { fail Wrong { why: "compare needs two annotations or more: --events A,B" } }
     let groups: Vec<u64> = []
     let data: Vec<f64> = []
     let shape = bleeg.Shape { first: 0, size: 0 }
     let rate = 1.0
     for t in texts {
-        let c = cut(path, r, m, o, notes.filter { n => n.text == t }, .Data)?
+        let c = cut(path, r, m, o, notes.filter { n => n.text == t }, bad, .Data)?
         tally(t, c, o)
         shape = c.shape
         rate = c.rate

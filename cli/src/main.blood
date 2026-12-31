@@ -12,9 +12,11 @@ Tables are written as CSV and pictures as SVG. Every table has a line of names o
                                channel. A table named like the recording (BIDS: x_events.tsv for x_eeg.bdf) goes before both
                                (in recorded time, which leaves out the pauses of an interrupted recording)
   csv FILE OUT [options]       samples as a table, in µV, fT and fT/cm
+  save FILE OUT.vhdr [options] a copy with these channels, filters and reference, as BrainVision: three files, named by the first
   svg FILE OUT [options]       a page of traces as a picture
   clean FILE OUT [--keep-date] [--remove-notes]
-                               remove patient, staff, equipment and date from the header (EDF and BDF)
+                               remove patient, staff, equipment and date from the header (EDF and BDF). Of any other format, or
+                               when OUT ends in .vhdr, a BrainVision copy that never holds more than channels, samples and annotations
   spectrum FILE OUT [options]  power per frequency, in the square of these units per Hz
   bands FILE OUT [options]     power in delta, theta, alpha, beta and gamma or in --bands, and the share of each
   rhythms FILE OUT [options]   rhythms apart from the background of the spectrum, which falls steadily from slow to fast: how
@@ -37,7 +39,8 @@ Tables are written as CSV and pictures as SVG. Every table has a line of names o
                                of bands. The result comes first
   ica FILE OUT.csv [options]   take the recording apart into components: their maps, and which are blinks or heartbeats
   ica FILE OUT.edf --remove blinks|1,4 [--heartbeat]
-                               a copy without these components, everything else untouched
+                               a copy without these components, everything else untouched. OUT.vhdr writes BrainVision, from any
+                               format but MEG; the same goes for repair
   repair FILE OUT.csv          which electrodes on the head look broken, and why
   repair FILE OUT.edf [--bad A,B]
                                a copy in which these electrodes, or those that look broken, are made up from the others,
@@ -69,6 +72,9 @@ Options for everything that writes a table or a picture:
   --projections                take out the patterns of outside noise that a MEG recording holds; info lists them
   --low HZ, --high HZ, --notch HZ,HZ
                                notch takes up to eight frequencies, such as 50,100,150
+Options for everything that averages, compares or takes apart:
+  --keep-bad                   use the stretches that annotations beginning with "bad" mark (BAD_muscle), too. Without it epochs
+                               that touch one are dropped, and spectra, bands, rhythms, connections, microstates and ica pass over them
 Options for microstates, which also takes --during, --each-note, --every, --notes and --seed from below, and keeps --low 2 and --high 20
 unless told otherwise:
   --states N                   how many patterns to look for (4), 2 to 8
@@ -173,7 +179,7 @@ Options for map:
 
 priv fn known(cmd: str) -> bool {
     match cmd {
-        "info" | "notes" | "csv" | "svg" | "clean" | "spectrum" | "bands" | "rhythms" | "microstates" | "average" | "epochs" | "map" | "compare" | "trials" | "effect" | "ica" | "sample" | "measures" | "foretell" | "score" | "group" | "alike" | "repair" | "timefreq" | "connect" | "decode" | "sleep" => true,
+        "info" | "notes" | "csv" | "save" | "svg" | "clean" | "spectrum" | "bands" | "rhythms" | "microstates" | "average" | "epochs" | "map" | "compare" | "trials" | "effect" | "ica" | "sample" | "measures" | "foretell" | "score" | "group" | "alike" | "repair" | "timefreq" | "connect" | "decode" | "sleep" => true,
         _ => false,
     }
 }
@@ -305,6 +311,7 @@ struct Options {
     numbers: bool = false
     states: u64 = 4
     maps: str = ""
+    keep_bad: bool = false
 }
 
 fn number(a: Vec<str>, i: u64) -> f64 fails { Wrong } {
@@ -415,6 +422,8 @@ priv fn options(cmd: str, a: Vec<str>, from: u64) -> Options fails { Wrong } {
             o.mean = true
         } else if cmd == "sleep" && k == "--numbers" {
             o.numbers = true
+        } else if (cuts || power || links || maps || ica) && k == "--keep-bad" {
+            o.keep_bad = true
         } else if ica && k == "--heartbeat" {
             o.heartbeat = true
         } else {
@@ -737,7 +746,7 @@ priv fn run(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fa
     let power = cmd == "spectrum" || cmd == "bands" || cmd == "rhythms"
     let windowed = cmd == "trials" || cmd == "effect"
     let cuts = cmd == "average" || cmd == "epochs" || cmd == "compare" || windowed
-    let writes = cmd == "measures" || cmd == "csv" || cmd == "svg" || cmd == "clean" || cmd == "ica" || cmd == "repair" || cmd == "timefreq" || cmd == "rhythms" || cmd == "microstates" || cmd == "connect" || cmd == "decode" || cmd == "sleep" || power || cuts
+    let writes = cmd == "measures" || cmd == "csv" || cmd == "save" || cmd == "svg" || cmd == "clean" || cmd == "ica" || cmd == "repair" || cmd == "timefreq" || cmd == "rhythms" || cmd == "microstates" || cmd == "connect" || cmd == "decode" || cmd == "sleep" || power || cuts
     if !writes && cmd != "info" && cmd != "notes" { fail Wrong { why: "no command called $cmd" } }
     if a[1].starts_with("--") { fail Wrong { why: "the recording comes first: bleeg $cmd FILE${if writes { " OUT [options]" } else { "" }}" } }
     if writes && (a.len() < 3 || a[2].starts_with("--")) { fail Wrong { why: "$cmd needs a name for the result, right after the recording" } }
@@ -745,6 +754,7 @@ priv fn run(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fa
     if writes && a[1] == a[2] { fail Wrong { why: "the result can't replace the recording itself" } }
     if writes { fitting(a[2], cmd == "svg" || cmd == "timefreq" || cmd == "rhythms" || cmd == "microstates" || cmd == "connect" || cmd == "decode" || cmd == "sleep")? }
     if (cmd == "timefreq" || cmd == "rhythms" || cmd == "microstates" || cmd == "connect" || cmd == "decode") && !std.text.ascii_lower_str(a[2]).ends_with(".svg") && !std.text.ascii_lower_str(a[2]).ends_with(".csv") { fail Wrong { why: "the name of the result has to end in .svg for a picture or in .csv for a table" } }
+    if cmd == "save" && !is_header(a[2]) { fail Wrong { why: "the copy is written as BrainVision, so its name has to end in .vhdr" } }
     if cmd == "sleep" && !([".svg", ".csv", ".edf"].any({ e => std.text.ascii_lower_str(a[2]).ends_with(e) })) { fail Wrong { why: "the name of the result has to end in .csv for a table, in .svg for a picture or in .edf for annotations" } }
     // Cleaning needs no times, so it also works when they make no sense.
     let file = if cmd == "clean" { opened(a[1])? } else { settled(a[1])? }
@@ -758,9 +768,10 @@ priv fn run(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fa
         for n in annotations(a[1], file, "")? { say("${n.at}\t${n.lasts}\t${n.text.replace("\t", " ").replace("\n", " ")}\n") }
         return
     }
+    let made: Vec<str> = if writes && is_header(a[2]) { kept_files(a[2]) } else { Vec.filled(1, a[2].clone()) }
     if cmd == "repair" {
-        spare(a[2], parts_of(a[1], file))?
-        repair(a, r, file.head)?
+        for p in made { spare(p, parts_of(a[1], file))? }
+        repair(a, file)?
         return
     }
     let o = options(cmd, a, 3)?
@@ -770,9 +781,16 @@ priv fn run(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fa
             for p in parts_of(o.notes, opened(o.notes)?) { read.push(p.clone()) }
         }
     }
-    spare(a[2], read)?
+    for p in made { spare(p, read)? }
+    if cmd == "clean" && is_header(a[2]) {
+        file = settled(a[1])?
+        let notes: Vec<bleeg.Note> = if o.remove_notes { [] } else { annotations(a[1], file, "")? }
+        if notes.len() > 0 { std.sys.Stdio.eprintln("${notes.len()} annotations stay in the copy. Read them with: bleeg notes ${a[2]}") }
+        keep(a[1], a[2], file, bleeg.plain(keepable(r)?), bleeg.Look {}, 0.0, file.r.seconds(), .None, notes, o.keep_date)?
+        return
+    }
     if cmd == "clean" {
-        if !(r.family is .Edf) { fail wrong(.OnlyEdf) }
+        if !(r.family is .Edf) { fail Wrong { why: "a copy of this recording is written as BrainVision, so its name has to end in .vhdr" } }
         same_sort(r, a[2])?
         // Only the records that the header tells of: what may follow them would leave uncleaned and unseen.
         let end = r.header + r.records * r.size
@@ -830,12 +848,20 @@ priv fn run(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fa
         return
     }
     if cmd == "ica" {
-        ica(a[1], a[2], r, file.head, m, o)?
+        ica(a[1], a[2], file, m, o)?
         return
     }
     let long = if o.seconds > 0.0 { o.seconds } else if cmd == "svg" { 10.0 } else { r.seconds() }
     let to = std.f64.min(o.from + long, r.seconds())
     let (first, n) = r.plan(o.from, to, o.look)
+    if cmd == "save" {
+        let some = m.clone()
+        if o.channels.len() == 0 && o.montage.len() == 0 { some.traces = m.traces.filter { t => !(r.trace_kind(t) is .Magnet | .Gradient) } }
+        if some.traces.len() == 0 { fail Wrong { why: "MEG can't be written" } }
+        if some.traces.len() < m.traces.len() { std.sys.Stdio.eprintln("MEG can't be written, so the copy holds only the other channels") }
+        keep(a[1], a[2], file, some, o.look, o.from, to, .None, annotations(a[1], file, "")?, true)?
+        return
+    }
     if cmd == "csv" {
         let part = records(a[1], r, first, n)?
         let lines = r.values(part, first, m, o.from, to, o.look) catch { e => fail wrong(e) }

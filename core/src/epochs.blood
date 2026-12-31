@@ -23,6 +23,8 @@ pub enum Why {
     Pause
     /// A line varies more than allowed.
     TooLarge
+    /// Somebody marked a part of it as bad.
+    Marked
 }
 
 /// The longest epoch and the most memory for one load, in numbers.
@@ -116,14 +118,16 @@ pub struct Plan {
 }
 
 /// What to load for these events, so that a long recording never has to be in memory. Neighbours at most `gap` samples
-/// apart share a load, as long as it and the epochs cut from it stay small and in one run.
-pub fn plan_epochs(s: Shape, events: [i64], runs: [(i64, i64)], lines: u64, gap: i64) -> Plan {
+/// apart share a load, as long as it and the epochs cut from it stay small and in one run. `bad` says for each event whether to leave it out, see `spoiled`.
+pub fn plan_epochs(s: Shape, events: [i64], runs: [(i64, i64)], lines: u64, gap: i64, bad: [bool] = []) -> Plan {
     let out = Plan { dropped: [], loads: [] }
     let most = (MOST / std.num.max(lines, 1).to_f64()).to_i64()
     let last: u64 = 0
-    for e in events {
+    for i in 0..events.len() {
+        let e = events[i]
         match run_of(s, e, runs) {
             .Err(why) => out.dropped.push(.Some(why)),
+            .Ok(_) if i < bad.len() && bad[i] => out.dropped.push(.Some(.Marked)),
             .Ok(k) => {
                 out.dropped.push(.None)
                 let a = e + s.first

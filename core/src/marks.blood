@@ -1,0 +1,59 @@
+namespace bleeg
+
+// Stretches that somebody marked as bad: annotations whose text begins with "bad", in capitals or not, as MNE has it
+// (BAD_muscle, bad segment). Analyses leave them out.
+
+pub fn says_bad(text: str) -> bool { std.text.ascii_lower_str(text.trim()).starts_with("bad") }
+
+/// The stretches that these annotations mark as bad, in order and without overlaps. One without a length stays as a moment,
+/// which spoils an epoch around it and nothing else. `asked` are texts that somebody wants to look at: in a list of
+/// words "bad" can be a word.
+pub fn bad_spans(notes: Vec<Note>, asked: Vec<str>) -> Vec<(f64, f64)> {
+    let all: Vec<(f64, f64)> = [(n.at, n.at + std.f64.max(n.lasts, 0.0)) for n in notes if n.at.is_finite() && says_bad(n.text) && !asked.contains(n.text)]
+    all.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
+    let out: Vec<(f64, f64)> = []
+    for (a, b) in all {
+        let n = out.len()
+        if n > 0 && a <= out[n - 1].1 { out[n - 1].1 = std.f64.max(out[n - 1].1, b) } else { out.push((a, b)) }
+    }
+    out
+}
+
+/// What is left of these stretches of time without the bad ones, which are as `bad_spans` gives them.
+pub fn unspoiled(spans: [(f64, f64)], bad: [(f64, f64)]) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    for (from, to) in spans {
+        let a = from
+        for k in first_after(bad, from)..bad.len() {
+            if bad[k].0 >= to { break }
+            if bad[k].1 <= bad[k].0 { continue }
+            if bad[k].0 > a { out.push((a, bad[k].0)) }
+            a = std.f64.max(a, bad[k].1)
+        }
+        if to > a { out.push((a, to)) }
+    }
+    out
+}
+
+/// The first bad stretch that ends after this time.
+priv fn first_after(bad: [(f64, f64)], t: f64) -> u64 {
+    let i: u64 = 0
+    let end = bad.len()
+    while i < end {
+        let m = (i + end) / 2
+        if bad[m].1 > t { end = m } else { i = m + 1 }
+    }
+    i
+}
+
+/// Which epochs around these samples touch a bad stretch.
+pub fn spoiled(s: Shape, events: [i64], rate: f64, bad: [(f64, f64)]) -> Vec<bool> {
+    let out: Vec<bool> = Vec.with_capacity(events.len())
+    for e in events {
+        let from = (e + s.first).to_f64() / rate
+        let to = (e + s.first + s.size.to_i64()).to_f64() / rate
+        let k = first_after(bad, from)
+        out.push(k < bad.len() && bad[k].0 < to)
+    }
+    out
+}

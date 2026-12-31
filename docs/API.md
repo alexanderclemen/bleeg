@@ -27,6 +27,8 @@ File only the parts that are needed are read, so long recordings don't have to f
 | `trials({ events, windows, …the options of epochs })` | one row per event with the mean over `windows` of seconds, such as `[[0.3, 0.5]]`; `toCSV(name)` writes the table for mixed models in R |
 | `ica({ channels, from, to, components, seed, eog, ecg, ...filters })` | independent components, by default of all head electrodes above 1 Hz, and which look like blinks or heartbeats |
 | `toSVG({ channels, from, to, width, row, scale, negativeUp, ...filters })` | a page of traces |
+| `toBrainVision({ name, dated, channels, from, to, notes, ...filters })` | a copy of any recording but MEG as three Files: header, samples and markers |
+| `bad(notes?)` | the stretches that annotations beginning with "bad" mark. Epochs, `spectrum` and `ica` leave them out, unless you give `skipBad: false` |
 | `deidentify({ keepDate, removeNotes })` | a cleaned copy as a Blob, for EDF and BDF |
 
 For MEG, `projections: true` beside the filters takes out the outside noise that the file describes, and in `channels` the names `'mag'`, `'grad'` and `'eeg'` stand for all good channels of a kind.

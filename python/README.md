@@ -141,6 +141,8 @@ arrays from anywhere. MNE's are in volts, so for a spectrum in µV²: `bleeg.spe
 
 ## Good to know
 
+- **Copies:** `rec.save("clean.vhdr", without=(ica, ica.blinks.found))` writes any recording but MEG as BrainVision, with the options of `samples`.
+- **Stretches marked as bad** by annotations that begin with "bad" stay out of epochs, spectra and ICA, unless you give `skip_bad=False`.
 - **BrainVision** is three files. Open the header (`.vhdr`) by its path; the samples and markers have to lie beside it under the names that the header
   gives. Without the marker file there is a warning, and no annotations and no date.
 - **Events** come from the annotations of a file, or else from its trigger channel (BioSemi's Status), as texts: "5". A table named by the BIDS standard beside the

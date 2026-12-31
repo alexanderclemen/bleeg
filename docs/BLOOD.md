@@ -15,6 +15,8 @@ each function are the reference.
 | `spectrum.blood` | power per frequency: `welch`, `Spectrum.band`, `stretches` |
 | `pauses.blood` | interrupted recordings: `Recording.settle`, `Recording.elapsed` |
 | `brainvision.blood` | BrainVision headers and markers: `is_brainvision`, `brainvision_files`, `Recording.markers` |
+| `keep.blood` | any recording as BrainVision: `Kept.header`, `Recording.kept_markers`, `frames` |
+| `marks.blood` | stretches marked as bad: `bad_spans`, `unspoiled`, `spoiled` |
 | `eeglab.blood`, `matlab.blood`, `hdf.blood`, `known.blood` | EEGLAB: `eeglab` finds the samples, channels and events in a MATLAB 5 or 7.3 (HDF5) file and asks for the parts of the file that it needs |
 | `fif.blood`, `ctf.blood`, `meg.blood` | MEG: headers and places of the samples in FIF files and CTF folders, trigger codes, projections |
 | `events.blood` | codes on a trigger channel and tables of events: `Recording.codes`, `status_events`, `events_name`, `Recording.event_table` |
@@ -201,6 +203,11 @@ It counts as broken when that holds for at least half of the time. This needs ei
 
 MEG: name the first `.fif` file, or the `.ds` folder. `--channels mag`, `grad` or `eeg` chooses all good channels of a kind, `--projections` takes out the outside noise that `info` lists, and `--reject mag=4000,grad=3000`
 gives each kind its limit. The sensors have no standard places, so `map` and its `--places RECORDING` take them from the recording.
+
+`save FILE OUT.vhdr` writes a copy of any recording but MEG as BrainVision, with the channels, filters, reference and part of the recording that you ask for. It is three files that belong together. `ica … --remove`, `repair` and `clean` write
+the same when their result ends in `.vhdr`. Annotations and pauses come along; nothing of the patient does.
+
+Stretches that annotations beginning with "bad" mark (`BAD_muscle`) stay out of epochs, spectra, bands, rhythms, connections, microstates and `ica`; `--keep-bad` uses them all the same.
 
 Of a BrainVision recording name the `.vhdr`; the other two files have to lie beside it under the names that it gives. Of an EEGLAB recording name the `.set`; a `.fdt` has to lie beside it. A recording has to be a real file, not a pipe. [Examples with their results](../examples/README.md)
 

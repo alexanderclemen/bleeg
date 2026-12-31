@@ -321,4 +321,23 @@ for want, *a in (("there is no broken electrode", "s.edf", "o.edf"), ("can't be 
                  ("eight or more", "ears.edf", "o.csv"), ("three or more good ones", "ears.edf", "o.edf", "--bad", "Fz"), ("no single electrode", "slow.edf", "o.edf", "--bad", "EMG"), ("repair doesn't know --low", "s.edf", "o.csv", "--low", 1),
                  ("is only", "s.edf", "o.csv", "--from", 1e6), ("--bad needs a value", "s.edf", "o.edf", "--bad"), ("can't replace", "s.edf", "s.edf", "--bad", "C3")):
     says(want, "repair", *a)
+# Copies as BrainVision: three files, none of which may take the place of what is read.
+says("has to end in .vhdr", "save", "s.edf", "o.edf")
+says("different sample rates", "save", "slow.edf", "o.vhdr")
+says("no sample", "save", "ears.edf", "o.vhdr", "--from", 1.001, "--seconds", 0.001)
+says("written as kept.vhdr", "save", "s.edf", "kept.vhdr", code=0)
+check("the copy holds the same samples", run("csv", "s.edf", "a.csv")[0] == run("csv", "kept.vhdr", "b.csv")[0] == 0 and all(abs(float(x) - float(y)) < 1e-4 for r, s in zip(table("a.csv")[1:50], table("b.csv")[1:50]) for x, y in zip(r, s, strict=True)))
+says("can't replace", "save", "kept.vhdr", "kept.vhdr")
+os.rename("kept.vhdr", "other.vhdr")
+says("can't replace", "save", "other.vhdr", "kept.vhdr")
+os.rename("other.vhdr", "kept.vhdr")
+says("made up from", "repair", "kept.vhdr", "mended.vhdr", "--bad", "C3", code=0)
+says("has to end in .vhdr", "repair", "kept.vhdr", "o.edf", "--bad", "C3")
+says("written as", "clean", "s.edf", "nobody.vhdr", code=0)
+check("nothing of the person or the day", "New Segment,,1,1,0\n" in open("nobody.vmrk", encoding="utf-8").read())
+# Stretches marked as bad.
+edf("marked.edf", [("Fz", "uV", 100)], 20, [(3, 0, "go"), (8, 0, "go"), (12, 0, "go"), (7.5, 1, "BAD_move")])
+says("", "epochs", "marked.edf", "e.csv", "--events", "go", code=0)
+says("", "epochs", "marked.edf", "f.csv", "--events", "go", "--keep-bad", code=0)
+check("an epoch in a bad stretch is dropped, unless told otherwise", 2 * (len(table("f.csv")) - 1) == 3 * (len(table("e.csv")) - 1) > 0, [len(table("e.csv")), len(table("f.csv"))])
 sys.exit(bad > 0)

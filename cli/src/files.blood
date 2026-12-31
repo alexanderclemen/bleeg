@@ -363,6 +363,15 @@ priv fn found(path: str, file: Opened, notes: str) -> Vec<bleeg.Note> needs { st
     beside
 }
 
+/// The annotations that can mark something as bad: those in use, without looking for codes on a trigger channel, which only are numbers.
+fn worded(path: str, file: Opened) -> Vec<bleeg.Note> needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+    let beside = beside_it(path, file.r)
+    if beside.len() > 0 { return beside }
+    if file.r.files.len() > 0 { return file.r.told.clone() }
+    if file.r.layout is .Records && file.r.keeper() is .None { return [] }
+    held(path, file)?
+}
+
 /// The annotations of the recording itself, or the events on its trigger channel.
 fn held(path: str, file: Opened) -> Vec<bleeg.Note> needs { std.sys.Fs } fails { Wrong } {
     if file.r.files.len() > 0 { return coded(path, file.r)? }

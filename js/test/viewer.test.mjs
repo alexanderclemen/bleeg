@@ -202,6 +202,9 @@ test('components with blinks are found, taken out and put back', async () => {
   assert.ok(ticked >= 1 && ticked <= 2, String(ticked));
   await p.locator('#table img').nth(3).waitFor();
   await p.getByRole('button', { name: 'Remove from the traces' }).click();
+  const files = [], heard = f => files.push(f.suggestedFilename());
+  p.on('download', heard); await p.getByRole('button', { name: 'Save cleaned copy' }).click(); await settled(p); await p.waitForTimeout(500); p.off('download', heard);
+  assert.deepEqual(files.sort(), ['cleaned.eeg', 'cleaned.vhdr', 'cleaned.vmrk']);
   const note = `${ticked} component${ticked === 1 ? '' : 's'} removed`;
   assert.equal(await inner(p, 'cleanedsay'), note);
   await p.getByText('Average', { exact: true }).click(); await settled(p);

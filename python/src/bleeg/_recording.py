@@ -176,6 +176,10 @@ def _chosen(lines: Sequence[Channel | Difference]) -> NDArray[np.uint32]:
     return np.array([(l.plus.index, l.minus.index) if isinstance(l, Difference) else (l.index, NOTHING) for l in lines], np.uint32)
 
 
+def _says_bad(text: str) -> bool:
+    return text.strip().lower().startswith("bad")
+
+
 class Recording:
     """An EEG recording. Made by ``bleeg.open``."""
 
@@ -526,6 +530,15 @@ class Recording:
             told += [Note(n["at"], n["lasts"], n["text"]) for n in json.loads(self._engine.text("eeg_triggers", x, c.rate))]
         return sorted(told, key=lambda n: n.at)
 
+    def _bad(self, notes: Sequence[Note] | None = None, asked: Sequence[str] = ()) -> NDArray[np.float64]:
+        """The stretches that annotations beginning with "bad" mark, as start and end one after the other. Texts that were
+        asked for don't count: in a list of words "bad" can be a word."""
+        # The codes on a trigger channel are numbers and mark nothing.
+        if notes is None and self._notes is None and not self._facts["blocks"] and len(self.signals) == len(self.channels):
+            return np.zeros(0)
+        some = [asdict(n) for n in (self.notes() if notes is None else notes) if _says_bad(n.text) and n.text not in asked]
+        return self._engine.sized(np.float64, 1 << 10, "eeg_bad", as_json(some)).copy() if some else np.zeros(0)
+
     def stretches(self, text: str, notes: Sequence[Note] | None = None) -> list[tuple[float, float]]:
         """When the annotations with this text hold, as start and end: for their own length, or until the next one.
 
@@ -539,13 +552,14 @@ class Recording:
 
     def spectrum(
         self, channels: Which | Sequence[Which] | None = None, start: float = 0, stop: float | None = None, *,
-        during: str | None = None, notes: Sequence[Note] | None = None, segment: float = 4,
+        during: str | None = None, notes: Sequence[Note] | None = None, segment: float = 4, skip_bad: bool = True,
         low: float = 0, high: float = 0, notch: Notch = 0, reference: Reference = None, bad: Bad = (), without: Without | None = None, projections: bool = False,
     ) -> Spectrum:
         """Power per frequency (Welch, Hamming window, half overlap); by default of every voltage and the whole recording.
 
         ``during`` keeps to the time while an annotation holds, of this file or of ``notes``. ``segment`` is in seconds.
-        The other options are those of ``samples``.
+        Stretches that annotations beginning with "bad" mark stay out, unless ``skip_bad`` is False. The other options are
+        those of ``samples``.
         """
         lines = self._voltages(channels, bad)
         rate, (refs, average), end = self._one_rate(lines), self._against(reference, bad), self._end(start, stop)
@@ -554,10 +568,10 @@ class Recording:
             raise ValueError("segment has to be above 0")
         w = Welch([l.label for l in lines], rate, float(segment))
         spans = [(float(start), end)] if during is None else [(max(a, start), min(b, end)) for a, b in self.stretches(during, notes)]
+        gone = self._bad(notes, [during or ""]) if skip_bad and not _says_bad(during or "") else np.zeros(0)
         # No segment may run across a pause.
-        for a, b in ((max(a, c), min(b, d)) for a, b in spans for c, d in self.runs()):
-            if b <= a:
-                continue
+        whole = np.array([(max(a, c), min(b, d)) for a, b in spans for c, d in self.runs() if min(b, d) > max(a, c)], np.float64)
+        for a, b in self._engine.sized(np.float64, 1 << 10, "eeg_unspoiled", whole.reshape(-1), gone).reshape(-1, 2):
             for c, d in self._engine.sized(np.float64, 1 << 10, "eeg_pieces", a, b, rate, w.n).reshape(-1, 2):
                 w.add(self._values(lines, refs, float(c), float(d), look))
         return w.result()
@@ -586,7 +600,7 @@ class Recording:
 
     def epochs(
         self, events: str | Sequence[str], channels: Which | Sequence[Which] | None = None, *,
-        before: float = 0.2, after: float = 0.8, baseline: Baseline = "before", reject: Reject = 0, notes: Sequence[Note] | None = None,
+        before: float = 0.2, after: float = 0.8, baseline: Baseline = "before", reject: Reject = 0, notes: Sequence[Note] | None = None, skip_bad: bool = True,
         low: float = 0, high: float = 0, notch: Notch = 0, reference: Reference = None, bad: Bad = (), without: Without | None = None, projections: bool = False,
         power: tuple[float, float] | None = None,
     ) -> Epochs:
@@ -595,39 +609,42 @@ class Recording:
         ``before`` and ``after`` are in seconds, both ends included. The mean over ``baseline``, from one time to another
         around the event, is taken away from every line; by default over the time before the event, and None leaves the
         lines as they are. ``reject`` drops an epoch in which a voltage varies by more than this from peak to peak, in
-        µV; 0 is off. MEG sensors have their own units, so give each kind its limit: ``{"mag": 4000, "grad": 3000}``. ``notes`` are annotations from elsewhere. The other options are those of ``samples``.
+        µV; 0 is off. MEG sensors have their own units, so give each kind its limit: ``{"mag": 4000, "grad": 3000}``. ``notes`` are annotations from elsewhere.
+        Epochs that touch a stretch that an annotation beginning with "bad" marks (BAD_muscle) are dropped, unless ``skip_bad`` is False.
+        The other options are those of ``samples``.
         """
         refs, average = self._against(reference, bad)
-        cut = Cut(events, before, after, baseline, reject, notes, refs, self._look(low, high, notch, average, without, power, projections=projections))
+        cut = Cut(events, before, after, baseline, reject, notes, skip_bad, refs, self._look(low, high, notch, average, without, power, projections=projections))
         return cut_epochs(self, self._voltages(channels, bad), cut)
 
     def trials(
         self, events: str | Sequence[str], windows: Sequence[tuple[float, float]] | tuple[float, float], channels: Which | Sequence[Which] | None = None, *,
-        before: float = 0.2, after: float = 0.8, baseline: Baseline = "before", reject: Reject = 0, notes: Sequence[Note] | None = None,
+        before: float = 0.2, after: float = 0.8, baseline: Baseline = "before", reject: Reject = 0, notes: Sequence[Note] | None = None, skip_bad: bool = True,
         low: float = 0, high: float = 0, notch: Notch = 0, reference: Reference = None, bad: Bad = (), without: Without | None = None, projections: bool = False,
         power: tuple[float, float] | None = None,
     ) -> Trials:
         """One row per event with the mean of every line over ``windows`` of seconds from the event, both ends included,
         such as ``[(0.3, 0.5)]``: for mixed models in R and the like. Takes the options of ``epochs``."""
         refs, average = self._against(reference, bad)
-        cut = Cut(events, before, after, baseline, reject, notes, refs, self._look(low, high, notch, average, without, power, projections=projections))
+        cut = Cut(events, before, after, baseline, reject, notes, skip_bad, refs, self._look(low, high, notch, average, without, power, projections=projections))
         return trials_of(self, self._voltages(channels, bad), cut, windows)
 
     def average(
         self, events: str | Sequence[str], channels: Which | Sequence[Which] | None = None, *,
-        before: float = 0.2, after: float = 0.8, baseline: Baseline = "before", reject: Reject = 0, notes: Sequence[Note] | None = None,
+        before: float = 0.2, after: float = 0.8, baseline: Baseline = "before", reject: Reject = 0, notes: Sequence[Note] | None = None, skip_bad: bool = True,
         low: float = 0, high: float = 0, notch: Notch = 0, reference: Reference = None, bad: Bad = (), without: Without | None = None, projections: bool = False,
         power: tuple[float, float] | None = None,
     ) -> Average:
         """The mean of those epochs (ERP) and its standard error. Takes the options of ``epochs``, but only a part of the
         epochs is in memory at a time."""
         refs, average = self._against(reference, bad)
-        cut = Cut(events, before, after, baseline, reject, notes, refs, self._look(low, high, notch, average, without, power, projections=projections))
+        cut = Cut(events, before, after, baseline, reject, notes, skip_bad, refs, self._look(low, high, notch, average, without, power, projections=projections))
         return average_epochs(self, self._voltages(channels, bad), cut)
 
     def ica(
         self, channels: Which | Sequence[Which] | None = None, start: float = 0, stop: float | None = None, *,
         components: int = 0, seed: int = 1, eog: Which | Sequence[Which] | None = None, ecg: Which | Sequence[Which] | None = None,
+        notes: Sequence[Note] | None = None, skip_bad: bool = True,
         low: float = 1, high: float = 0, notch: Notch = 0, reference: Reference = None, bad: Bad = (), projections: bool = False,
     ) -> Ica:
         """Take the recording apart into independent components (FastICA), by default all head electrodes above 1 Hz, or
@@ -635,13 +652,14 @@ class Recording:
 
         ``components`` is the most to look for; 0 is as many as there are. ``eog`` and ``ecg`` name channels that show
         the eyes and the heart; without them the names decide. To see the recording without blinks, give the other
-        methods ``without=(ica, ica.blinks.found)``. The other options are those of ``samples``.
+        methods ``without=(ica, ica.blinks.found)``. Stretches that annotations beginning with "bad" mark, of the file or of
+        ``notes``, stay out, unless ``skip_bad`` is False. The other options are those of ``samples``.
         """
         all = self._lines(None, bad)
         kinds = [("mag",), ("grad",), ("scalp", "bipolar"), ("contact",), ("volts",)]
         lines = next((some for k in kinds if (some := [c for c in all if c.kind in k])), []) if channels is None else self._lines(channels)
         named = [None if c is None else self._lines(c) for c in (eog, ecg)]
-        return take_apart(self, lines, reference, bad, projections, float(start), self._end(start, stop), components, (low, high, notch), seed, *named)
+        return take_apart(self, lines, reference, bad, projections, float(start), self._end(start, stop), components, (low, high, notch), seed, *named, self._bad(notes) if skip_bad else np.zeros(0))
 
     def svg(
         self, channels: Which | Sequence[Which] | None = None, start: float = 0, stop: float | None = None, *,
@@ -658,6 +676,48 @@ class Recording:
         page = np.array([start, end, width, row, scale, negative_up], np.float64)
         notes = as_json([asdict(n) for n in self.notes() if start <= n.at <= end])
         return self._engine.text("eeg_svg", *self._file, self._read(first, count), first, _chosen(lines), refs, look, page, notes)
+
+    def save(
+        self, path: str | os.PathLike[str], channels: Which | Sequence[Which] | None = None, start: float = 0, stop: float | None = None, *,
+        dated: bool = True, notes: Sequence[Note] | None = None,
+        low: float = 0, high: float = 0, notch: Notch = 0, reference: Reference = None, bad: Bad = (), without: Without | None = None, projections: bool = False,
+        power: tuple[float, float] | None = None,
+    ) -> None:
+        """Write a copy as BrainVision, whatever format this has. ``path`` ends in .vhdr, and two files with the samples (.eeg)
+        and the markers (.vmrk) come beside it.
+
+        By default it holds every channel but the sensors of an MEG, which that format has no room for. Nothing of a patient gets
+        in, and the time of recording only while ``dated``. ``notes`` go in place of the recording's own annotations. The other
+        options are those of ``samples``: ``rec.save("clean.vhdr", without=(ica, ica.blinks.found))``.
+        """
+        stem, ending = os.path.splitext(os.fspath(path))
+        if ending.lower() != ".vhdr":
+            raise ValueError("the name of the copy has to end in .vhdr")
+        files = [stem + ending, stem + ".eeg", stem + ".vmrk"]
+        if any(self._source.is_at(f) or os.path.exists(f) and any(os.path.samefile(f, p) for p in self._facts.get("own", ())) for f in files):
+            raise ValueError("the copy can't take the place of the recording itself")
+        lines = [l for l in self._lines(channels, bad) if channels is not None or l.kind not in ("mag", "grad")]
+        if any(l.kind in ("mag", "grad") for l in lines):
+            raise EegError("no-signals", "MEG can't be written. Choose the electrodes.")
+        rate, (refs, average), end = self._one_rate(lines), self._against(reference, bad), self._end(start, stop)
+        look = self._look(low, high, notch, average, without, power, projections=projections)
+        first, last, step = sample_at(start, rate), sample_at(end, rate), max(1, int(60 * rate))
+        if last <= first:
+            raise EegError("bad-window", "There is no sample in this part.")
+        name = os.path.basename(stem)
+        names = [l.name for l in lines]
+        if len(set(names)) < len(names):
+            names = [l.label for l in lines]
+        facts = as_json([{"name": n, "unit": u} for n, u in zip(names, units_of(lines, power is not None), strict=True)])
+        given = as_json([asdict(n) for n in (self.notes() if notes is None else notes)])
+        when = [s.encode() if dated else b"" for s in (self.date, self.time)]
+        head, marks = (self._engine.text("eeg_kept", *self._file, what, name.encode(errors="replace"), facts, rate, first, last, given, *when) for what in (0, 1))
+        with builtins.open(files[1], "wb") as f:
+            for a in range(first, last, step):
+                f.write(self._values(lines, refs, a / rate, min(a + step, last) / rate, look).T.astype("<f4").tobytes())
+        for file, text in ((files[2], marks), (files[0], head)):
+            with builtins.open(file, "w", encoding="utf-8", newline="") as f:
+                f.write(text)
 
     def deidentify(self, path: str | os.PathLike[str], *, keep_date: bool = False, remove_notes: bool = False) -> None:
         """Write a copy without patient, staff, equipment and date in its header. Annotations stay unless ``remove_notes``.
@@ -685,4 +745,4 @@ class Recording:
         from ._mne import to_mne
 
         lines = self._lines(channels)
-        return to_mne(self, lines, self.samples(lines, start, stop, low=low, high=high, notch=notch, reference=reference, bad=bad, without=without))
+        return to_mne(self, lines, self.samples(lines, start, stop, low=low, high=high, notch=notch, reference=reference, bad=bad, without=without, projections=projections))

@@ -2,14 +2,21 @@ namespace bleeg_cli
 
 // Components of a recording as a table, or a copy of the recording without some of them.
 
-/// Every `step`th run of these samples, the first of which is number `first`.
-priv fn some_of(x: Vec<Vec<f64>>, first: u64, step: u64, run: u64) -> Vec<Vec<f64>> { [[l[i] for i in 0..l.len() if (first + i) / run % step == 0] for l in x] }
+/// Every `step`th run of these samples, the first of which is number `first`, without those in `bad`.
+priv fn some_of(x: Vec<Vec<f64>>, first: u64, step: u64, run: u64, bad: Vec<(u64, u64)>) -> Vec<Vec<f64>> {
+    let good: Vec<bool> = [(first + i) / run % step == 0 for i in 0..x[0].len()]
+    for (a, b) in bad {
+        for i in std.num.max(a, first)..std.num.max(std.num.min(b, first + good.len()), std.num.max(a, first)) { good[i - first] = false }
+    }
+    [[l[i] for i in 0..l.len() if good[i]] for l in x]
+}
 
 /// Every `step`th run of so many samples of a montage's lines, line after line.
-priv fn thinned(path: str, r: bleeg.Recording, m: bleeg.Montage, from: f64, to: f64, look: bleeg.Look, step: u64, run: u64) -> Vec<f64> needs { std.sys.Fs, std.tasks.Tasks } fails { Wrong } {
+priv fn thinned(path: str, r: bleeg.Recording, m: bleeg.Montage, from: f64, to: f64, look: bleeg.Look, step: u64, run: u64, bad: Vec<(f64, f64)>) -> Vec<f64> needs { std.sys.Fs, std.tasks.Tasks } fails { Wrong } {
     let c = m.traces[0].plus.to_u64()
     let start = r.sample_at(c, from)
     let lines: Vec<Vec<f64>> = [[] for _ in m.traces]
+    let gone: Vec<(u64, u64)> = [(std.num.max(r.sample_at(c, a), start) - start, std.num.max(r.sample_at(c, b), start) - start) for (a, b) in bad]
     // Two minutes at a time, or more where samples are so rare that this would be next to nothing.
     let long = std.f64.max(120.0, 2000.0 / r.rate(c))
     let spans: Vec<(f64, f64)> = []
@@ -22,7 +29,7 @@ priv fn thinned(path: str, r: bleeg.Recording, m: bleeg.Montage, from: f64, to: 
     let at: u64 = 0
     while at < spans.len() {
         let some = loads(path, r, look, spans, at)?
-        let got = std.tasks.par_map_dynamic(some, 1, { l => try { some_of(l.values(r, m, look, spans)?, r.sample_at(c, spans[l.k].0) - start, step, run) } })
+        let got = std.tasks.par_map_dynamic(some, 1, { l => try { some_of(l.values(r, m, look, spans)?, r.sample_at(c, spans[l.k].0) - start, step, run, gone) } })
         for g in got {
             match g {
                 .Ok(part) => {
@@ -63,11 +70,11 @@ priv fn because(c: Compared, k: u64) needs { std.sys.Stdio } {
     tell("component ${k + 1} goes: its correlation with $label is ${(score * 100.0).round() / 100.0}")
 }
 
-priv fn compare(path: str, r: bleeg.Recording, m: bleeg.Montage, f: bleeg.Ica, who: Vec<u32>, brain: bool, from: f64, to: f64, sign: bleeg.Sign, step: u64) -> Compared needs { std.sys.Fs, std.tasks.Tasks } fails { Wrong } {
+priv fn compare(path: str, r: bleeg.Recording, m: bleeg.Montage, f: bleeg.Ica, who: Vec<u32>, brain: bool, from: f64, to: f64, sign: bleeg.Sign, step: u64, bad: Vec<(f64, f64)>) -> Compared needs { std.sys.Fs, std.tasks.Tasks } fails { Wrong } {
     if who.len() == 0 { return Compared { labels: [], how: bleeg.Match { scores: [], found: [] } } }
     let rate = r.rate(m.traces[0].plus.to_u64())
     let run = std.num.max(rate.to_u64(), 1)
-    let x = thinned(path, r, m, from, to, sign.look, step, run)?
+    let x = thinned(path, r, m, from, to, sign.look, step, run, bad)?
     let long = x.len() / m.traces.len()
     let others: Vec<f64> = []
     for c in who {
@@ -79,7 +86,7 @@ priv fn compare(path: str, r: bleeg.Recording, m: bleeg.Montage, f: bleeg.Ica, w
         if at < m.traces.len() {
             for v in x[at * long..(at + 1) * long] { others.push(v) }
         } else {
-            for v in thinned(path, r, bleeg.plain([c]), from, to, sign.look, step, run)? { others.push(v) }
+            for v in thinned(path, r, bleeg.plain([c]), from, to, sign.look, step, run, bad)? { others.push(v) }
         }
     }
     let found = f.compare(x, others, rate, sign, brain) catch { e => fail wrong(e) }
@@ -118,7 +125,9 @@ priv fn heads(r: bleeg.Recording, m: bleeg.Montage) -> bleeg.Montage {
     bleeg.Montage { traces: head, average: m.average, refs: m.refs.clone() }
 }
 
-fn ica(path: str, to: str, r: bleeg.Recording, d: Vec<u8>, all: bleeg.Montage, o: Options) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+fn ica(path: str, to: str, file: Opened, all: bleeg.Montage, o: Options) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let r = file.r.clone()
+    let d = file.head.clone()
     let m = if o.channels.len() > 0 { all } else { heads(r, all) }
     let c0 = m.traces[0].plus.to_u64()
     for t in m.traces {
@@ -129,20 +138,25 @@ fn ica(path: str, to: str, r: bleeg.Recording, d: Vec<u8>, all: bleeg.Montage, o
     let table = std.text.ascii_lower_str(to).ends_with(".csv")
     if writes && table { fail Wrong { why: "--remove writes a recording, so the result can't be a .csv" } }
     if !writes && !table { fail Wrong { why: "say what to take out with --remove, or name the result .csv for a table of the components" } }
-    if writes && !(r.family is .Edf) { fail Wrong { why: "only EDF and BDF recordings can be written; take the components out in the viewer, or in JavaScript" } }
-    if writes { same_sort(r, to)? }
+    let anew = is_header(to)
+    if writes && !anew && !(r.family is .Edf) { fail Wrong { why: "a copy of this recording is written as BrainVision, so its name has to end in .vhdr" } }
+    if writes && !anew { same_sort(r, to)? }
     let end = if o.seconds > 0.0 { std.f64.min(o.from + o.seconds, r.seconds()) } else { r.seconds() }
     let step = bleeg.thinning(r.sample_at(c0, end) - r.sample_at(c0, o.from), m.traces.len())
-    let x = thinned(path, r, m, o.from, end, o.look, step, 1)?
+    let bad: Vec<(f64, f64)> = if o.keep_bad { [] } else { bleeg.bad_spans(worded(path, file)?, []) }
+    let lost = 0.0
+    for (a, b) in bad { lost += std.f64.max(std.f64.min(b, end) - std.f64.max(a, o.from), 0.0) }
+    if lost > 0.0 { tell("${bleeg.brief((lost * 10.0).round() / 10.0)} s have no part in the search for components because they are marked as bad; --keep-bad takes them in") }
+    let x = thinned(path, r, m, o.from, end, o.look, step, 1, bad)?
     let f = bleeg.ica(x, m.traces.len(), o.components, o.seed) catch { e => fail wrong(e) }
     // The filter took the electrodes' constant voltages away. They belong to no component and have to stay.
-    x = thinned(path, r, m, o.from, end, bleeg.Look {}, step, 1)?
+    x = thinned(path, r, m, o.from, end, bleeg.Look {}, step, 1, bad)?
     f.level(x) catch { e => fail wrong(e) }
     std.sys.Stdio.eprintln("${f.components} ${if f.components == 1 { "component" } else { "components" }} from ${m.traces.len()} ${if m.traces.len() == 1 { "channel" } else { "channels" }}${if step > 1 { ", one sample in $step" } else { "" }}, ${if f.settled { "settled after" } else { "NOT settled after" }} ${f.rounds} ${if f.rounds == 1 { "round" } else { "rounds" }}")
     let (front, brain) = named(r, m, o.eog, false)?
-    let eyes = compare(path, r, m, f, front, brain, o.from, end, bleeg.EYES, step)?
+    let eyes = compare(path, r, m, f, front, brain, o.from, end, bleeg.EYES, step, bad)?
     let (chest, _) = named(r, m, o.ecg, true)?
-    let heart = compare(path, r, m, f, chest, false, o.from, end, bleeg.HEART, step)?
+    let heart = compare(path, r, m, f, chest, false, o.from, end, bleeg.HEART, step, bad)?
     if !writes {
         save(to, components(r, m, f, eyes, heart))?
         return
@@ -175,8 +189,14 @@ fn ica(path: str, to: str, r: bleeg.Recording, d: Vec<u8>, all: bleeg.Montage, o
     }
     if gone.len() == 0 { fail Wrong { why: "there is nothing to take out, so no copy was written" } }
     if gone.len() == f.components { fail Wrong { why: "these are all the components, so nothing would be left of the channels; no copy was written" } }
-    let whole = piece(path, 0, length(path)?)?
     let cut = f.cut(m, gone) catch { e => fail wrong(e) }
+    if anew {
+        let all = bleeg.plain(keepable(r)?)
+        all.cut = .Some(cut)
+        keep(path, to, file, all, bleeg.Look {}, 0.0, r.seconds(), .None, annotations(path, file, "")?, true)?
+        return
+    }
+    let whole = piece(path, 0, length(path)?)?
     // Half a minute or so at a time, because the samples take more room as numbers than in the file.
     let many = std.num.max((4u64 << 20) / r.size, 1)
     let edge: u64 = 0

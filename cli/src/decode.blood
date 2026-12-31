@@ -19,11 +19,11 @@ fn decode(path: str, to: str, file: Opened, m: bleeg.Montage, given: Options) ne
         o.look.power_to = 0.0
         o.baseline = "none"
     }
-    let (notes, texts): (Vec<bleeg.Note>, Vec<str>) = events_in(path, file, o)?
+    let (notes, texts, bad): (Vec<bleeg.Note>, Vec<str>, Vec<(f64, f64)>) = events_in(path, file, o)?
     if texts.len() != 2 { fail Wrong { why: "decode tells two annotations apart: --events A,B" } }
     let lines = m.traces.len()
     if rhythm && o.look.high >= r.rate(m.traces[0].plus.to_u64()) / 2.0 { fail Wrong { why: "--power has to end below half the sample rate" } }
-    let c = cut(path, r, m, o, notes.filter { n => texts.contains(n.text) }, .Data)?
+    let c = cut(path, r, m, o, notes.filter { n => texts.contains(n.text) }, bad, .Data)?
     tally("${texts[0]} and ${texts[1]}", c, o)
     let second: Vec<bool> = [n.text == texts[1] for n in c.kept]
     let s = bleeg.sides(second, o.permutations.to_u64(), o.seed) catch { _ => fail Wrong { why: "it takes ten or more epochs of each event; there are ${second.filter({ b => !b }).len()} and ${second.filter({ b => b }).len()}" } }

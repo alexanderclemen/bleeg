@@ -73,14 +73,15 @@ priv fn walk(path: str, r: bleeg.Recording, m: bleeg.Montage, o: Options, g: ble
 }
 
 /// The epochs around these events. Those are left out whose wavelets would reach past the recording or a pause.
-priv fn around(path: str, r: bleeg.Recording, m: bleeg.Montage, o: Options, g: bleeg.Grid, s: bleeg.Shape, events: Vec<bleeg.Note>, what: str) -> Vec<bleeg.Strength> needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+priv fn around(path: str, r: bleeg.Recording, m: bleeg.Montage, o: Options, g: bleeg.Grid, s: bleeg.Shape, events: Vec<bleeg.Note>, bad: Vec<(f64, f64)>, what: str) -> Vec<bleeg.Strength> needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
     let lines = m.traces.len()
     let out = empty(g, lines)
     let edge = (bleeg.reach(g.hz[0], g.cycles) * g.rate).ceil().to_i64()
     let wide = bleeg.Shape { first: s.first - edge, size: s.size + 2 * edge.to_u64() }
     let runs = r.runs(m.traces[0].plus.to_u64())
     let limits: Vec<f64> = limits_of(r, m, o)?
-    let p = bleeg.plan_epochs(wide, [bleeg.event_sample(n.at, g.rate) for n in events], runs, lines, (2.0 * bleeg.margin(o.look) * g.rate).to_i64())
+    let at: Vec<i64> = [bleeg.event_sample(n.at, g.rate) for n in events]
+    let p = bleeg.plan_epochs(wide, at, runs, lines, (2.0 * bleeg.margin(o.look) * g.rate).to_i64(), bleeg.spoiled(s, at, g.rate, bad))
     let dropped: Vec<bleeg.Why> = []
     for d in p.dropped {
         if d is .Some(why) { dropped.push(why) }
@@ -158,7 +159,7 @@ fn timefreq(path: str, to: str, file: Opened, m: bleeg.Montage, given: Options) 
     if o.cycles < 2.0 || o.cycles > 100.0 { fail Wrong { why: "--cycles can be 2 to 100" } }
     let hz = bleeg.octaves(low, high)
     let cut = o.events.len() > 0
-    if !cut && (o.before >= 0.0 || o.after >= 0.0 || o.reject > 0.0 || o.reject_mag > 0.0 || o.reject_grad > 0.0 || o.notes.len() > 0 && table) { fail Wrong { why: "--before, --after, --reject and --notes are for --events" } }
+    if !cut && (o.before >= 0.0 || o.after >= 0.0 || o.reject > 0.0 || o.reject_mag > 0.0 || o.reject_grad > 0.0 || o.keep_bad || o.notes.len() > 0 && table) { fail Wrong { why: "--before, --after, --reject, --keep-bad and --notes are for --events" } }
     if o.before < 0.0 { o.before = 0.5 }
     if o.after < 0.0 { o.after = 1.0 }
     if table && (o.limit > 0.0 || o.size > 0) { fail Wrong { why: "--limit and --size are for a picture, whose name ends in .svg" } }
@@ -211,9 +212,9 @@ fn timefreq(path: str, to: str, file: Opened, m: bleeg.Montage, given: Options) 
     let texts: Vec<str> = [""]
     let maps: Vec<Vec<f64>> = []
     if cut {
-        let (notes, wanted): (Vec<bleeg.Note>, Vec<str>) = events_in(path, file, o)?
+        let (notes, wanted, bad): (Vec<bleeg.Note>, Vec<str>, Vec<(f64, f64)>) = events_in(path, file, o)?
         texts = wanted.clone()
-        for t in texts { maps.push(finished(g, around(path, r, m, o, g, shape, notes.filter { n => n.text == t }, t)?, o.mean)) }
+        for t in texts { maps.push(finished(g, around(path, r, m, o, g, shape, notes.filter { n => n.text == t }, bad, t)?, o.mean)) }
     } else {
         // What isn't shown needs no columns, and what is shown isn't compared with itself.
         let shown = bleeg.Grid { hz: g.hz.clone(), cycles: g.cycles, rate: rate, per: per, start: start, columns: columns }

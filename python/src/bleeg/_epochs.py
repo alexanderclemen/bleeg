@@ -17,7 +17,7 @@ if TYPE_CHECKING:
     from ._recording import Channel, Difference, Note, Recording
 
 Baseline = tuple[float, float] | Literal["before"] | None
-WHY = ["", "outside", "pause", "too-large"]
+WHY = ["", "outside", "pause", "too-large", "marked-bad"]
 
 
 @dataclass(frozen=True)
@@ -30,7 +30,8 @@ class Event:
 
 @dataclass(frozen=True)
 class Dropped(Event):
-    """An event without an epoch. ``why`` is "outside" (past the recording's start or end), "pause" or "too-large"."""
+    """An event without an epoch. ``why`` is "outside" (past the recording's start or end), "pause", "too-large" or
+    "marked-bad" (it touches a stretch that an annotation marks as bad)."""
 
     why: str
 
@@ -99,6 +100,7 @@ class Cut:
     baseline: Baseline
     reject: Reject
     notes: Sequence[Note] | None
+    skip_bad: bool
     #: Reference electrodes and look, as the engine takes them.
     refs: NDArray[np.uint32]
     look: NDArray[np.float64]
@@ -130,7 +132,7 @@ class Cut:
         how = np.array([rate, self.before, self.after, base is not None, *(base or (0, 0))], np.float64)
         runs = np.round(np.array(rec.runs(), np.float64) * rate)
         at = np.array([e.at for e in found], np.float64)
-        plan = engine.sized(np.float64, 1 << 12, "eeg_epochs_plan", at, how, runs, len(lines), self.look[:13])
+        plan = engine.sized(np.float64, 1 << 12, "eeg_epochs_plan", at, how, runs, len(lines), self.look[:13], rec._bad(notes, texts) if self.skip_bad else np.zeros(0))
         first, size, loads = (int(v) for v in plan[:3])
         events, why = plan[3 : 3 + 2 * len(found)].reshape(-1, 2).T.copy()
         left, done = np.flatnonzero(why == 0), 0

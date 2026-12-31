@@ -91,8 +91,10 @@ fn connect(path: str, to: str, file: Opened, m: bleeg.Montage, given: Options) n
     let texts: Vec<str> = [""]
     let spans: Vec<Vec<(f64, f64)>> = []
     let notes: Vec<bleeg.Note> = []
+    let bad: Vec<(f64, f64)> = []
     if epochs {
-        let (n, t): (Vec<bleeg.Note>, Vec<str>) = events_in(path, file, o)?
+        let (n, t, marked): (Vec<bleeg.Note>, Vec<str>, Vec<(f64, f64)>) = events_in(path, file, o)?
+        bad = marked.clone()
         notes = n.clone()
         texts = t.clone()
     } else {
@@ -136,7 +138,7 @@ fn connect(path: str, to: str, file: Opened, m: bleeg.Montage, given: Options) n
             let dropped: Vec<bleeg.Why> = []
             while at < events.len() {
                 let some = events[at..std.num.min(at + 50, events.len())].to_vec()
-                let got = cut(path, r, m, plain, some, .Data)?
+                let got = cut(path, r, m, plain, some, bad, .Data)?
                 let long = got.shape.size
                 for d in got.dropped { dropped.push(d) }
                 for k in 0..got.kept.len() { w.add([got.data[(k * lines + l) * long..(k * lines + l + 1) * long].to_vec() for l in 0..lines], [0]) catch { x => fail wrong(x) } }

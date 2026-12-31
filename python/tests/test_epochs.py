@@ -77,3 +77,11 @@ def test_a_row_per_trial(tmp_path):
     assert t.rows("one")[0]["recording"] == "one"
     with pytest.raises(bleeg.EegError):
         rec.trials(text, (0.4, 0.9), after=0.5)
+
+
+def test_bad_stretches_stay_out(rec):
+    notes = [bleeg.Note(t, 0, "go") for t in (3, 8, 12)] + [bleeg.Note(7.5, 1, "BAD_move")]
+    assert rec.epochs("go", notes=notes).data.shape[0] == 2
+    assert rec.epochs("go", notes=notes, skip_bad=False).data.shape[0] == 3
+    assert rec.trials("go", (0, 0.1), notes=notes).dropped == ["", "marked-bad", ""]
+    assert rec.spectrum(["O1"], notes=notes).segments < rec.spectrum(["O1"], notes=notes, skip_bad=False).segments

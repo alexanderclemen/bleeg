@@ -1,5 +1,5 @@
 import { topography } from './places.js';
-import { element, several, placesOf } from './lab.js';
+import { element, several, placesOf, save } from './lab.js';
 import { picture } from './average.js';
 
 // Independent components: find them, look at them, and take the blinks and the heartbeat out of what the viewer shows.
@@ -20,6 +20,7 @@ function icaView(lab) {
     $('find').disabled = !busy() && heads().length < 2;
     $('cut').hidden = !found; $('cut').disabled = !ticks.size;
     $('uncut').hidden = !now().without;
+    $('keepcleaned').hidden = !now().without || sortOf(found?.channels[0] ?? {}) || busy();
   }
   function about() {
     const { without } = now();
@@ -36,7 +37,7 @@ function icaView(lab) {
     if (busy()) { halt(); rest(); return say(`Stopped. ${about()}`); }
     const channels = heads(), mine = ++turn, started = performance.now();
     found = null; ticks = new Set(); clear();
-    run(ask => ask('ica', { channels, projections: now().montage.projections }), ica => {
+    run(ask => ask('ica', { channels, projections: now().montage.projections, notes: now().reading ? undefined : now().notes }), ica => {
       found = { ica, channels }; ticks = new Set([...ica.blinks.found, ...ica.heartbeats.found]);
       rows(); say(about());
     }).finally(() => { if (mine === turn) rest(); });
@@ -72,6 +73,14 @@ function icaView(lab) {
 
   $('find').onclick = find;
   $('cut').onclick = () => { remove({ ica: found.ica, components: [...ticks].sort((a, b) => a - b) }); say(about()); buttons(); };
+  $('keepcleaned').onclick = () => {
+    const { r, without, notes, reading } = now(), rate = r.channels[without.ica.channels[0]].rate, channels = r.signals.filter(c => c.rate === rate && c.kind !== 'mag' && c.kind !== 'grad');
+    clear(); run(ask => ask('keep', { name: 'cleaned', channels, without, notes: reading ? undefined : notes }), files => {
+      for (const f of files) save(f.name, f);
+      say('Saved as cleaned.vhdr, cleaned.eeg and cleaned.vmrk. Keep the three files together.');
+    }).finally(() => { if (found) rows(); buttons(); });
+    buttons();
+  };
   $('uncut').onclick = () => { remove(undefined); say(about()); buttons(); $('find').focus(); };
   return { show() {}, run() { rest(); if (found) rows(); say(about()); buttons(); }, forget() { found = null; ticks = new Set(); } };
 }

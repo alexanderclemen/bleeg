@@ -3,6 +3,7 @@ import { gather, across } from './brainvision.js';
 import { fromBlocks, rowOf } from './meg.js';
 import { cutEpochs, averageEpochs, windowsOfTrials } from './epochs.js';
 import { takeApart } from './ica.js';
+import { keep } from './keep.js';
 
 /** Start the engine. `open` does this by itself. */
 export async function load() { await boot(); }
@@ -252,6 +253,18 @@ export class Recording {
     return all;
   }
 
+  /**
+   * The stretches that annotations beginning with "bad" mark, as pairs of start and end, which analyses leave out.
+   * `asked` are texts that somebody wants to look at: in a list of words "bad" can be a word.
+   */
+  async bad(notes, skip = true, asked = []) {
+    if (!skip) return new Float64Array(0);
+    // The codes on a trigger channel are numbers and mark nothing.
+    if (!notes && !this.#table && !this.#facts.notes && !this.#facts.blocks.length && this.signals.length === this.channels.length) return new Float64Array(0);
+    const some = (notes ?? await this.notes()).filter(n => /^\s*bad/i.test(n.text) && !asked.includes(n.text)).map(({ at, lasts = 0, text }) => ({ at, lasts, text }));
+    return some.length ? this.#engine.sized(Float64Array, 1 << 10, 'eeg_bad', json(some)).slice() : new Float64Array(0);
+  }
+
   /** When the annotations with this text hold: for their own length, or until the next one. Pairs of start and end. */
   async stretches(text, notes) {
     const got = this.#engine.sized(Float64Array, 1 << 10, 'eeg_stretches', json(notes ?? await this.notes()), new TextEncoder().encode(text), this.seconds);
@@ -262,15 +275,16 @@ export class Recording {
    * Power per frequency after Welch, from half overlapping segments of about `segment` seconds; by default of every
    * voltage. `during` keeps to the time while an annotation holds. `bands` are the sums in µV², NaN above half the sample rate.
    */
-  async spectrum({ channels, from = 0, to = this.seconds, during, notes, segment = 4, ...filters } = {}) {
-    const lines = this.#montage({ channels: channels ?? this.#volts(filters), ...filters })[0], out = new Array(lines.length), runs = this.runs();
+  async spectrum({ channels, from = 0, to = this.seconds, during, notes, segment = 4, skipBad = true, ...filters } = {}) {
+    const lines = this.#montage({ channels: channels ?? this.#volts(filters), ...filters })[0], out = new Array(lines.length), runs = this.runs(), gone = await this.bad(notes, skipBad && !/^\s*bad/i.test(during ?? ''));
     const spans = (during === undefined ? [[from, to]] : await this.stretches(during, notes)).map(([a, b]) => [Math.max(a, from), Math.min(b, to, this.seconds)]).filter(([a, b]) => b > a)
       // No segment may run across a pause.
       .flatMap(([a, b]) => {
         const out = [];
         for (let i = Math.max(0, runs.findLastIndex(([c]) => c <= a)); i < runs.length && runs[i][0] < b; i++) out.push([Math.max(a, runs[i][0]), Math.min(b, runs[i][1])]);
         return out;
-      });
+      })
+      .flatMap(span => gone.length ? pairs(this.#engine.sized(Float64Array, 1 << 6, 'eeg_unspoiled', Float64Array.from(span), gone)) : [span]);
     for (const rate of new Set(lines.map(l => l.rate))) {
       const same = lines.filter(l => l.rate === rate), n = this.#engine.call('eeg_segment', rate, segment), bins = n / 2 + 1, each = bins + 5;
       const sum = new Float64Array(same.length * each), got = new Float64Array(sum.length);
@@ -313,6 +327,12 @@ export class Recording {
     const notes = (await this.notes()).filter(n => n.at >= from && n.at <= end);
     return this.#engine.text('eeg_svg', this.#head, this.#blob.size, part, first, chosen, refs, look, new Float64Array([from, end, width, row, scale, negativeUp ? 1 : 0]), json(notes));
   }
+
+  /**
+   * A copy with these channels, filters and reference as BrainVision, whatever format this has: three Files, named after `name`.
+   * By default every channel but the sensors of an MEG. Nothing of a patient gets in, and the time of recording only while `dated`.
+   */
+  async toBrainVision(how = {}) { return keep(this.#engine, this.#head, this.#blob.size, this, this.#montage({ ...how, channels: how.channels ?? this.#montage(how)[0].filter(c => c.kind !== 'mag' && c.kind !== 'grad') })[0], how); }
 
   /** A copy as a Blob without patient, staff, equipment and date in the header. Annotations stay unless `removeNotes`. */
   async deidentify({ keepDate = false, removeNotes = false } = {}) {
