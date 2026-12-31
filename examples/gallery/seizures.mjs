@@ -9,8 +9,8 @@ import { readFileSync } from 'node:fs';
 import { bandPower, place, topography } from '../../js/dist/index.js';
 import { againstZero, BLUE, figure, files, GREY, mean, middle, moving, numbers, opened, range, RED, run, save, savePage, sum } from './common.mjs';
 
-/** The longest seizure lasts 171 seconds, and the lines go on for 15 more. */
-const BEFORE = 180, AFTER = 188, STEP = 4;
+/** Everyone's line runs for AFTER seconds, and so does the mean. Where the seizure is longer, the line goes on until SPAN seconds after its end. */
+const BEFORE = 180, AFTER = 60, LAST = 188, STEP = 4;
 /** Whose seizure is shown spreading over the head. Of the 22 it is one where this shows well; in many the power rises everywhere at once. */
 const SHOWN = 'chb05', WINDOW = 2, SPAN = 15;
 /** The pairs of electrodes: from front to back along the left, the middle and the right, then below the temples. */
@@ -42,7 +42,7 @@ async function drawMoving(all, times) {
   const people = all.map(({ who, long, lines, course }) => { const s = lines.map(smooth); return { name: String(parseInt(who.slice(3))), long, course: course.map(v => 10 * v), rows: s[0].map((_, i) => onHead(s.map(l => l[i]))) }; });
   // One scale for everyone, so that the seizures can be compared. What goes beyond it has the last colour.
   const where = await places(), limit = 18;
-  return moving(people, { times, places: where, frame: await topography(people[0].rows[0], where, { limit, size: 640 }), start: -SPAN, limit, chosen: String(parseInt(SHOWN.slice(3))), title: 'A seizure on the head, second by second',
+  return moving(people, { times, until: AFTER, places: where, frame: await topography(people[0].rows[0], where, { limit, size: 640 }), start: -SPAN, limit, chosen: String(parseInt(SHOWN.slice(3))), title: 'A seizure on the head, second by second',
     note: 'Power from 1 to 30 Hz between neighbouring electrodes on the scalp, in dB against three to one minutes before, blended over five seconds. The colour of a bar is the mean of all pairs, and the red lines are the start and end that experts marked. Movement and loose electrodes change the power too. The maps show where signals reach the scalp, not where in the brain they begin, and at the rim, beyond the outer dots, they are only a guess. Not for diagnosis. Data: the first long enough seizure of everyone in the CHB-MIT Scalp EEG Database, PhysioNet, ODC-BY 1.0. The numbers are those of the database. Computed and drawn with bleeg.',
     search: 'A line chart of 22 people and a map of the head seen from above that show how the power of the EEG changes during an epileptic seizure, second by second. It plays by itself, a bar under it moves through time by hand, and a list chooses between the seizures of 22 people. Dark, with colours from blue to red. Also a topographic map, topomap or brain heatmap animation.' });
 }
@@ -51,8 +51,8 @@ async function person(path) {
   const recording = await opened(path), [start, end] = onset(path), course = [];
   // Some files hold empty lines called "-" and a pulse channel; T8-P8 is there twice.
   const channels = recording.signals.filter(c => c.kind === 'bipolar');
-  for (let from = start - BEFORE; from < start + AFTER; from += STEP) {
-    const there = from + STEP <= recording.seconds;
+  for (let from = start - BEFORE; from < start + LAST; from += STEP) {
+    const there = from + STEP <= recording.seconds && from + STEP / 2 <= Math.max(start + AFTER, end + SPAN);
     course.push(there ? mean((await recording.spectrum({ channels, from, to: from + STEP })).map(s => Math.log10(bandPower(s, 1, 30) + 1e-3))) : NaN);
   }
   const usual = mean(course.slice(0, 30));
@@ -67,8 +67,8 @@ await run(import.meta.url, {
     await againstZero('power in the first 20 seconds of the seizure, against 3 to 1 minutes before', over(0, 20), 'dB');
     await againstZero('the same for the last 20 seconds before it', over(-20, 0), 'dB');
     numbers([0, 11].map(i => ({ path: paths[i], start: got[i].start, values: got[i].course.slice(0, 60) })));
-    save(figure([{ title: `Grey: each of ${got.length} people. Red: their mean. Blue: person ${parseInt(SHOWN.slice(3))}, shown below`, xlabel: 'Time after the marked start of the seizure, s', zero: true, xlim: [-BEFORE, AFTER],
-      draw: [...all.map(y => ({ x: t, y, color: GREY, width: 1, opacity: .55 })), { x: t, y: t.map((_, i) => mean(all.map(x => x[i]).filter(Number.isFinite))), color: RED, width: 3 }, { x: t, y: all[paths.findIndex(p => p.includes(`/${SHOWN}/`))], color: BLUE, width: 2 }] }], { ylabel: 'Power 1 to 30 Hz, dB' }), 'seizures');
+    save(figure([{ title: `Grey: each of ${got.length} people. Red: their mean, for ${AFTER} s. Blue: person ${parseInt(SHOWN.slice(3))}, shown below`, xlabel: 'Time after the marked start of the seizure, s', zero: true, xlim: [-BEFORE, LAST],
+      draw: [...all.map(y => ({ x: t, y, color: GREY, width: 1, opacity: .55 })), { x: t, y: t.map((at, i) => at < AFTER ? mean(all.map(x => x[i]).filter(Number.isFinite)) : NaN), color: RED, width: 3 }, { x: t, y: all[paths.findIndex(p => p.includes(`/${SHOWN}/`))], color: BLUE, width: 2 }] }], { ylabel: 'Power 1 to 30 Hz, dB' }), 'seizures');
     savePage(await drawMoving(got, t), 'seizure-moving');
   },
 });

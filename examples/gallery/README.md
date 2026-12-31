@@ -47,8 +47,8 @@ p = 0.047), so the front gains more in 19 of 20. The cluster test finds one clus
 
 ![Power around the start of a seizure](figures/seizures.svg)
 
-Mean power from 1 to 30 Hz of all bipolar lines, around the start that experts marked. The blue line is the person whose head moves below. The seizures last 20 to 171 seconds, so
-the mean falls as one after the other ends. In the first 20 seconds it is 5.7 dB above the level of three to one
+Mean power from 1 to 30 Hz of all bipolar lines, around the start that experts marked. The blue line is the person whose head moves below. The seizures last 20 to 171 seconds:
+after 60 seconds only the lines of longer ones go on, and the mean stops. In the first 20 seconds it is 5.7 dB above the level of three to one
 minutes before (19 of 22 people, p = 0.00002). In the last 20 seconds before the start there is no clear change (0.5 dB, p = 0.27). In three people the
 power doesn't rise, and movement raises power too, so this is no detector. [`seizures.mjs`](seizures.mjs), `spectrum` piece by piece.
 
