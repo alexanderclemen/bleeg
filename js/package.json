@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "license": "MIT",
-  "description": "Read, show, filter, analyse, convert and de-identify EEG and MEG recordings (EDF, EDF+, BDF, BrainVision, EEGLAB, FIF, CTF) in the browser and in Node. No dependencies. Not for diagnosis.",
+  "description": "Read, show, filter, analyse, convert and de-identify EEG and MEG recordings (EDF, EDF+, BDF, BrainVision, EEGLAB, Nihon Kohden, Persyst, EGI, FIF, CTF) in the browser and in Node. No dependencies. Not for diagnosis.",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

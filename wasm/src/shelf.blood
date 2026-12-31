@@ -1,0 +1,37 @@
+namespace bleeg_wasm
+
+// Recordings by Nihon Kohden, Persyst and EGI. The caller gathers what the engine asks for, piece by piece.
+
+@derive(std.Json)
+struct ShelfFacts {
+    want: Option<bleeg.Ask>
+    head: str
+    data: str
+    files: Vec<str>
+}
+
+/// The header of a recording as JSON, or what is needed to tell. `names` are JSON with the opened file, empty for a folder, and with those in the
+/// folder. `sizes` say of every answer so far how long its file is, below 0 when there is none, and how many bytes came, which `d` holds back to back.
+@export("eeg_shelf") pub fn eeg_shelf(names: [u8], sizes: [f64], d: [u8], mut out: [u8]) -> i32 {
+    let list: Vec<str> = std.json.decode_bytes(names) catch { _ => return -7 }
+    if list.len() == 0 { return -7 }
+    let s = bleeg.shelf(list[0], list[1..list.len()].to_vec())
+    let at: u64 = 0
+    // The same questions come in the same order, so the answers do too.
+    let k: u64 = 0
+    loop {
+        match try bleeg.shelved(mut s) {
+            .Ok(f) => return give(std.json.encode(ShelfFacts { want: .None, head: std.text.from_utf8_slice(f.head) ?? "", data: f.data.clone(), files: f.files.clone() }), mut out),
+            .Err(b) => {
+                if !(b is .Wanted) { return code(b) }
+            },
+        }
+        if 2 * k + 2 > sizes.len() { break }
+        let long = sizes[2 * k + 1].to_u64()
+        if at + long > d.len() { return -7 }
+        s.give(if sizes[2 * k] >= 0.0 { .Some(sizes[2 * k].to_u64()) } else { .None }, d[at..at + long].to_vec())
+        at += long
+        k += 1
+    }
+    give(std.json.encode(ShelfFacts { want: .Some(s.want.clone()), head: "", data: "", files: [] }), mut out)
+}

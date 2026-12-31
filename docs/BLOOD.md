@@ -19,6 +19,7 @@ each function are the reference.
 | `follow.blood`, `sound.blood` | how the brain follows what goes on: `follow`, `Follow.page`; the loudness of a WAV file: `sound`, `Sound.loudness` |
 | `marks.blood` | stretches marked as bad: `bad_spans`, `unspoiled`, `spoiled` |
 | `eeglab.blood`, `matlab.blood`, `hdf.blood`, `known.blood` | EEGLAB: `eeglab` finds the samples, channels and events in a MATLAB 5 or 7.3 (HDF5) file and asks for the parts of the file that it needs |
+| `shelf.blood` | Nihon Kohden, Persyst, EGI: `shelved` asks for the parts of the files that it needs and makes a header for `parse` |
 | `fif.blood`, `ctf.blood`, `meg.blood` | MEG: headers and places of the samples in FIF files and CTF folders, trigger codes, projections |
 | `events.blood` | codes on a trigger channel and tables of events: `Recording.codes`, `status_events`, `events_name`, `Recording.event_table` |
 | `epochs.blood` | epochs and their mean: `plan_epochs`, `epochs`, `Mean`, `window_means` |
@@ -220,7 +221,7 @@ the same when their result ends in `.vhdr`. Annotations and pauses come along; n
 
 Stretches that annotations beginning with "bad" mark (`BAD_muscle`) stay out of epochs, spectra, bands, rhythms, connections, microstates and `ica`; `--keep-bad` uses them all the same.
 
-Of a BrainVision recording name the `.vhdr`; the other two files have to lie beside it under the names that it gives. Of an EEGLAB recording name the `.set`; a `.fdt` has to lie beside it. A recording has to be a real file, not a pipe. [Examples with their results](../examples/README.md)
+Of a BrainVision recording name the `.vhdr`; the other two files have to lie beside it under the names that it gives. Of an EEGLAB recording name the `.set`; a `.fdt` has to lie beside it. Name the `.EEG` of Nihon Kohden, the `.lay` of Persyst, and the folder of a CTF (.ds) or EGI (.mff) recording. A recording has to be a real file, not a pipe. [Examples with their results](../examples/README.md)
 
 ### Days of recording
 
@@ -286,7 +287,7 @@ Blood is early pre-alpha and changes a lot, so other versions may refuse this so
 
 ```
 blood test                                   # the library
-node --test js/test/library.test.mjs js/test/ica.test.mjs js/test/brainvision.test.mjs js/test/meg.test.mjs js/test/eeglab.test.mjs      # the package in Node
+node --test js/test/library.test.mjs js/test/ica.test.mjs js/test/brainvision.test.mjs js/test/meg.test.mjs js/test/eeglab.test.mjs js/test/clinic.test.mjs      # the package in Node
 pytest python/tests                          # the Python package, after pip install -e "python[mne,test]"
 ```
 
@@ -294,4 +295,4 @@ pytest python/tests                          # the Python package, after pip ins
 
 The viewer's tests need `playwright-core` and a Chromium, and the outside checks need Python; they say how at the top:
 [`js/test/viewer.test.mjs`](../js/test/viewer.test.mjs), and the `compare_*.py` in
-[`tests`](../tests). `compare_decode.py` sets `decode` against scikit-learn and pyRiemann, `compare_rhythms.py` sets `rhythms` against specparam, `compare_microstates.py` sets `microstates` against pycrostates, `compare_forecast.py` sets `measures`, `foretell` and `score` against the Python package, and `compare_gallery.py` the [worked examples](../examples/gallery/README.md) against MNE. `sleep_nights.py` fetches the nights from which `sleep` learned and those on which it is judged; `build/tools learn` and `build/tools judge` do the rest. `compare_links.py` sets `connect` against MNE-Connectivity and looks for connections where there are none. `compare_events.py` sets the events on trigger channels against MNE. `compare_timefreq.py` sets `timefreq` against MNE's wavelets. `compare_repair.py` sets `repair` against MNE and plants faults in recordings. Whole questions on public recordings, answered by MNE and by bleeg, are in [`demos`](../demos).
+[`tests`](../tests). `compare_decode.py` sets `decode` against scikit-learn and pyRiemann, `compare_rhythms.py` sets `rhythms` against specparam, `compare_microstates.py` sets `microstates` against pycrostates, `compare_forecast.py` sets `measures`, `foretell` and `score` against the Python package, and `compare_gallery.py` the [worked examples](../examples/gallery/README.md) against MNE. `sleep_nights.py` fetches the nights from which `sleep` learned and those on which it is judged; `build/tools learn` and `build/tools judge` do the rest. `compare_links.py` sets `connect` against MNE-Connectivity and looks for connections where there are none. `compare_events.py` sets the events on trigger channels against MNE. `compare_timefreq.py` sets `timefreq` against MNE's wavelets. `compare_repair.py` sets `repair` against MNE and plants faults in recordings. `compare_marks.py`, `compare_keep.py`, `compare_follow.py`, `compare_tfce.py` and `compare_clinic.py` set bad stretches, copies, `follow`, `--tfce` and the formats of Nihon Kohden, Persyst and EGI against MNE. Whole questions on public recordings, answered by MNE and by bleeg, are in [`demos`](../demos).

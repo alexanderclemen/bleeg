@@ -1,0 +1,742 @@
+namespace bleeg
+
+// Recordings by Nihon Kohden, Persyst and EGI, which keep what belongs to the samples in other files or in many places. The
+// library opens no files, so `shelved` says what it wants to see, and the caller fetches that and asks again. What comes out is a
+// short header that `parse` understands, and the name of the file with the samples.
+
+/// Bytes that are wanted: `long` of them at `at`, and so on `times` times, each `step` bytes after the one before. All of them
+/// go back to back. Where the file ends, fewer come.
+@derive(std.Json)
+pub struct Ask {
+    pub file: str
+    pub at: u64
+    pub long: u64
+    pub step: u64
+    pub times: u64
+}
+
+struct Fetched {
+    ask: Ask
+    /// Nothing when there is no such file.
+    size: Option<u64>
+    d: Vec<u8>
+}
+
+pub struct Shelf {
+    /// The file that was opened, or empty for a folder.
+    main: str
+    /// What lies in the folder.
+    names: Vec<str>
+    held: Vec<Fetched>
+    /// What to fetch when `shelved` fails with `Wanted`.
+    pub want: Ask
+}
+
+pub fn shelf(main: str, names: Vec<str>) -> Shelf { Shelf { main: main.clone(), names: names.clone(), held: [], want: Ask { file: "", at: 0, long: 0, step: 0, times: 0 } } }
+
+/// Hand over what was wanted, and how long the whole file is.
+pub fn Shelf.give(mut s: Shelf, size: Option<u64>, move d: Vec<u8>) { s.held.push(Fetched { ask: s.want.clone(), size: size, d: move d }) }
+
+/// Which of the things fetched this is.
+priv fn Shelf.comb(mut s: Shelf, file: str, at: u64, long: u64, step: u64, times: u64) -> u64 fails { Bad } {
+    for i in 0..s.held.len() {
+        if s.held[i].ask.at == at && s.held[i].ask.long == long && s.held[i].ask.step == step && s.held[i].ask.times == times && s.held[i].ask.file == file { return i }
+    }
+    s.want = Ask { file: file.clone(), at: at, long: long, step: step, times: times }
+    fail .Wanted
+}
+/// A part of a file, which has to be there.
+priv fn Shelf.part(mut s: Shelf, file: str, at: u64, long: u64) -> Vec<u8> fails { Bad } {
+    let i = s.comb(file, at, long, long, 1)?
+    if s.held[i].d.len() < long { fail .Truncated }
+    s.held[i].d.clone()
+}
+/// A whole file; nothing when it isn't there.
+priv fn Shelf.whole(mut s: Shelf, file: str, most: u64) -> Option<Vec<u8>> fails { Bad } {
+    if file.len() == 0 { return .None }
+    let i = s.comb(file, 0, most, most, 1)?
+    let .Some(size) = s.held[i].size else { return .None }
+    if size > most { fail .BadHeader }
+    .Some(s.held[i].d.clone())
+}
+priv fn Shelf.size(s: Shelf, file: str) -> u64 {
+    for h in s.held {
+        if h.ask.file == file { return h.size ?? 0 }
+    }
+    0
+}
+
+/// What `shelved` found out.
+pub struct Shelved {
+    /// For `parse`.
+    pub head: Vec<u8>
+    /// The file with the samples.
+    pub data: str
+    /// All files that were read.
+    pub files: Vec<str>
+}
+
+/// The beginning of a recording that needs `shelved`: the .EEG of Nihon Kohden or the .lay of Persyst.
+pub fn is_shelved(d: [u8]) -> bool { is_nihon(d) || is_persyst(d) }
+/// Is a folder with these files one of EGI (.mff)?
+pub fn is_egi(names: Vec<str>) -> bool { names.contains("signal1.bin") && names.contains("info.xml") }
+
+/// Read all but the samples. Fails with `Wanted` until everything needed is known.
+pub fn shelved(mut s: Shelf) -> Shelved fails { Bad } {
+    let (h, data): (PlainHead, str) = if s.main.len() == 0 { (s.egi()?, "signal1.bin") } else {
+        let d = s.comb(s.main, 0, 16384, 16384, 1)?
+        let start = s.held[d].d.clone()
+        if is_nihon(start) { (s.nihon(start)?, s.main.clone()) } else if is_persyst(start) { s.persyst()? } else { fail .NotEdf }
+    }
+    let files: Vec<str> = []
+    for f in s.held {
+        if f.size is .Some(_) && !files.contains(f.ask.file) { files.push(f.ask.file.clone()) }
+    }
+    Shelved { head: std.bytes.of_str("$PLAIN${std.json.encode(h)}"), data: data, files: move files }
+}
+
+const PLAIN: str = "BLEEGRAW"
+
+@derive(std.Json)
+struct PlainChannel {
+    label: str
+    unit: str
+    /// value = stored * gain + offset, in the unit.
+    gain: f64
+    offset: f64
+    place: Vec<f64>
+}
+
+@derive(std.Json)
+struct PlainBlock {
+    /// First byte, and samples of each channel.
+    at: u64
+    samples: u64
+    /// Seconds since the block before ended, or below 0 when nobody knows.
+    after: f64
+}
+
+@derive(std.Json)
+struct PlainNote {
+    at: f64
+    lasts: f64
+    text: str
+}
+
+@derive(std.Json)
+struct PlainHead {
+    family: str
+    /// 2 and 4 are whole numbers of so many bytes, 3 is one of two bytes without a sign, 14 a fraction of 4.
+    stored: u64
+    /// In each block one channel after the other.
+    rows: bool
+    rate: f64
+    /// Bytes from one frame to the next, when it holds more than the channels.
+    frame: u64
+    begin: f64
+    date: str
+    time: str
+    channels: Vec<PlainChannel>
+    blocks: Vec<PlainBlock>
+    /// In true time when `clocked`, or else in recorded time.
+    notes: Vec<PlainNote>
+    clocked: bool
+}
+
+priv fn plain_head(family: str, stored: u64, rate: f64) -> PlainHead { PlainHead { family: family.clone(), stored: stored, rows: false, rate: rate, frame: 0, begin: 0.0, date: "", time: "", channels: [], blocks: [], notes: [], clocked: false } }
+
+fn gathered_plain(d: [u8]) -> bool { starts(d, PLAIN) }
+
+/// Parse the header that `shelved` made. `size` is the length of the file with the samples.
+fn parse_plain(d: [u8], size: u64) -> Recording fails { Bad } {
+    let h: PlainHead = std.json.decode_bytes(d[PLAIN.len()..d.len()]) catch { _ => fail .BadHeader }
+    let f: Format = match h.stored {
+        2 => .Int16,
+        3 => .Word16,
+        4 => .Int32,
+        14 => .Float32,
+        _ => fail .BadHeader,
+    }
+    let family: Family = match h.family {
+        "nihon" => .Nihon,
+        "persyst" => .Persyst,
+        "egi" => .Egi,
+        _ => fail .BadHeader,
+    }
+    let ns = h.channels.len()
+    if ns == 0 || ns > 8192 || !(h.rate >= 0.001 && h.rate <= 10000000.0) || !(h.begin.abs() < LONGEST) { fail .BadHeader }
+    let r = Recording { family: family, format: f, layout: if h.rows { .Rows } else { .Frames }, header: 0, records: 0, span: 1.0 / h.rate, size: 0, short: false, date: h.date.clone(), time: h.time.clone(), channels: [], begin: h.begin }
+    r.size = std.num.max(ns * r.width(), if h.rows { 0 } else { h.frame })
+    if r.size > 65536 { fail .BadHeader }
+    let clock = h.begin
+    for b in h.blocks {
+        if b.at > size || b.samples > 1000000000000 || !(b.after < LONGEST) { fail .BadHeader }
+        let there = (size - b.at) / r.size
+        // A copy that broke off. Of a block with one channel after the other nobody could tell which are left.
+        let n = if there >= b.samples { b.samples } else if h.rows { 0 } else { there }
+        if r.records > 0 && n > 0 && b.after != 0.0 {
+            clock += std.f64.max(b.after, 0.0)
+            r.pauses.push(Pause { record: r.records, lasts: if b.after > 0.0 { nano(b.after) } else { std.f64.NAN }, start: nano(clock) })
+        }
+        if n > 0 { r.blocks.push(Block { from: r.records, at: b.at }) }
+        r.records += n
+        clock += n.to_f64() / h.rate
+        if n < b.samples {
+            r.short = true
+            break
+        }
+    }
+    if r.records == 0 { fail .NoData }
+    for i in 0..ns {
+        let c = h.channels[i].clone()
+        let by = microvolts(c.unit)
+        if !c.gain.is_finite() || !c.offset.is_finite() { fail .BadHeader }
+        r.channels.push(Channel {
+            label: if c.label.len() > 0 { c.label.clone() } else { "Ch${i + 1}" }
+            unit: if by == 0.0 { c.unit.clone() } else { "µV" }
+            filters: ""
+            kind: if by == 0.0 { .Other } else { kind_of(c.label) }
+            count: 1
+            at: i * r.width()
+            gain: if by == 0.0 { c.gain } else { c.gain * by }
+            offset: if by == 0.0 { c.offset } else { c.offset * by }
+        })
+    }
+    r.unnamed([])
+    for i in 0..ns {
+        let p = h.channels[i].place.clone()
+        if p.len() == 3 && r.channels[i].kind is .Scalp { r.channels[i].place = .Some((p[0], p[1], p[2])) }
+    }
+    for n in h.notes {
+        if !(n.at.abs() < LONGEST && n.lasts >= 0.0 && n.lasts < LONGEST) { continue }
+        let note = Note { at: n.at, lasts: n.lasts, text: n.text.clone() }
+        r.told.push(if h.clocked { r.placed(note) } else { note })
+    }
+    r
+}
+
+priv fn low(d: [u8], i: u64, n: u64) -> u64 {
+    let x: u64 = 0
+    for k in 0..n { x = x | (d[i + k].to_u64() << (8 * k.to_u32())) }
+    x
+}
+
+/// The name with another ending: "a.EEG" as "a.LOG".
+priv fn ending(name: str, by: str) -> str {
+    let cut = name.len()
+    while cut > 0 && name.byte(cut - 1) != '.' { cut -= 1 }
+    if cut == 0 { "$name.$by" } else { "${name[0..cut]}$by" }
+}
+
+// Nihon Kohden. The .EEG holds the samples: at 0x91 how many lists of blocks there are and from 0x92 where they stand, 20 bytes for each. A list
+// has the number of blocks at 0x11 and their places from 0x12. Recorders with more than 255 inputs write a second set of lists,
+// with wider numbers, whose place is at 0x3EE. A block begins with its start, rate, length and channels.
+
+fn is_nihon(d: [u8]) -> bool {
+    if d.len() < 16 { return false }
+    let s = latin(d[0..16])
+    s.starts_with("EEG-1100") || s.starts_with("EEG-1200") || s.starts_with("EEG-2100") || s.starts_with("QI-403A") || s.starts_with("DAE-2100")
+}
+
+const NIHON_SITES: [str; 26] = ["Fp1", "Fp2", "F3", "F4", "C3", "C4", "P3", "P4", "O1", "O2", "F7", "F8", "T3", "T4", "T5", "T6", "Fz", "Cz", "Pz", "E", "PG1", "PG2", "A1", "A2", "T1", "T2"]
+
+priv fn Shelf.either(mut s: Shelf, name: str) -> Option<Vec<u8>> fails { Bad } {
+    if s.whole(ending(s.main, name), MOST_MARKERS)? is .Some(d) { return .Some(d.clone()) }
+    s.whole(ending(s.main, std.text.ascii_lower_str(name)), MOST_MARKERS)?
+}
+
+priv fn Shelf.nihon(mut s: Shelf, start: Vec<u8>) -> PlainHead fails { Bad } {
+    if start.len() < 0x400 { fail .Truncated }
+    let main = s.main.clone()
+    let more = low(start, 0x3EE, 4)
+    let wide = more > 0
+    let lists: Vec<u64> = []
+    if wide {
+        let d = s.part(main, more, 18)?
+        let e = s.part(main, more + 18, 24 * std.num.max(d[17].to_u64(), 1))?
+        for i in 0..d[17].to_u64() { lists.push(low(e, 24 * i, 8)) }
+    } else {
+        for i in 0..std.num.min(start[0x91].to_u64(), 40) { lists.push(low(start, 0x92 + 20 * i, 4)) }
+    }
+    let places: Vec<u64> = []
+    for at in lists {
+        if at > 1000000000000 { fail .BadHeader }
+        let d = s.part(main, at, 18)?
+        let n = d[17].to_u64()
+        if n == 0 { continue }
+        let e = s.part(main, at + if wide { 20 } else { 18 }, if wide { 24 } else { 20 } * n)?
+        for i in 0..n { places.push(if wide { low(e, 24 * i, 8) } else { low(e, 20 * i, 4) }) }
+    }
+
+    let h = plain_head("nihon", 3, 0.0)
+    let inputs: Vec<u64> = []
+    let before = 0.0
+    for at in places {
+        if at > 1000000000000 { fail .BadHeader }
+        let fixed: u64 = if wide { 0x48 } else { 0x27 }
+        let d = s.part(main, at, fixed)?
+        let count = if wide { low(d, 0x44, 2) } else { d[0x26].to_u64() }
+        let rate = if wide { low(d, 0x28, 4) } else { low(d, 0x1A, 2) & 0x3FFF }
+        let tenths = if wide { low(d, 0x2C, 4) } else { low(d, 0x1C, 4) }
+        if count == 0 || rate == 0 { fail .BadHeader }
+        let e = s.part(main, at + fixed, 10 * count)?
+        let own = [if wide { low(e, 10 * i, 2) } else { e[10 * i].to_u64() } for i in 0..count]
+        let when = if wide { digits_moment(latin(d[0x14..0x22])) } else { packed_moment(d[0x14..0x1A]) }
+        if h.blocks.len() == 0 {
+            inputs = own.clone()
+            h.rate = rate.to_f64()
+            if when.is_finite() {
+                let (day, hour) = moment_text(when)
+                h.date = day
+                h.time = hour
+            }
+        } else if own != inputs || h.rate != rate.to_f64() { fail .MixedParts }
+        // The clock has whole seconds, so less than one tells nothing.
+        let gone = if h.blocks.len() == 0 { 0.0 } else { when - before }
+        h.blocks.push(PlainBlock { at: at + fixed + 10 * count, samples: tenths * rate / 10, after: if h.blocks.len() == 0 { 0.0 } else if gone >= 1.0 && gone < LONGEST { gone } else { -1.0 } })
+        before = when + tenths.to_f64() / 10.0
+    }
+
+    // The last number of a frame holds marks, not a signal.
+    h.frame = 2 * (inputs.len() + 1)
+    let names = named_inputs(s.either("21E")? ?? [])
+    for i in inputs {
+        // Inputs for other devices take volts, those for electrodes microvolts.
+        let outside = i >= 42 && i < 74 || i == 76 || i == 77
+        let (low_end, high_end): (f64, f64) = if outside { (-12002.9, 12002.56) } else { (-3200.0, 3199.902) }
+        let label = if i < names.len() && names[i].len() > 0 { names[i].clone() } else if i < 26 { NIHON_SITES[i].clone() } else if i < 37 { "X${i - 25}" } else if i >= 42 && i < 74 { "DC${two(i - 41)}" } else { "Input ${i + 1}" }
+        h.channels.push(PlainChannel { label: move label, unit: if outside { "mV" } else { "µV" }, gain: (high_end - low_end) / 65535.0, offset: low_end, place: [] })
+    }
+    if s.either("LOG")? is .Some(d) { h.notes = nihon_notes(d) }
+    h
+}
+
+/// The names of the inputs from a .21E file: lines such as "0016=Fz" below a heading with ELECTRODE or REFERENCE.
+priv fn named_inputs(d: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    let on = false
+    for line in lines_of(d) {
+        if line.starts_with("[") {
+            on = line.contains("ELECTRODE") || line.contains("REFERENCE")
+            continue
+        }
+        let p = line.split("=")
+        if !on || p.len() < 2 { continue }
+        let i = std.num.parse_u64(p[0].trim()) ?? 65536
+        if i >= 65536 { continue }
+        while out.len() <= i { out.push("") }
+        let name = line[p[0].len() + 1..line.len()].trim()
+        // Left empty on purpose, so the usual name of this input would be wrong.
+        out[i] = if name.len() > 0 { name.clone() } else { "Input ${i + 1}" }
+    }
+    out
+}
+
+/// The events of a .LOG file. Up to 22 lists hold a text and whole seconds, and as many more the rest of both.
+priv fn nihon_notes(d: [u8]) -> Vec<PlainNote> {
+    let out: Vec<PlainNote> = []
+    if !is_nihon(d) || d.len() < 0x400 { return out }
+    let n = std.num.min(d[0x91].to_u64(), 40)
+    for k in 0..n {
+        let (from, many) = log_list(d, k)
+        let (rest, same): (u64, u64) = if n <= 21 { log_list(d, k + 22) } else { (0, 0) }
+        for i in 0..many {
+            let e = from + 45 * i
+            let text = unfilled(d[e..e + 20])
+            let at = number_in(d[e + 20..e + 22]) * 3600.0 + number_in(d[e + 22..e + 24]) * 60.0 + number_in(d[e + 24..e + 26])
+            if same == many {
+                let m = rest + 45 * i
+                text = unfilled(end_to_end(d[e..e + 20], d[m..m + 20]))
+                let part = number_in(d[m + 24..m + 30]) / 1000000.0
+                if part.is_finite() { at += part }
+            }
+            if at.is_finite() { out.push(PlainNote { at: nano(at), lasts: 0.0, text: text }) }
+        }
+    }
+    out
+}
+priv fn log_list(d: [u8], k: u64) -> (u64, u64) {
+    let p = 0x92 + 20 * k
+    if p + 4 > d.len() { return (0, 0) }
+    let at = low(d, p, 4)
+    if at == 0 || at + 20 > d.len() { return (0, 0) }
+    (at + 20, std.num.min(d[at + 18].to_u64(), (d.len() - at - 20) / 45))
+}
+priv fn end_to_end(a: [u8], b: [u8]) -> Vec<u8> {
+    let out = a.to_vec()
+    for x in b { out.push(x) }
+    out
+}
+/// Text without the zeros that fill it up.
+priv fn unfilled(d: [u8]) -> str {
+    let end = d.len()
+    while end > 0 && d[end - 1] == 0 { end -= 1 }
+    decoded(d[0..end]).trim().clone()
+}
+priv fn number_in(d: [u8]) -> f64 {
+    let x = std.num.parse_u64(latin(d)) catch { _ => return std.f64.NAN }
+    x.to_f64()
+}
+
+/// Six bytes with two digits each, the year first, as seconds since 1970.
+priv fn packed_moment(d: [u8]) -> f64 {
+    let s = "20"
+    for x in d {
+        if x >> 4 > 9 || (x & 15) > 9 { return std.f64.NAN }
+        s.push("${x >> 4}${x & 15}")
+    }
+    digits_moment(s)
+}
+priv fn digits_moment(s: str) -> f64 { if s.len() == 14 { moment("${s}000000") } else { std.f64.NAN } }
+
+// Persyst: a text (.lay) with sections, and the bare samples (.dat).
+
+fn is_persyst(d: [u8]) -> bool { std.text.ascii_lower_str(latin(d[0..std.num.min(d.len(), 200)])).contains("[fileinfo]") }
+
+priv fn lines_of(d: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..d.len() + 1 {
+        if i < d.len() && d[i] != 10 { continue }
+        out.push(decoded(d[from..i]).trim().clone())
+        from = i + 1
+    }
+    out
+}
+
+priv fn Shelf.persyst(mut s: Shelf) -> (PlainHead, str) fails { Bad } {
+    let main = s.main.clone()
+    let text = s.whole(main, MOST_MARKERS)? ?? []
+    let section = ""
+    let file = ""
+    let info: Vec<f64> = [std.f64.NAN, 1.0, 0.0, 0.0, 0.0]
+    let keys: [str] = ["samplingrate", "calibration", "waveformcount", "datatype", "headerlength"]
+    let day = ""
+    let hour = ""
+    let found: Vec<(u64, str)> = []
+    let times: Vec<(u64, f64)> = []
+    let h = plain_head("persyst", 2, 0.0)
+    for line in lines_of(text) {
+        if line.starts_with("[") && line.ends_with("]") {
+            let own = line[1..line.len() - 1].clone()
+            section = std.text.ascii_lower_str(own)
+            continue
+        }
+        if section == "comments" {
+            // Seconds, length, two numbers for the program, and a text that can hold commas.
+            let p = line.split(",")
+            if p.len() < 5 { continue }
+            let skip = p[0].len() + p[1].len() + p[2].len() + p[3].len() + 4
+            let at = std.num.parse_f64(p[0].trim()) ?? std.f64.NAN
+            let lasts = std.num.parse_f64(p[1].trim()) ?? 0.0
+            if at.is_finite() { h.notes.push(PlainNote { at: at, lasts: if lasts > 0.0 && lasts.is_finite() { lasts } else { 0.0 }, text: line[skip..line.len()].trim().clone() }) }
+            continue
+        }
+        // A name can hold the sign itself, a number behind it can't.
+        let cut = line.len()
+        for i in 0..line.len() {
+            if line.byte(i) == '=' && (cut == line.len() || section == "channelmap") { cut = i }
+        }
+        if cut == line.len() { continue }
+        let key = line[0..cut].trim().clone()
+        let value = line[cut + 1..line.len()].trim().clone()
+        let small = std.text.ascii_lower_str(key)
+        if section == "fileinfo" {
+            if small == "file" { file = beside(value, "") }
+            for i in 0..5 {
+                if small == keys[i] { info[i] = std.num.parse_f64(value) catch { _ => fail .BadHeader } }
+            }
+        } else if section == "channelmap" {
+            found.push((std.num.parse_u64(value) catch { _ => fail .BadHeader }, key))
+        } else if section == "patient" {
+            if small == "testdate" { day = value.clone() }
+            if small == "testtime" { hour = value.clone() }
+        } else if section == "sampletimes" {
+            let t = std.num.parse_f64(value) ?? std.f64.NAN
+            if t >= 0.0 && t < LONGEST { times.push((std.num.parse_u64(key) ?? 0, t)) }
+        }
+    }
+    for x in info {
+        if !(x.abs() < 1000000000.0) { fail .BadHeader }
+    }
+    if info[0] <= 0.0 || info[1] == 0.0 || info[2] < 1.0 || info[2] > 8192.0 || info[4] < 0.0 { fail .BadHeader }
+    let ns = info[2].to_u64()
+    h.rate = info[0]
+    h.stored = if info[3] == 0.0 { 2 } else if info[3] == 7.0 { 4 } else { fail .OddParts }
+    let names: Vec<str> = Vec.filled(ns, "")
+    for (i, name) in found {
+        if i < 1 || i > ns || names[i - 1].len() > 0 { fail .BadHeader }
+        names[i - 1] = name.clone()
+    }
+    h.channels = [PlainChannel { label: n.clone(), unit: "µV", gain: info[1], offset: 0.0, place: [] } for n in names]
+    let (date, time) = persyst_date(day, hour)
+    h.date = date
+    h.time = time
+
+    // How long the samples are only their file tells: a part that was cut out keeps the times of the whole.
+    if file.len() == 0 { file = ending(main, "dat") }
+    let there = s.comb(file, 0, 1, 1, 1)?
+    if s.held[there].size is .None {
+        let own = ending(main, "dat")
+        let i = s.comb(own, 0, 1, 1, 1)?
+        if s.held[i].size is .None { fail .NoSamples }
+        file = own
+    }
+    let start = info[4].to_u64()
+    let total = s.size(file)
+    if total <= start { fail .NoData }
+    let records = (total - start) / (ns * if h.stored == 2 { 2 } else { 4 })
+    let from: u64 = 0
+    let then = if times.len() > 0 { times[0].1 } else { 0.0 }
+    // The time in the header has whole seconds, the first sample a fraction.
+    h.begin = nano(then - then.floor())
+    let lost = 0.0
+    for (at, t) in times {
+        if at <= from || at >= records { continue }
+        let gap = t - then - (at - from).to_f64() / h.rate
+        // Seconds of the day, which begin again at midnight.
+        if gap < -43200.0 { gap += 86400.0 }
+        // Rounding of the clock is no pause.
+        if gap.abs() <= std.f64.max(0.002, 0.5 / h.rate) { continue }
+        h.blocks.push(PlainBlock { at: start + from * ns * if h.stored == 2 { 2 } else { 4 }, samples: at - from, after: lost })
+        lost = if gap > 0.0 { gap } else { -1.0 }
+        from = at
+        then = t
+    }
+    h.blocks.push(PlainBlock { at: start + from * ns * if h.stored == 2 { 2 } else { 4 }, samples: records - from, after: lost })
+    (h, file)
+}
+
+/// "2014.12.19", "12/19/2014" or "19-12-2014", and "02:37:48", as in an EDF header; empty when it is something else.
+priv fn persyst_date(day: str, hour: str) -> (str, str) {
+    let sign = if day.contains("/") { "/" } else if day.contains("-") { "-" } else { "." }
+    let p = [std.num.parse_u64(x.trim()) ?? 0 for x in day.split(sign)]
+    let t = [std.num.parse_u64(x.trim()) ?? 99 for x in hour.split(":")]
+    if p.len() != 3 || t.len() != 3 { return ("", "") }
+    let (y, m, d): (u64, u64, u64) = if sign == "/" { (p[2], p[0], p[1]) } else if sign == "-" { (p[2], p[1], p[0]) } else { (p[0], p[1], p[2]) }
+    if m < 1 || m > 12 || d < 1 || d > 31 || t[0] > 23 || t[1] > 59 || t[2] > 59 { return ("", "") }
+    ("${two(d)}.${two(m)}.${two(y % 100)}", "${two(t[0])}.${two(t[1])}.${two(t[2])}")
+}
+
+// EGI (.mff): a folder. signal1.bin holds the samples of the net in blocks, one channel after the other, and small XML files the rest. A
+// second file with other sensors, signal2.bin, isn't read.
+
+/// The contents of every tag with this name, none of which holds another of the same name.
+priv fn tags(s: str, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    let end = s.len()
+    while i < end {
+        if s.byte(i) != '<' || i + 1 + name.len() >= end || !is_here(s, i + 1, name) {
+            i += 1
+            continue
+        }
+        let j = i + 1 + name.len()
+        i = j
+        if s.byte(j) != '>' && s.byte(j) != ' ' && s.byte(j) != '/' { continue }
+        while j < end && s.byte(j) != '>' { j += 1 }
+        if j >= end { break }
+        if s.byte(j - 1) == '/' {
+            out.push("")
+            i = j
+            continue
+        }
+        let k = j + 1
+        while k + 2 + name.len() <= end && !(s.byte(k) == '<' && s.byte(k + 1) == '/' && is_here(s, k + 2, name)) { k += 1 }
+        if k + 2 + name.len() > end { break }
+        out.push(s[j + 1..k].trim().clone())
+        i = k
+    }
+    out
+}
+priv fn is_here(s: str, at: u64, what: str) -> bool {
+    if at + what.len() > s.len() { return false }
+    for k in 0..what.len() {
+        if s.byte(at + k) != what.byte(k) { return false }
+    }
+    true
+}
+priv fn xml_text(s: str, name: str) -> str {
+    let all = tags(s, name)
+    if all.len() == 0 { return "" }
+    all[0].replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
+}
+priv fn tag_number(s: str, name: str) -> f64 { std.num.parse_f64(xml_text(s, name)) ?? std.f64.NAN }
+
+priv fn Shelf.xml(mut s: Shelf, name: str) -> str fails { Bad } {
+    if !s.names.contains(name) { return "" }
+    decoded(s.whole(name, MOST_MARKERS)? ?? [])
+}
+
+/// "2018-07-30T10:47:01.904436-04:00" as whole seconds and the fraction, by the clock on the wall there. The zone is left out: all
+/// times of one recording have the same.
+priv fn wall(s: str) -> (f64, f64) {
+    if s.len() < 19 { return (std.f64.NAN, 0.0) }
+    let whole = moment("${s[0..4]}${s[5..7]}${s[8..10]}${s[11..13]}${s[14..16]}${s[17..19]}000000")
+    let end: u64 = 19
+    if s.len() > 20 && s.byte(19) == '.' {
+        end = 20
+        while end < s.len() && s.byte(end) >= '0' && s.byte(end) <= '9' { end += 1 }
+    }
+    (whole, if end > 20 { std.num.parse_f64("0${s[19..end]}") ?? 0.0 } else { 0.0 })
+}
+
+priv fn Shelf.egi(mut s: Shelf) -> PlainHead fails { Bad } {
+    let stamp = xml_text(s.xml("info.xml")?, "recordTime")
+    let (day, part) = wall(stamp)
+    let h = plain_head("egi", 14, 0.0)
+    h.rows = true
+    h.clocked = true
+    if day.is_finite() {
+        let (a, b) = moment_text(day)
+        h.date = a
+        h.time = b
+        h.begin = nano(part)
+    }
+    // The older version counts nanoseconds, and writes that many digits.
+    let unit = if stamp.len() > 32 { 1000000000.0 } else { 1000000.0 }
+    let (ns, rate) = s.signal(mut h.blocks)?
+    h.rate = rate
+
+    let clock = 0.0
+    let epochs = tags(s.xml("epochs.xml")?, "epoch")
+    for k in 0..epochs.len() {
+        let from = tag_number(epochs[k], "beginTime") / unit
+        let to = tag_number(epochs[k], "endTime") / unit
+        let first = tag_number(epochs[k], "firstBlock")
+        if !(from >= 0.0 && to >= from && to < LONGEST && first >= 1.0 && first <= h.blocks.len().to_f64()) { fail .BadHeader }
+        let gap = from - clock
+        if first == 1.0 { h.begin = nano(h.begin + from) } else if gap.abs() > 0.5 / rate { h.blocks[first.to_u64() - 1].after = if gap > 0.0 { nano(gap) } else { -1.0 } }
+        clock = to
+    }
+
+    h.channels = [PlainChannel { label: "E${i + 1}", unit: "µV", gain: 1.0, offset: 0.0, place: [] } for i in 0..ns]
+    s.net(mut h.channels)?
+    // How strong each amplifier really is, as measured before the recording.
+    for c in tags(s.xml("info1.xml")?, "calibration") {
+        if xml_text(c, "type") != "GCAL" { continue }
+        let gains = [std.num.parse_f64(x) ?? std.f64.NAN for x in tags(c, "ch")]
+        if gains.len() != ns { continue }
+        for i in 0..ns {
+            if gains[i] > 0.0 && gains[i] < 1000.0 { h.channels[i].gain = gains[i] }
+        }
+    }
+    for name in s.names.clone() {
+        if !name.starts_with("Events") || !name.ends_with(".xml") { continue }
+        for e in tags(s.xml(name)?, "event") {
+            let (t, more) = wall(xml_text(e, "beginTime"))
+            let lasts = tag_number(e, "duration") / unit
+            let code = xml_text(e, "code")
+            let at = t - day + more
+            // How the format writes a moment.
+            if at.is_finite() { h.notes.push(PlainNote { at: nano(at), lasts: if lasts > 0.001 { lasts } else { 0.0 }, text: if code.len() > 0 { code } else { xml_text(e, "label") } }) }
+        }
+    }
+    h.notes.sort_by { a, b => if a.at < b.at { .Less } else if a.at > b.at { .Greater } else { .Equal } }
+    h
+}
+
+/// Find the blocks of signal1.bin. Each begins with a number: 0 when it is like the one before, or else 1, followed by the length of its header,
+/// that of its samples, how many channels it has, where each begins, and the rate and bits of each. Returns channels and rate.
+priv fn Shelf.signal(mut s: Shelf, mut out: Vec<PlainBlock>) -> (u64, f64) fails { Bad } {
+    let file = "signal1.bin"
+    let ns: u64 = 0
+    let rate: u64 = 0
+    // Of the last header and what follows it, in bytes.
+    let head: u64 = 0
+    let long: u64 = 0
+    let at: u64 = 0
+    loop {
+        let k = s.comb(file, at, 16, 16, 1)?
+        let size = s.size(file)
+        let d = s.held[k].d.clone()
+        // The last block can be cut off.
+        if d.len() < 16 { break }
+        let same: u64 = 0
+        let step: u64 = 0
+        if low(d, 0, 4) == 0 {
+            if ns == 0 { fail .BadHeader }
+            // Most files go on like this to their end.
+            step = 4 + long
+            let zeros = s.comb(file, at, 4, step, (size - at) / step)?
+            let z = s.held[zeros].d.clone()
+            while 4 * same + 4 <= z.len() && low(z, 4 * same, 4) == 0 { same += 1 }
+            for i in 0..same { out.push(PlainBlock { at: at + i * step + 4, samples: long / (4 * ns), after: 0.0 }) }
+        } else {
+            let (h, l, n) = (low(d, 4, 4), low(d, 8, 4), low(d, 12, 4))
+            if n == 0 || n > 8192 || ns > 0 && n != ns || h < 16 + 8 * n || h > MOST_KEPT || l == 0 || l % (4 * n) != 0 { fail .OddParts }
+            let whole = s.part(file, at, 16 + 8 * n)?
+            for i in 0..n {
+                let about = low(whole, 16 + 4 * n + 4 * i, 4)
+                if rate == 0 { rate = about >> 8 }
+                if about >> 8 != rate || rate == 0 || (about & 255) != 32 || low(whole, 16 + 4 * i, 4) != i * (l / n) { fail .OddParts }
+            }
+            ns = n
+            step = h + l
+            same = 1
+            if h == head && l == long {
+                let more = s.comb(file, at, 16, step, (size - at) / step)?
+                let z = s.held[more].d.clone()
+                while 16 * same + 16 <= z.len() && low(z, 16 * same + 4, 8) == low(d, 4, 8) && low(z, 16 * same, 4) == 1 { same += 1 }
+            }
+            head = h
+            long = l
+            for i in 0..same { out.push(PlainBlock { at: at + i * step + h, samples: l / (4 * n), after: 0.0 }) }
+        }
+        if same == 0 || out.len() > 10000000 { break }
+        at += same * step
+        if at >= size { break }
+    }
+    if ns == 0 { fail .NoData }
+    (ns, rate.to_f64())
+}
+
+/// The names and places of the electrodes. Most have only a number, and are called E1 and so on.
+priv fn Shelf.net(mut s: Shelf, mut out: Vec<PlainChannel>) fails { Bad } {
+    let ear: Vec<Vec<f64>> = [[], [], []]
+    let list: Vec<(u64, Vec<f64>)> = []
+    let all = tags(s.xml("coordinates.xml")?, "sensor")
+    // The reference comes last and can have a number far off. Other types are places on the head without an electrode.
+    let ours = all.filter { c => xml_text(c, "type") == "0" || xml_text(c, "type") == "1" }
+    let inline = ours.len() == out.len()
+    let next: u64 = 0
+    for c in all {
+        let own = xml_text(c, "type") == "0" || xml_text(c, "type") == "1"
+        if own { next += 1 }
+        let p: Vec<f64> = [tag_number(c, "x") / 100.0, tag_number(c, "y") / 100.0, tag_number(c, "z") / 100.0]
+        if p.any({ v => !(v.abs() < 1.0) }) { continue }
+        let name = xml_text(c, "name")
+        match name {
+            "Left periauricular point" => { ear[0] = p.clone() },
+            "Right periauricular point" => { ear[1] = p.clone() },
+            "Nasion" => { ear[2] = p.clone() },
+            _ => {
+                let i = if inline && own { next.to_f64() } else { tag_number(c, "number") }
+                if inline && !own || !(i >= 1.0 && i <= out.len().to_f64()) { continue }
+                if name.len() > 0 && name != "None" { out[i.to_u64() - 1].label = name.clone() }
+                list.push((i.to_u64() - 1, p.clone()))
+            },
+        }
+    }
+    if ear.any({ e => e.len() == 0 }) { return }
+    // The head's own directions: x through the ears, y to the nose, and the middle where the two meet.
+    let x = unit_of([ear[1][k] - ear[0][k] for k in 0..3])
+    let along: f64 = 0.0
+    for k in 0..3 { along += (ear[2][k] - ear[0][k]) * x[k] }
+    let zero = [ear[0][k] + along * x[k] for k in 0..3]
+    let y = unit_of([ear[2][k] - zero[k] for k in 0..3])
+    let z: Vec<f64> = [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]]
+    for (i, p) in list {
+        let q: Vec<f64> = []
+        for axis in [x.clone(), y.clone(), z.clone()] {
+            let sum: f64 = 0.0
+            for k in 0..3 { sum += (p[k] - zero[k]) * axis[k] }
+            q.push(sum)
+        }
+        if placed_at(q[0], q[1], q[2]) is .Some((a, b, c)) { out[i].place = [a, b, c] }
+    }
+}
+priv fn unit_of(v: Vec<f64>) -> Vec<f64> {
+    let far = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
+    [a / far for a in v]
+}

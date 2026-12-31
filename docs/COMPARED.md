@@ -28,6 +28,7 @@ The scripts are in [`tests`](../tests); each fails when the tools disagree.
 | Interrupted EDF+D | MNE, SciPy run by run | rounding; filters below 1e-10 µV |
 | BrainVision, 19 headers | MNE | rounding |
 | EEGLAB, 14 public recordings from different labs: names, samples, events | MNE | rounding |
+| Nihon Kohden, Persyst and EGI, 10 public test recordings: names, samples, events, pauses | MNE | rounding |
 | MEG: samples, projections and events of FIF and CTF, two public recordings of 1 GB and made ones | MNE | rounding |
 | Events on the trigger channel of EDF and BDF, 47 public recordings | MNE | none of MNE's missing |
 | MEG: averages with a limit for the epochs | MNE | 1e-12 of the value, the same epochs |
@@ -143,7 +144,7 @@ Repeat it with [`bench/compare.py`](../bench/compare.py). EDFbrowser and EEGLAB 
 |---|---|---|---|---|
 | Read EDF, EDF+ and BDF | yes | yes | yes | yes |
 | Open interrupted recordings (EDF+D) | yes | yes | no | yes |
-| Read other formats | BrainVision, EEGLAB, FIF, CTF | about 30 readers | no | no |
+| Read other formats | BrainVision, EEGLAB, Nihon Kohden, Persyst, EGI, FIF, CTF | about 30 readers | no | no |
 | Write a cleaned recording | EDF and BDF as they were, anything but MEG as BrainVision | EDF, BrainVision, EEGLAB, FIF | EDF, BDF | EDF |
 | Skip stretches marked as bad | yes | yes | no | no |
 | Band-pass, notch | yes | yes | no | no |
@@ -244,6 +245,9 @@ is shown after it. Copies of any format but MEG are written as BrainVision, with
 **EEGLAB.** Read are `.set` files of any MATLAB version since 5, with the samples inside or in a `.fdt` or `.dat` file. Epochs are read one after the other with a break between them, and a boundary event is a break too. An event
 between two samples keeps its place. The date isn't in such a file. ICA weights, epoch fields other than the events, and what a study adds aren't read. A channel's kind comes from its type if EEGLAB was told one, otherwise from its
 name. Samples packed inside the file are unpacked in memory. The Python package doesn't read `.set` files; load them with MNE and pass the arrays.
+
+**Nihon Kohden, Persyst and EGI.** Checked on the few files that MNE tests with, so other recorders and versions may hold surprises. Of Nihon Kohden the `.EEG`, `.21E` and `.LOG` are read, and events that aren't UTF-8 (Chinese, Japanese) come out garbled. Its clock has whole seconds, so
+the length of a pause is only as exact as that. Of EGI the net is read from `.mff` folders, not the sensors on the second amplifier (ECG, breathing, `signal2.bin`), averages, or the older `.raw`. Persyst files with several stretches of time show the pauses between them, which MNE leaves out.
 
 **Interrupted recordings.** No public EDF+D file with a real pause was found, so this was checked on made-up files and on a real recording with 30 seconds cut out.
 

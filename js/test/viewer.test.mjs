@@ -451,6 +451,22 @@ test('an EEGLAB recording opens from its two files', async () => {
   assert.deepEqual(p.faults, []);
 });
 
+/** The files of the made recordings by Nihon Kohden, Persyst and EGI, and the names they get. */
+const WARD = [[['ward.21E', 'ward.LOG', 'ward.EEG'], 'ward.EEG'], [['night.dat', 'night.lay'], 'night.lay'], [['info.xml', 'info1.xml', 'epochs.xml', 'coordinates.xml', 'Events_DIN.xml', 'signal1.bin'].map(n => `net.mff/${n}`), 'EGI recording']]
+  .map(([names, title]) => [names.map(n => fileURLToPath(new URL(`../../tests/clinic/${n}`, import.meta.url))), title]);
+
+test('recordings from the ward open from their files', async () => {
+  for (const [files, title] of WARD) {
+    const p = await page(new URL('eeg-viewer.html', dist).href);
+    await p.setInputFiles('#pick', files);
+    await named(p, title);
+    // Three seconds on a page of ten.
+    assert.ok(await ink(p) > 200);
+    assert.equal(await inner(p, 'say'), '');
+    assert.deepEqual(p.faults, []);
+  }
+});
+
 test('MEG: one kind of sensor at a time, with the noise of the room taken out', async () => {
   const p = await page(new URL('eeg-viewer.html', dist).href);
   await p.setInputFiles('#pick', await taken([fif({ shield: true })]));
@@ -547,7 +563,7 @@ test('more analyses work without workers, as an element, and on recordings of se
     return p;
   };
   const mine = { name: 'made.edf', mimeType: '', buffer: made() }, disk = new URL('eeg-viewer.html', dist).href, at = name => fileURLToPath(new URL(`../../tests/eeglab/${name}`, import.meta.url));
-  for (const [address, files] of [[`${base}/strict`, mine], [`${base}/element`, mine], [disk, [at('beside.fdt'), at('beside.set')]], [disk, await taken(night())], [disk, (await taken([fif()]))], [disk, await taken(ctf())]]) {
+  for (const [address, files] of [[`${base}/strict`, mine], [`${base}/element`, mine], [disk, [at('beside.fdt'), at('beside.set')]], [disk, await taken(night())], [disk, (await taken([fif()]))], [disk, await taken(ctf())], ...WARD.map(([files]) => [disk, files])]) {
     const p = await one(address, files), said = await command(p, 'timefreq');
     assert.doesNotMatch(said, /could not read|unexpectedly|isn't beside|too much/, JSON.stringify(files).slice(0, 60));
     if (!/too short|longer|no stretch/i.test(said)) await drawn(p).catch(() => assert.fail(said));

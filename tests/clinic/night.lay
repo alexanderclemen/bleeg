@@ -1,0 +1,21 @@
+[FileInfo]
+File=old name.dat
+FileType=Interleaved
+SamplingRate=100
+HeaderLength=0
+Calibration=0.5
+WaveformCount=3
+DataType=0
+[Patient]
+TestDate=2024.02.29
+TestTime=23:59:58
+[ChannelMap]
+Cz-Ref=2
+Fp1-Ref=1
+ECG-Ref=3
+[Comments]
+1.000,0.5,0,65543,seizure, left
+2.500,0,0,65543,over
+[SampleTimes]
+0=86398.250
+200=10.250

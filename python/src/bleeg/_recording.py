@@ -157,7 +157,8 @@ def open(source: str | os.PathLike[str] | BinaryIO | bytes | bytearray | memoryv
     """Open a recording from a path, a file open in binary mode, or bytes. Only the parts that are needed are read.
 
     Of a BrainVision recording give the path of its header (.vhdr). The samples (.eeg) and markers (.vmrk) have to lie
-    beside it, under the names that the header gives. Of a CTF recording give the path of its folder (.ds). When a FIF
+    beside it, under the names that the header gives. Of a Persyst recording give the header (.lay), of Nihon Kohden the .EEG,
+    and of a CTF (.ds) or EGI (.mff) recording the folder. When a FIF
     recording goes on in further files, give the first; the others have to lie beside it.
 
     When a table with the events lies beside a recording named by the BIDS standard (``..._events.tsv`` for ``..._eeg.bdf``),
@@ -210,7 +211,7 @@ class Recording:
             self._notes = sorted((Note(n["at"], n["lasts"], n["text"]) for n in facts["notes"]), key=lambda n: n.at)
         elif facts["format"] == "BrainVision":
             self._notes = []
-        #: "EDF", "BDF", "BrainVision", "FIF" or "CTF".
+        #: "EDF", "BDF", "BrainVision", "Nihon Kohden", "Persyst", "EGI", "FIF" or "CTF".
         self.format: str = facts["format"]
         #: The name of a BrainVision recording's marker file when it isn't there: then there are no annotations and no date.
         self.missing: str | None = facts.get("missing")

@@ -234,6 +234,12 @@ fn pick(d: [u8], step: u64, m: u64, f: Format, gain: f64, offset: f64, mut out: 
                 i += step
             }
         },
+        .Word16 => {
+            for _ in 0..m {
+                out.push((d[i].to_u32() | (d[i + 1].to_u32() << 8)).to_f64() * gain + offset)
+                i += step
+            }
+        },
         .Int16Big => {
             for _ in 0..m {
                 out.push((((d[i].to_u32() << 24) | (d[i + 1].to_u32() << 16)).to_i32() >> 16).to_f64() * gain + offset)
@@ -333,7 +339,7 @@ pub fn Recording.markers(r: Recording, d: [u8]) -> Markers fails { Bad } {
 }
 
 /// The date of a segment, "20131113161403794232" down to microseconds, as seconds since 1970; NaN when it isn't one.
-priv fn moment(s: str) -> f64 {
+fn moment(s: str) -> f64 {
     if s.len() != 20 { return std.f64.NAN }
     for i in 0..20 {
         if s.byte(i) < '0' || s.byte(i) > '9' { return std.f64.NAN }
@@ -351,4 +357,18 @@ priv fn moment(s: str) -> f64 {
     let mm = if mo <= 2 { mo + 9 } else { mo - 3 }
     let days = 365 * yy + yy / 4 - yy / 100 + yy / 400 + (153 * mm + 2) / 5 + day - 1 - 719468
     (days * 86400 + h * 3600 + mi * 60 + sec).to_f64() + micro.to_f64() / 1000000.0
+}
+
+/// Whole seconds since 1970 as date and time in an EDF header.
+fn moment_text(t: f64) -> (str, str) {
+    let s = std.f64.max(t, 0.0).to_u64()
+    // Days since 1 March of the year 0, in turns of 400 years.
+    let z = s / 86400 + 719468
+    let day = z % 146097
+    let year = (day - day / 1460 + day / 36524 - day / 146096) / 365
+    let left = day - (365 * year + year / 4 - year / 100)
+    let m = (5 * left + 2) / 153
+    let month = if m < 10 { m + 3 } else { m - 9 }
+    let y = z / 146097 * 400 + year + if month <= 2 { 1 } else { 0 }
+    ("${two(left - (153 * m + 2) / 5 + 1)}.${two(month)}.${two(y % 100)}", "${two(s / 3600 % 24)}.${two(s / 60 % 60)}.${two(s % 60)}")
 }

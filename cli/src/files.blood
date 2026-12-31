@@ -43,6 +43,7 @@ fn opened(path: str) -> Opened needs { std.sys.Fs } fails { Wrong } {
     let size = length(path)?
     let head = piece(path, 0, std.num.min(size, bleeg.MOST_HEADER))?
     if bleeg.is_fif(head) { return gathered(path)? }
+    if bleeg.is_shelved(head) { return shelved(path, false)? }
     if bleeg.is_matlab(head) { return unwrapped(path, size)? }
     if bleeg.is_brainvision(head) {
         let data = beside(path, head).data
@@ -156,6 +157,47 @@ priv fn unwrapped(path: str, size: u64) -> Opened needs { std.sys.Fs } fails { W
     Opened { head: e.head.clone(), r: move r, marks: none(), beside: move read }
 }
 
+/// A recording by Nihon Kohden, Persyst or EGI, of which the library says what it wants to see.
+priv fn shelved(path: str, folder: bool) -> Opened needs { std.sys.Fs } fails { Wrong } {
+    let own = last(path)
+    let near = if folder { "$path/" } else { path[0..path.len() - own.len()].clone() }
+    let names: Vec<str> = if folder { names_in(path)? } else { [] }
+    let s = bleeg.shelf(if folder { "" } else { own }, names)
+    let found = loop {
+        match try bleeg.shelved(mut s) {
+            .Ok(f) => break f,
+            .Err(b) => {
+                if !(b is .Wanted) { fail wrong(b) }
+            },
+        }
+        let w = s.want.clone()
+        let name = "$near${w.file}"
+        let there = std.sys.Fs.exists(name) catch { _ => false }
+        if !there {
+            s.give(.None, [])
+            continue
+        }
+        let size = length(name)?
+        let out = std.bytes.Bytes.new()
+        for i in 0..w.times {
+            let at = w.at + i * w.step
+            if at >= size { break }
+            out.push_bytes(piece(name, at, std.num.min(w.long, size - at))?)
+        }
+        s.give(.Some(size), std.bytes.Bytes.into_vec(move out))
+    }
+    let data = "$near${found.data}"
+    let size = length(data)?
+    let r = bleeg.parse(found.head, size) catch { b => fail wrong(b) }
+    r.files = [(data, 0)]
+    Opened { head: found.head.clone(), r: move r, marks: none(), beside: ["$near$f" for f in found.files] }
+}
+
+priv fn names_in(folder: str) -> Vec<str> needs { std.sys.Fs } fails { Wrong } {
+    let entries = std.sys.Fs.list(folder) catch { _ => fail Wrong { why: "could not read this folder" } }
+    [e.name.clone() for e in entries]
+}
+
 /// Which of the unpacked parts begins there in the file; it is unpacked first when there is none.
 priv fn out_of(path: str, at: u64, packed: u64, size: u64, mut open: Vec<(u64, Vec<u8>)>) -> u64 needs { std.sys.Fs } fails { Wrong } {
     for i in 0..open.len() {
@@ -180,10 +222,10 @@ priv fn part_of(r: bleeg.Recording, at: u64, size: u64) -> Vec<u8> needs { std.s
 priv fn scanned(path: str) -> Opened needs { std.sys.Fs } fails { Wrong } {
     let folder = path.clone()
     while folder.len() > 1 && folder.ends_with("/") { folder = folder[0..folder.len() - 1].clone() }
-    let entries = std.sys.Fs.list(folder) catch { _ => fail Wrong { why: "could not read this folder" } }
-    let names: Vec<str> = [e.name.clone() for e in entries]
+    let names = names_in(folder)?
+    if bleeg.is_egi(names) { return shelved(folder, true)? }
     let heads = names.filter { n => n.ends_with(".res4") && !n.starts_with(".") }
-    if heads.len() != 1 { fail Wrong { why: if heads.len() == 0 { "this is a folder, and not one of a CTF recording" } else { "this folder holds several recordings" } } }
+    if heads.len() != 1 { fail Wrong { why: if heads.len() == 0 { "this is a folder, and not one of a CTF or EGI recording" } else { "this folder holds several recordings" } } }
     let stem = heads[0][0..heads[0].len() - 5].clone()
     let files: Vec<(str, u64)> = []
     let sizes: Vec<u64> = []

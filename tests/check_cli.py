@@ -391,4 +391,15 @@ g = table("g.csv")
 check("the mean of a part of a map", len(g) == 3 and abs(float(g[2][5]) - 4) < 1 > abs(float(g[1][5])), g)
 for want, *a in (("--frequencies and --window", *M), ("no frequency between", *M, "--clusters", "--frequencies", "30:40"), ("near their ends", *M, "hole.csv", "--clusters"), ("goes with --clusters", *M, "--tfce", "--window", "0:0.1", "--frequencies", "5:8"), ("needs no --threshold", *M, "--tfce", "--clusters", "--threshold", 3)):
     says(want, "group", "o", *a)
+# Recordings from the ward, made by tests/clinic/make.py: 10 seconds are missing after 2.
+clinic = os.path.join(os.path.dirname(os.path.abspath(__file__)), "clinic")
+for n, kind in (("ward.EEG", "Nihon Kohden"), ("many.EEG", "Nihon Kohden"), ("night.lay", "Persyst"), ("net.mff", "EGI")):
+    f = os.path.join(clinic, n)
+    told = subprocess.run([tool, "info", f], capture_output=True, text=True).stdout
+    check(f"info of {n}", told.startswith(kind) and "Pause at 0:00:02, 0:00:10" in told, told)
+    says("written as", "save", f, "ward.vhdr", code=0)
+    run("csv", "ward.vhdr", "w.csv")
+    check(f"samples of {n}", abs(float(table("w.csv")[-1][2]) - 149) < 0.05, table("w.csv")[-1])
+with open(os.path.join(clinic, "night.lay"), "rb") as f, open("alone.lay", "wb") as g: g.write(f.read())
+says("isn't beside this header", "info", "alone.lay")
 sys.exit(bad > 0)

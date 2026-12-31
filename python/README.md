@@ -1,6 +1,6 @@
 # bleeg for Python
 
-Read, filter, analyse, draw and de-identify EEG recordings (EDF, EDF+, BDF and BrainVision) and MEG recordings (FIF and CTF), NumPy arrays in and out. The work is done by the same
+Read, filter, analyse, draw and de-identify EEG recordings (EDF, EDF+, BDF, BrainVision, Nihon Kohden, Persyst and EGI) and MEG recordings (FIF and CTF), NumPy arrays in and out. The work is done by the same
 WebAssembly engine that [the JavaScript library](../README.md) uses, so both give the same numbers to the last bit.
 
 **Not for diagnosis.** This is not a medical device, and it is young software.

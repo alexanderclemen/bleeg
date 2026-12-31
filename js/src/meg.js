@@ -73,7 +73,7 @@ function partsOf({ blocks, stretch, records, across, size, channels }, first, co
   while (b - a > 1) { const m = (a + b) >> 1; blocks[2 * m] <= first ? a = m : b = m; }
   for (const c of chosen) for (let k = a; k < n && blocks[2 * k] < end; k++) {
     const from = Math.max(blocks[2 * k], first), to = Math.min(blocks[2 * k + 2] ?? records, end);
-    if (to > from) out.push([across ? blocks[2 * k + 1] + (c * stretch + from - blocks[2 * k]) * wide : blocks[2 * k + 1] + (from - blocks[2 * k]) * size, to - from]);
+    if (to > from) out.push([across ? blocks[2 * k + 1] + (c * (stretch || (blocks[2 * k + 2] ?? records) - blocks[2 * k]) + from - blocks[2 * k]) * wide : blocks[2 * k + 1] + (from - blocks[2 * k]) * size, to - from]);
   }
   return out;
 }
@@ -81,11 +81,11 @@ function partsOf({ blocks, stretch, records, across, size, channels }, first, co
 const rowOf = (blob, facts, c) => { const wide = facts.size / facts.channels.length; return new Blob(partsOf(facts, 0, facts.records, [c]).map(([at, n]) => blob.slice(at, at + n * wide))); };
 /** Those records as one piece. */
 async function fromBlocks(blob, facts, first, count) {
-  const { across, size, channels, stretch, blocks } = facts, n = channels.length, wide = size / n;
+  const { across, size, channels, blocks } = facts, n = channels.length, wide = size / n;
   if (!across) return bytesOf(new Blob(partsOf(facts, first, count).map(([at, m]) => blob.slice(at, at + m * size))));
   const out = new Uint8Array(count * size), all = partsOf(facts, first, count), each = all.length / n;
   await Promise.all(all.slice(0, each).map(async ([at, m], k) => {
-    const row = stretch * wide, long = m * wide, before = all.slice(0, k).reduce((sum, p) => sum + p[1], 0) * wide, put = (c, x) => out.set(x, c * count * wide + before);
+    const row = n > 1 ? all[each + k][0] - at : 0, long = m * wide, before = all.slice(0, k).reduce((sum, p) => sum + p[1], 0) * wide, put = (c, x) => out.set(x, c * count * wide + before);
     // A browser takes about as long for a small piece of a file as for a large one, so one piece with some samples too many is faster.
     if (long * 8 >= row) { const got = await bytesOf(blob, at, at + (n - 1) * row + long); for (let c = 0; c < n; c++) put(c, got.subarray(c * row, c * row + long)); }
     else await Promise.all(channels.map(async (_, c) => put(c, await bytesOf(blob, at + c * row, at + c * row + long))));

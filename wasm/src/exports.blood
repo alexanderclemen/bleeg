@@ -3,7 +3,7 @@ namespace bleeg_wasm
 // The door to JavaScript. Every call gets the header again and remembers nothing, so a damaged file can't leave
 // anything behind. Results below 0 are errors.
 
-const ALL_BAD: [bleeg.Bad; 30] = [.NotEdf, .Truncated, .BadHeader, .Interrupted, .NoData, .BadWindow, .BufferTooSmall, .MixedRates, .BadEpoch, .NoPlaces, .BadMap, .TooFew, .BadShape, .Overlap, .Flat, .NotWaves, .OddLayout, .Averages, .WrongLength, .NotMarkers, .OnlyEdf, .BadBand, .NoRaw, .OddFif, .NotCtf, .OddMatlab, .NotEeglab, .NotEvents, .LateEvents, .NotSound]
+const ALL_BAD: [bleeg.Bad; 33] = [.NotEdf, .Truncated, .BadHeader, .Interrupted, .NoData, .BadWindow, .BufferTooSmall, .MixedRates, .BadEpoch, .NoPlaces, .BadMap, .TooFew, .BadShape, .Overlap, .Flat, .NotWaves, .OddLayout, .Averages, .WrongLength, .NotMarkers, .OnlyEdf, .BadBand, .NoRaw, .OddFif, .NotCtf, .OddMatlab, .NotEeglab, .NotEvents, .LateEvents, .NotSound, .MixedParts, .OddParts, .NoSamples]
 
 fn code(b: bleeg.Bad) -> i32 {
     for i in 0..ALL_BAD.len() {

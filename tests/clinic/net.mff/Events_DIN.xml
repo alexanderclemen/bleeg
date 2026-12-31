@@ -1,0 +1,2 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>
+<eventTrack><event><beginTime>2024-03-01T00:00:10.750000+01:00</beginTime><duration>500000</duration><code>a&amp;b</code></event><event><beginTime>2024-02-29T23:59:59.250000+01:00</beginTime><duration>1000</duration><code>DIN1</code></event></eventTrack>

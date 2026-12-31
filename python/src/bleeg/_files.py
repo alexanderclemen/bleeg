@@ -172,6 +172,34 @@ def _gather_ctf(folder: str, header: str | None = None) -> tuple[Joined, np.ndar
     return source, head, facts
 
 
+def _gather_shelf(folder: str | None, main: Source | None) -> tuple[Source, np.ndarray, dict[str, Any]]:
+    """A recording by Nihon Kohden, Persyst or EGI, of which the engine says what it wants to see."""
+    engine, parts, sizes = boot(), [], []
+    own = os.path.basename(main.path) if main and main.path else "recording"
+    names = json.dumps([own] if main else ["", *os.listdir(folder)]).encode()
+
+    def source(name: str) -> Source | None:
+        if main and name == own:
+            return main
+        path = os.path.join(folder, name) if folder is not None and os.path.basename(name) == name else ""
+        return Source(path) if os.path.isfile(path) else None
+
+    while True:
+        facts = json.loads(engine.text("eeg_shelf", names, np.array(sizes, np.float64), np.concatenate([np.zeros(0, np.uint8), *parts])))
+        if (want := facts["want"]) is None:
+            break
+        file = source(want["file"])
+        if file is None:
+            sizes += [-1, 0]
+            continue
+        step = want["step"]
+        parts += (got := [file.read(at, want["long"]) for at in range(want["at"], min(want["at"] + want["times"] * step, file.size), step)])
+        sizes += [file.size, sum(map(len, got))]
+    data, head = source(facts["data"]), np.frombuffer(facts["head"].encode(), np.uint8)
+    opened = [os.path.join(folder, f) for f in facts["files"]] if folder is not None else []
+    return data, head, json.loads(engine.text("eeg_open", head, data.size)) | {"own": opened}
+
+
 def read_blocks(source: Any, facts: dict[str, Any], first: int, count: int, chosen: Sequence[int] | None = None) -> list[np.ndarray]:
     """Records of a file that keeps them in blocks, in pieces. Where a block holds one channel after the other, these are
     the samples of each channel in turn, or of the ``chosen`` ones."""
@@ -187,7 +215,8 @@ def read_blocks(source: Any, facts: dict[str, Any], first: int, count: int, chos
         for k in range(a, b):
             low, high = max(int(at[0][k]), first), min(int(ends[k]), first + count)
             inside, size = low - int(at[0][k]), wide if across else facts["size"]
-            out.append(source.read(int(at[1][k]) + ((c * facts["stretch"] if across else 0) + inside) * size, (high - low) * size))
+            stretch = facts["stretch"] or int(ends[k] - at[0][k])
+            out.append(source.read(int(at[1][k]) + ((c * stretch if across else 0) + inside) * size, (high - low) * size))
     return out
 
 
@@ -195,7 +224,10 @@ def gather(what: Any) -> tuple[Source | Joined, np.ndarray, dict[str, Any]]:
     """Where the samples are, the beginning of the recording's header, and what the header says. The header of a
     BrainVision recording names two more files, which are looked for only in its own folder."""
     if isinstance(what, (str, os.PathLike)) and os.path.isdir(what):
-        return _gather_ctf(os.fspath(what))
+        folder = os.fspath(what)
+        if all(os.path.isfile(os.path.join(folder, n)) for n in ("signal1.bin", "info.xml")):
+            return _gather_shelf(folder, None)
+        return _gather_ctf(folder)
     engine, source = boot(), Source(what)
     head, part = source.read(0, MOST_HEADER), engine.call("eeg_part", source.read(0, 200))
     if part == 2:
@@ -206,6 +238,8 @@ def gather(what: Any) -> tuple[Source | Joined, np.ndarray, dict[str, Any]]:
         if source.path is None:
             raise EegError("missing-file", "This is the header of a CTF recording. Open its folder (.ds) by its path.")
         return _gather_ctf(*os.path.split(source.path))
+    if part == 6:
+        return _gather_shelf(os.path.dirname(source.path) if source.path else None, source)
     if part == 0:
         try:
             return source, head, json.loads(engine.text("eeg_open", head, source.size))

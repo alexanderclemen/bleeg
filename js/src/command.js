@@ -15,7 +15,7 @@ async function perform({ module, source, main, words }) {
   const env = {
     page_find(p, n) {
       const path = text(p, n), name = path.split('/').pop();
-      if (path === 'recording.ds') return -2;
+      if (path === 'recording.ds' || path === 'recording.mff') return -2;
       const k = files.findIndex(f => f.name === name);
       return k < 0 ? files.findIndex(f => f.name.toLowerCase() === name.toLowerCase()) : k;
     },
@@ -30,7 +30,7 @@ async function perform({ module, source, main, words }) {
   };
   x = (await WebAssembly.instantiate(module, { env })).exports;
   x.__wasm_call_ctors?.();
-  const folder = files.some(f => /\.res4$/i.test(f.name)), path = folder ? 'recording.ds' : `opened/${files[main].name}`;
+  const folder = files.some(f => /\.res4$/i.test(f.name)) ? 'recording.ds' : files.some(f => f.name === 'signal1.bin') ? 'recording.mff' : '', path = folder ? folder : `opened/${files[main].name}`;
   const all = new TextEncoder().encode([words[0], path, ...words.slice(1)].join('\n')), p = x.blood_alloc(all.length, 16) >>> 0;
   at(p, all.length).set(all);
   let code;

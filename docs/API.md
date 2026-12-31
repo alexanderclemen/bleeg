@@ -5,7 +5,7 @@ Two ways in: ES modules (`index.js`, `viewer.js`) or plain script tags (`index.s
 
 ## Library
 
-`open(source)` takes a File, a Blob or bytes and gives a `Recording`. For BrainVision give a list of the three files (.vhdr, .vmrk, .eeg) in any order, for EEGLAB the `.set` file, with its `.fdt` if there is one, for CTF a list of the files in its folder, and for a FIF recording in several files a list of these. A table with the events (BIDS `…_events.tsv`) can be in the list too. Of a
+`open(source)` takes a File, a Blob or bytes and gives a `Recording`. For BrainVision give a list of the three files (.vhdr, .vmrk, .eeg) in any order, for EEGLAB the `.set` file, with its `.fdt` if there is one, for Persyst the `.lay` and the `.dat`, for Nihon Kohden the `.EEG` with its `.21E` (names) and `.LOG` (events), for CTF and EGI (.mff) a list of the files in the folder, and for a FIF recording in several files a list of these. A table with the events (BIDS `…_events.tsv`) can be in the list too. Of a
 File only the parts that are needed are read, so long recordings don't have to fit in memory. An EDF+D file is read once when it is opened, to find its pauses. `openSample()` gives a made-up one.
 
 | `Recording` | |
@@ -85,7 +85,7 @@ Everything that can go wrong with a file throws an `EegError` with a `code` and 
 
 `<eeg-viewer src="…">` fills the space that you give it. Without `src` it offers to open a file.
 
-- `viewer.open(source, name)` shows a File, bytes, the list of the files of a BrainVision, EEGLAB or CTF recording or a `Recording`; `viewer.goTo(seconds)` moves.
+- `viewer.open(source, name)` shows a File, bytes, the list of the files of one recording or a `Recording`; `viewer.goTo(seconds)` moves.
 - `eeg-open` fires with the recording as `detail`, `eeg-error` with the error.
 - It follows the light or dark setting of the system.
 
@@ -108,7 +108,7 @@ al. 2000, PhysioNet), [ODC-BY 1.0](https://opendatacommons.org/licenses/by/1-0/)
 **MEG** starts with the good magnetometers, and the buttons above each kind of sensor in the list show or hide it. One sensitivity serves all: 1 µV, 50 fT and 20 fT/cm are drawn equally high. When the file describes
 outside noise it is taken out, and "Outside noise" puts it back. An analysis takes one kind of sensor at a time. Of a CTF recording drop the folder, or choose all files in it.
 
-`src` can't load BrainVision, CTF or an EEGLAB recording with a `.fdt` file, because it is one address and those are several files.
+`src` can't load recordings that are several files, such as BrainVision, because it is one address.
 
 Keys: left and right move a tenth of the window, Page Up and Page Down a whole one, Home and End jump, up and down change the sensitivity.
 

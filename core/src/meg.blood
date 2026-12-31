@@ -138,7 +138,7 @@ pub fn Recording.pieces_of(r: Recording, first: u64, n: u64) -> Vec<(u64, u64)> 
             let stop = std.num.min(to, end)
             if from >= stop { continue }
             if r.layout is .Rows {
-                out.push((b.at + (c * r.stretch + from - b.from) * r.width(), (stop - from) * r.width()))
+                out.push((b.at + (c * (if r.stretch > 0 { r.stretch } else { to - b.from }) + from - b.from) * r.width(), (stop - from) * r.width()))
             } else { out.push((b.at + (from - b.from) * r.size, (stop - from) * r.size)) }
         }
     }

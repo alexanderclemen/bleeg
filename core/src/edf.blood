@@ -39,11 +39,14 @@ pub enum Bad {
     NotEvents
     LateEvents
     NotSound
+    MixedParts
+    OddParts
+    NoSamples
 }
 
 pub fn Bad.message(b: Bad) -> str {
     match b {
-        .NotEdf => "This is not a recording that bleeg can read: EDF, BDF, BrainVision, EEGLAB, FIF or CTF.",
+        .NotEdf => "This is not a recording that bleeg can read: EDF, BDF, BrainVision, EEGLAB, Nihon Kohden, Persyst, EGI, FIF or CTF.",
         .Truncated => "The file ends inside its own header.",
         .BadHeader => "The header holds values that make no sense, so the file can't be read safely.",
         .Interrupted => "This is an interrupted recording (EDF+D), but not all of its records say when they start, so its pauses can't be found.",
@@ -76,6 +79,9 @@ pub fn Bad.message(b: Bad) -> str {
         .NotEvents => "This is not a table of events: it needs tabs between its columns and one called onset.",
         .LateEvents => "Most events of this table lie after the end of the recording. The column onset has to be in seconds.",
         .NotSound => "This is not a sound file that bleeg can read. It has to be a WAV file with whole numbers or 32-bit floats.",
+        .MixedParts => "The parts of this recording have different channels or sample rates, so they can't be put together.",
+        .OddParts => "This recording has channels with different sample rates, or stores its samples in a way that isn't supported.",
+        .NoSamples => "The file with the samples (.dat) isn't beside this header (.lay).",
     }
 }
 
@@ -121,6 +127,8 @@ pub struct Channel {
 @derive(Copy, Eq)
 pub enum Format {
     Int16
+    /// Without a sign.
+    Word16
     /// Three bytes, as in BDF.
     Int24
     Int32
@@ -140,6 +148,9 @@ pub enum Family {
     Fif
     Ctf
     Eeglab
+    Nihon
+    Persyst
+    Egi
 }
 
 /// Records that stand together in the file, from record `from` up to the next block.
@@ -189,7 +200,7 @@ pub struct Recording {
     pub held: Vec<u8> = []
     /// Where the records are, when they don't follow each other from `header` on.
     pub blocks: Vec<Block> = []
-    /// Samples of one channel that stand together in a block of `Layout.Rows`.
+    /// Samples of one channel that stand together in a block of `Layout.Rows`; 0 when each block has its own length.
     pub stretch: u64 = 0
     /// Seconds in each trial of a CTF recording before the moment that its markers count from.
     pub lead: f64 = 0.0
@@ -205,7 +216,7 @@ pub struct Recording {
 
 pub fn Recording.width(r: Recording) -> u64 {
     match r.format {
-        .Int16 | .Int16Big => 2,
+        .Int16 | .Word16 | .Int16Big => 2,
         .Int24 => 3,
         .Int32 | .Float32 | .Int32Big | .Float32Big => 4,
         .Float64Big | .Float64 => 8,
@@ -219,6 +230,9 @@ pub fn Recording.format_name(r: Recording) -> str {
         .Fif => "FIF",
         .Ctf => "CTF",
         .Eeglab => "EEGLAB",
+        .Nihon => "Nihon Kohden",
+        .Persyst => "Persyst",
+        .Egi => "EGI",
     }
 }
 pub fn Recording.seconds(r: Recording) -> f64 { r.records.to_f64() * r.span }
@@ -388,6 +402,7 @@ pub fn parse(d: [u8], size: u64) -> Recording fails { Bad } {
     if is_brainvision(d) { return parse_brainvision(d, size)? }
     if gathered_fif(d) { return parse_fif(d, size)? }
     if gathered_eeglab(d) { return parse_eeglab(d, size)? }
+    if gathered_plain(d) { return parse_plain(d, size)? }
     if gathered_ctf(d) { return parse_ctf(d, size)? }
     if d.len() < 256 { fail .NotEdf }
     let wide = d[0] == 255 && field(d, 1, 7) == "BIOSEMI"

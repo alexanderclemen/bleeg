@@ -2,6 +2,7 @@ import { EegError } from './engine.js';
 import { bytesOf, MOST_HEADER } from './index.js';
 import { gatherFif, gatherCtf } from './meg.js';
 import { gatherSet } from './eeglab.js';
+import { gatherShelf, isNet } from './shelf.js';
 
 const MOST_MARKERS = 1 << 26;
 const asBlob = s => s instanceof Blob ? s : new Blob([s]);
@@ -22,6 +23,7 @@ async function gather(engine, source) {
  */
 async function gatherSignals(engine, source) {
   const all = await Promise.all([source].flat().map(async s => { const blob = asBlob(s); return { blob, name: s.name ?? '', part: engine.call('eeg_part', await bytesOf(blob, 0, 200)) }; }));
+  if (isNet(all) || all.some(f => f.part === 6)) return gatherShelf(engine, all);
   if (all.some(f => f.part === 5)) return gatherSet(engine, all);
   if (all.some(f => f.part === 4)) return gatherCtf(engine, all);
   if (all.some(f => f.part === 3)) return gatherFif(engine, all);

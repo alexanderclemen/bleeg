@@ -159,6 +159,8 @@ function mount(host, root) {
       else if (r.unused) say(r.unused);
       else if (r.shielded) say('Recorded with MaxShield, which distorts the signals. Run MaxFilter or MNE\'s Maxwell filter on the file before you trust what you see.');
       else if (r.continues) say(`This is only a part: the recording goes on in ${r.continues}. Open all of its files together.`);
+      // These bring files along that nobody reads.
+      else if (/^(Nihon|EGI)/.test(r.format)) ;
       else if (r.files ? files.length > r.files.length : files.length > 1 && heads.length !== 1) say(`Only ${$('name').textContent} is shown. Recordings are opened one at a time.`);
       // Inside the skull the waves are several times as large. A sensitivity that somebody chose stays.
       if (r.signals.some(c => c.kind === 'contact') && num('sens') === 10) $('sens').value = 50;

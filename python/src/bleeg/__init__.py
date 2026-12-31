@@ -1,4 +1,4 @@
-"""Read, filter, analyse, draw and de-identify EEG and MEG recordings (EDF, EDF+, BDF, BrainVision, FIF, CTF). Not for diagnosis.
+"""Read, filter, analyse, draw and de-identify EEG and MEG recordings (EDF, EDF+, BDF, BrainVision, Nihon Kohden, Persyst, EGI, FIF, CTF). Not for diagnosis.
 
     import bleeg
     rec = bleeg.open("night.edf")

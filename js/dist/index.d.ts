@@ -1,13 +1,13 @@
 // Types for the library. Kept by hand; checked with `tsc` against js/test/types.ts.
 
-export type ErrorCode = 'not-edf' | 'cut-short' | 'bad-header' | 'interrupted' | 'no-data' | 'bad-window' | 'too-small' | 'mixed-rates' | 'bad-epoch' | 'no-places' | 'bad-map' | 'too-few' | 'bad-shape' | 'overlap' | 'flat' | 'not-signals' | 'odd-layout' | 'averages' | 'wrong-length' | 'not-markers' | 'only-edf' | 'bad-band' | 'no-raw' | 'odd-fif' | 'not-ctf' | 'odd-matlab' | 'not-eeglab' | 'not-events' | 'late-events' | 'not-sound' | 'no-projections' | 'missing-file' | 'no-such-component' | 'too-short' | 'no-such-channel' | 'no-signals' | 'not-found' | 'no-memory' | 'engine';
+export type ErrorCode = 'not-edf' | 'cut-short' | 'bad-header' | 'interrupted' | 'no-data' | 'bad-window' | 'too-small' | 'mixed-rates' | 'bad-epoch' | 'no-places' | 'bad-map' | 'too-few' | 'bad-shape' | 'overlap' | 'flat' | 'not-signals' | 'odd-layout' | 'averages' | 'wrong-length' | 'not-markers' | 'only-edf' | 'bad-band' | 'no-raw' | 'odd-fif' | 'not-ctf' | 'odd-matlab' | 'not-eeglab' | 'not-events' | 'late-events' | 'not-sound' | 'mixed-parts' | 'odd-parts' | 'no-samples' | 'no-projections' | 'missing-file' | 'no-such-component' | 'too-short' | 'no-such-channel' | 'no-signals' | 'not-found' | 'no-memory' | 'engine';
 /** The only error that the library throws for a file it can't handle. `message` is fit to show to a person. */
 export class EegError extends Error { readonly code: ErrorCode; }
 
 /** Start the engine. `open` does this by itself. */
 export function load(): Promise<void>;
 export type Source = Blob | ArrayBuffer | ArrayBufferView;
-/** Open a recording. Of a File or Blob only the parts that are needed are read. A BrainVision recording is a list of its header (.vhdr), data (.eeg) and markers (.vmrk), in any order; an EEGLAB recording is its .set file, with the .fdt file if there is one; a CTF recording is a list of the files in its folder (.ds), and a FIF recording that goes on in further files a list of these. */
+/** Open a recording. Of a File or Blob only the parts that are needed are read. A BrainVision recording is a list of its header (.vhdr), data (.eeg) and markers (.vmrk), in any order; an EEGLAB recording is its .set file, with the .fdt file if there is one; a Persyst recording is its .lay and .dat file, one by Nihon Kohden its .EEG with the .21E (names) and .LOG (events); a CTF (.ds) or EGI (.mff) recording is a list of the files in its folder, and a FIF recording that goes on in further files a list of these. */
 export function open(source: Source | readonly Source[]): Promise<Recording>;
 /** A made-up recording to try things with. No person was measured. */
 export function openSample(): Promise<Recording>;
@@ -92,7 +92,7 @@ export interface Ica {
 
 export class Recording {
   private constructor();
-  readonly format: 'EDF' | 'BDF' | 'BrainVision' | 'EEGLAB' | 'FIF' | 'CTF';
+  readonly format: 'EDF' | 'BDF' | 'BrainVision' | 'EEGLAB' | 'Nihon Kohden' | 'Persyst' | 'EGI' | 'FIF' | 'CTF';
   /** As written in the file: dd.mm.yy and hh.mm.ss. Empty when a BrainVision recording doesn't tell. */
   readonly date: string; readonly time: string;
   readonly seconds: number;
