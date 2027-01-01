@@ -24,9 +24,9 @@
   <p class="fine">For looking at data, not for diagnosis.</p>
 </div>
 <main id="view" hidden>
-  <div id="left"><canvas id="axis"></canvas><div id="body" tabindex="0" aria-label="EEG traces"><canvas id="traces"></canvas></div></div>
+  <div id="left"><canvas id="axis"></canvas><div id="body" tabindex="0" aria-label="EEG traces"><canvas id="traces"></canvas><div id="pull" hidden></div></div></div>
   <aside>
-    <section><h2><span>Annotations</span></h2><div class="list" id="marks"></div></section>
+    <section><h2><span>Annotations</span> <button id="savemarks" hidden>Save marks</button><button id="mark" aria-pressed="false" title="Then drag over what is bad. Shift and dragging does the same">Mark bad</button></h2><div class="list" id="marks"></div></section>
     <section><h2><span>Channels</span> <button id="all">Show all</button></h2><div class="list" id="channels"></div></section>
   </aside>
 </main>

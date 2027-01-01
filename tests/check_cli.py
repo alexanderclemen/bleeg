@@ -2,7 +2,7 @@
 
     python3 tests/check_cli.py build/bleeg
 """
-import csv, os, subprocess, sys, tempfile
+import array, csv, math, os, subprocess, sys, tempfile
 
 tool, bad = os.path.abspath(sys.argv[1]), 0
 os.chdir(tempfile.mkdtemp())
@@ -402,4 +402,70 @@ for n, kind in (("ward.EEG", "Nihon Kohden"), ("many.EEG", "Nihon Kohden"), ("ni
     check(f"samples of {n}", abs(float(table("w.csv")[-1][2]) - 149) < 0.05, table("w.csv")[-1])
 with open(os.path.join(clinic, "night.lay"), "rb") as f, open("alone.lay", "wb") as g: g.write(f.read())
 says("isn't beside this header", "info", "alone.lay")
+# A whole study of five made-up people: A is 6 µV below B at Pz and its neighbours from 0.3 to 0.5 s, and blinks are everywhere.
+LABELS = ["Fp1", "Fp2", "Fz", "C3", "Cz", "C4", "P3", "Pz", "P4", "O1", "O2", "VEOG"]
+def person(name, trials=36, broken="", labels=LABELS):
+    rate, every = 100, 1.2
+    n = int((trials + 2) * every * rate)
+    # Neighbours are alike, as on a head, or every electrode would look broken.
+    front, back = ([random.gauss(0, 12) for _ in range(n)] for _ in "ab")
+    x = [[(1 - c / 11) * front[i] + c / 11 * back[i] + random.gauss(0, 2) for i in range(n)] for c in range(len(labels))]
+    notes = []
+    for i in range(trials):
+        at, kind = int((i + 1) * every * rate), "ABC"[i % 3]
+        notes += [(at, kind), (at + 60, "no" if i in (0, 1) else "yes")]
+        for c, l in enumerate(labels):
+            for k in range(30, 50): x[c][at + k] -= {"A": 6, "B": 0, "C": 3}[kind] * (l in ("Cz", "P3", "Pz", "P4"))
+        if i % 2:
+            for c, l in enumerate(labels):
+                for k in range(40): x[c][at - 10 + k] += {"VEOG": 300, "Fp1": 120, "Fp2": 120, "Fz": 60}.get(l, 10) * math.sin(math.pi * k / 40)
+    if broken: x[labels.index(broken)] = [random.gauss(0, 900) for _ in range(n)]
+    os.makedirs("people", exist_ok=True)
+    with open(f"people/{name}.eeg", "wb") as f: f.write(array.array("f", [v for row in zip(*x) for v in row]).tobytes())
+    with open(f"people/{name}.vhdr", "w") as f: f.write(f"Brain Vision Data Exchange Header File Version 1.0\n[Common Infos]\nCodepage=UTF-8\nDataFile={name}.eeg\nMarkerFile={name}.vmrk\nDataFormat=BINARY\nDataOrientation=MULTIPLEXED\nNumberOfChannels={len(labels)}\nSamplingInterval={1000000 // rate}\n[Binary Infos]\nBinaryFormat=IEEE_FLOAT_32\n[Channel Infos]\n" + "".join(f"Ch{i + 1}={l},,1,µV\n" for i, l in enumerate(labels)))
+    with open(f"people/{name}.vmrk", "w") as f: f.write(f"Brain Vision Data Exchange Marker File, Version 1.0\n[Common Infos]\nCodepage=UTF-8\nDataFile={name}.eeg\n[Marker Infos]\n" + "".join(f"Mk{i + 1}=Stimulus,{t},{at + 1},1,0\n" for i, (at, t) in enumerate(notes)))
+for k in range(1, 6): person(f"p{k}", broken="Pz" if k == 2 else "")
+def recipe(name, *more, base=("high 30", "eyes regression", "condition a = Stimulus/A then Stimulus/yes not Stimulus/no", "condition b = Stimulus/B then Stimulus/yes not Stimulus/no", "least 5", "region back = Cz, Pz", "window late = 0.3:0.5 negative")):
+    with open(name, "w") as f: f.write("\n".join([*base, *more]) + "\n")
+recipe("r.txt", "repair", "clusters", "permutations 200", "# a remark")
+says("5 of 5 people are in the test", "study", "r.txt", "res", "people", code=0)
+check("what a study writes", sorted(os.listdir("res")) == ["clusters.csv", "measures.csv", "people", "people.csv", "results.csv", "study.html"] and len(os.listdir("res/people")) == 5, os.listdir("res"))
+g, who = table("res/results.csv"), table("res/people.csv")
+check("the difference of a study", abs(float(g[1][7]) + 6) < 2 and float(g[1][-1]) < 0.01, g)
+check("answers and a broken electrode", [r[2] for r in who[1:]] == ["", "Pz", "", "", ""] and who[1][4:7] == ["11", "0", "1"], who)
+g = table("res/measures.csv")
+check("a row for everybody", len(g) == 11 and g[1][:5] == ["p1", "a", "back", "late", "11"] and 0.3 <= float(g[1][7]) <= 0.5, g[:2])
+# Marks made by eye: those over the first two trials of B, at 2.4 and 6 s, of which the first has a wrong answer already.
+with open("people/p1_bad.tsv", "w") as f: f.write("onset\tduration\ttrial_type\n2.4\t0.5\tbad\n6\t0.2\tmuscle\n")
+code, out, err = run("notes", "people/p1.vhdr")
+check("marks are among the annotations", "2 stretches are marked" in err and "6.0\t0.2\tbad muscle" in out, (out[:300], err))
+says("5 of 5 people", "study", "r.txt", "res", "people", code=0)
+who = table("res/people.csv")
+check("marks made by eye count in a study, and a result is replaced", who[1][8:11] == ["10", "1", "1"], who)
+with open("people/p1_bad.tsv", "w") as f: f.write("nonsense\n")
+says("p1_bad.tsv marks what is bad, but", "notes", "people/p1.vhdr")
+os.remove("people/p1_bad.tsv")
+recipe("three.txt", "condition c = Stimulus/C", "bad p3 = Cz, Pz", "bad p2 = Pz", "skip p4")
+says("4 of 5 people", "study", "three.txt", "res", "people", code=0)
+g, who = table("res/results.csv"), table("res/people.csv")
+check("three conditions", g[0][-4:] == ["F", "df", "df_error", "p"] and float(g[1][-1]) < 0.05 and who[3][2] == "Cz Pz" and "skipped" in who[4][1] and not os.path.exists("res/clusters.csv") and len(os.listdir("res/people")) == 4, (g, who))
+recipe("one.txt", "clusters", base=("condition a = Stimulus/A", "least 5", "channels Cz,Pz,O1", "window late = 0.3:0.5"))
+says("5 of 5 people", "study", "one.txt", "res1", *(f"people/p{k}.vhdr" for k in range(1, 6)), code=0)
+g = table("res1/results.csv")
+check("one condition against nothing, every electrode by itself", [r[0] for r in g[1:]] == ["Cz", "Pz", "O1"] and abs(float(g[3][6])) < 4, g)
+person("q", labels=LABELS[:-1])
+says("left out: regression needs channels", "study", "r.txt", "res", "people", code=0)
+os.makedirs("mine"); open("mine/thesis.txt", "w").close()
+F = ("people/p1.vhdr", "people/p3.vhdr")
+for want, *a in (("study needs a recipe", "r.txt", "o"), ("holds something else", "r.txt", "mine", *F), ("no recording in mine", "r.txt", "o", "mine"), ("both seem to be of p1", "r.txt", "o", "people/p1.vhdr", "people/p1.vhdr"), ("skips p4", "three.txt", "o", *F), ("could not read none.txt", "none.txt", "o", *F)):
+    says(want, "study", *a)
+for want, *lines in (("", "colour red"), ("a condition needs", "condition a"), ("a window needs", "window x = 0.5:0.3"), ("two lines for eyes", "eyes ica"), ("answer needs", "answer 2:1")):
+    recipe("wrong.txt", *lines)
+    says(want, "study", "wrong.txt", "o", *F)
+recipe("wrong.txt", "region x = Cz, Nowhere")
+says("Nowhere, which not everybody has", "study", "wrong.txt", "res", *F)
+recipe("few.txt", "bad p1 = Cz, Pz, P3, P4", base=("condition a = Stimulus/A", "least 5", "window late = 0.3:0.5"))
+says("4 of 11 electrodes are broken", "study", "few.txt", "res", *F)
+recipe("few.txt", base=("condition a = Stimulus/A", "least 13", "window late = 0.3:0.5"))
+says("needs two or more, and nobody is left", "study", "few.txt", "res", *F)
 sys.exit(bad > 0)

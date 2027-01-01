@@ -86,3 +86,14 @@ def test_mne_gets_them(tmp_path):
     raw = bleeg.open(biosemi(tmp_path / "a.bdf", CODES)).to_mne()
     assert list(raw.annotations.description) == ["5", "7", "5", "7"]
     assert np.allclose(raw.annotations.onset, [1, 2.5, 4, 6])
+
+
+def test_marks_made_by_eye(tmp_path):
+    path, marks = biosemi(tmp_path / "a.bdf", CODES), tmp_path / "a_bad.tsv"
+    marks.write_text("onset\tduration\ttrial_type\n0.9\t0.3\tbad\n3.9\t0.3\tmuscle\n")
+    rec = bleeg.open(path)
+    assert [(n.at, n.text) for n in rec.notes()] == [(0.9, "bad"), (1, "5"), (2.5, "7"), (3.9, "bad muscle"), (4, "5"), (6, "7")]
+    assert rec.average("5", before=0.25, after=0.5).count == 0 and rec.average("7", before=0.25, after=0.5).count == 2
+    marks.write_text("nonsense\n")
+    with pytest.raises(bleeg.EegError, match="a_bad.tsv marks what is bad"):
+        bleeg.open(path)

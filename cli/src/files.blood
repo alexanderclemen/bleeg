@@ -393,6 +393,7 @@ priv fn none() -> bleeg.Markers { bleeg.Markers { notes: [], segments: [], date:
 /// which a file doesn't have to keep.
 fn annotations(path: str, file: Opened, notes: str) -> Vec<bleeg.Note> needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
     let list = found(path, file, notes)?
+    for n in marked(path, file.r)? { list.push(n.clone()) }
     list.sort_by { a, b => if a.at < b.at { .Less } else if a.at > b.at { .Greater } else { .Equal } }
     list
 }
@@ -407,6 +408,12 @@ priv fn found(path: str, file: Opened, notes: str) -> Vec<bleeg.Note> needs { st
 
 /// The annotations that can mark something as bad: those in use, without looking for codes on a trigger channel, which only are numbers.
 fn worded(path: str, file: Opened) -> Vec<bleeg.Note> needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+    let list = worded_itself(path, file)?
+    for n in marked(path, file.r)? { list.push(n.clone()) }
+    list
+}
+
+priv fn worded_itself(path: str, file: Opened) -> Vec<bleeg.Note> needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
     let beside = beside_it(path, file.r)
     if beside.len() > 0 { return beside }
     if file.r.files.len() > 0 { return file.r.told.clone() }
@@ -459,6 +466,23 @@ fn beside_it(path: str, r: bleeg.Recording) -> Vec<bleeg.Note> needs { std.sys.F
             []
         },
     }
+}
+
+/// What somebody marked as bad by eye: the viewer saves it as `x_bad.tsv` for `x.edf`, and it counts when it lies beside the
+/// recording. A table that can't be read is an error, because what it marks would be taken for good.
+fn marked(path: str, r: bleeg.Recording) -> Vec<bleeg.Note> needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+    let whole = path.clone()
+    while whole.len() > 1 && whole.ends_with("/") { whole = whole[0..whole.len() - 1].clone() }
+    let own = last(whole)
+    let cut = own.len()
+    for i in 1..own.len() {
+        if own.byte(i) == '.' { cut = i }
+    }
+    let there = "${whole[0..whole.len() - own.len() + cut]}_bad.tsv"
+    if !(std.sys.Fs.exists(there) catch { _ => false }) { return [] }
+    let list = tabled(there, r) catch { e => fail Wrong { why: "${last(there)} marks what is bad, but ${e.why}" } }
+    if list.len() > 0 { tell("${list.len()} ${if list.len() == 1 { "stretch is" } else { "stretches are" }} marked as bad in ${last(there)}.") }
+    [bleeg.Note { at: n.at, lasts: n.lasts, text: if bleeg.says_bad(n.text) { n.text.clone() } else { "bad ${n.text}" } } for n in list]
 }
 
 fn is_table(path: str) -> bool { std.text.ascii_lower_str(path).ends_with(".tsv") }

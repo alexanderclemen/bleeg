@@ -1,0 +1,17 @@
+# Words that fit the one before them, and words that don't
+low 0.1
+high 30
+reference TP9+TP10
+repair
+eyes regression
+eog VEOG L-FP2, HEOG R-HEOG L
+condition unrelated = 221, 222 then 201 not 202
+condition related = 211, 212 then 201 not 202
+answer 0.2:1.5
+before 0.2
+after 0.8
+reject 150
+least 15
+region centre = Cz, CPz, Pz
+window N400 = 0.3:0.5 negative
+clusters

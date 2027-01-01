@@ -163,6 +163,7 @@ def open(source: str | os.PathLike[str] | BinaryIO | bytes | bytearray | memoryv
 
     When a table with the events lies beside a recording named by the BIDS standard (``..._events.tsv`` for ``..._eeg.bdf``),
     ``notes()`` gives these events in place of those in the recording. ``events=False`` leaves the table alone.
+    What somebody marked as bad in the viewer (``x_bad.tsv`` beside ``x.edf``) is among them too.
     """
     return Recording(source, events)
 
@@ -239,8 +240,10 @@ class Recording:
         self.ears = [self.channels[i] for i in facts["ears"]]
         #: The name of the table (BIDS ``events.tsv``) from which the annotations come, if they do.
         self.events: str | None = None
+        self._marks: list[Note] = []
         if events and isinstance(source, (str, os.PathLike)):
             self._beside(os.path.abspath(source))
+            self._marked(os.path.abspath(source))
 
     def _beside(self, path: str) -> None:
         """Take the events of the table that lies beside the recording. One without events takes nothing away."""
@@ -259,6 +262,18 @@ class Recording:
             return
         if found:
             self.events, self._notes = name, sorted(found, key=lambda n: n.at)
+
+    def _marked(self, path: str) -> None:
+        """Take what somebody marked as bad in the viewer. A table that can't be read is an error, because what it marks would be taken for good."""
+        table = os.path.splitext(os.path.dirname(path) if path.lower().endswith(".res4") else path)[0] + "_bad.tsv"
+        if not os.path.isfile(table):
+            return
+        file = Source(table)
+        try:
+            found = json.loads(self._engine.text("eeg_event_table", *self._file, file.read(0, file.size)))
+        except EegError as e:
+            raise EegError(e.code, f"{os.path.basename(table)} marks what is bad, but it can't be used. {e.message}") from None
+        self._marks = [Note(n["at"], n["lasts"], n["text"] if _says_bad(n["text"]) else f"bad {n['text']}") for n in found]
 
     def _clock(self) -> NDArray[np.float64]:
         """When the first record starts, and three numbers for each pause. Every record tells its own start, so this
@@ -516,7 +531,7 @@ class Recording:
                     found = [Note(n["at"], n["lasts"], n["text"]) for n in json.loads(self._engine.text("eeg_status", np.concatenate(codes), c.rate))]
                 found.sort(key=lambda n: n.at)
             self._notes = found
-        return list(self._notes)
+        return sorted([*self._notes, *self._marks], key=lambda n: n.at)
 
     def _coded(self) -> list[Note]:
         """What a MEG recording says itself, and the events on its trigger channel, for which all of it is read once."""

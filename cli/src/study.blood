@@ -1,0 +1,491 @@
+namespace bleeg_cli
+
+// A whole study in one go: every person's recording cleaned and averaged by the same recipe, a test over the people, and a
+// page with the pictures. All steps happen in memory; the recordings stay as they are.
+
+/// One person, and what became of them.
+struct Member {
+    who: str
+    path: str
+    /// Why this person isn't in the test; empty for those who are.
+    out: str = ""
+    broken: Vec<str> = []
+    /// What was done about the eyes.
+    eyes: str = ""
+    /// For each condition.
+    kept: Vec<u64> = []
+    dropped: Vec<u64> = []
+    missed: Vec<u64> = []
+    /// The mean time to the answer in seconds; not a number without one.
+    speed: Vec<f64> = []
+    names: Vec<str> = []
+    unit: str = ""
+    times: Vec<f64> = []
+    /// Conditions × channels × moments.
+    means: Vec<Vec<f64>> = []
+}
+
+const KINDS: [str; 7] = [".edf", ".bdf", ".vhdr", ".set", ".fif", ".lay", ".eeg"]
+
+/// The recordings in a folder and the folders in it, in order of their names.
+priv fn recordings(folder: str, deep: u64, mut out: Vec<str>) needs { std.sys.Fs } fails { Wrong } {
+    if deep > 8 { return }
+    let entries = std.sys.Fs.list(folder) catch { _ => fail Wrong { why: "could not read the folder $folder" } }
+    let names: Vec<(str, bool)> = [(e.name.clone(), e.kind is .Dir) for e in entries if !e.name.starts_with(".")]
+    names.sort_by { a, b => if a.0 < b.0 { .Less } else if b.0 < a.0 { .Greater } else { .Equal } }
+    for (name, dir) in names {
+        let p = "${if folder.ends_with("/") { folder[0..folder.len() - 1].clone() } else { folder.clone() }}/$name"
+        let low = std.text.ascii_lower_str(name)
+        if low.ends_with(".ds") || low.ends_with(".mff") { out.push(p) } else if dir { recordings(p, deep + 1, mut out)? } else if KINDS.any({ k => low.ends_with(k) }) {
+            // The samples of a BrainVision recording end like a recording by Nihon Kohden.
+            if low.ends_with(".eeg") && names.any({ n => std.text.ascii_lower_str(n.0) == "${low[0..low.len() - 4]}.vhdr" }) { continue }
+            out.push(p)
+        }
+    }
+}
+
+/// "sub-01" for ".../sub-01_task-words_eeg.set"; the whole name without its ending when that isn't of the BIDS standard.
+priv fn person_of(path: str) -> str {
+    let name = last(if path.ends_with("/") { path[0..path.len() - 1].clone() } else { path.clone() })
+    let end = name.len()
+    for i in 1..name.len() {
+        if name.byte(i) == '.' { end = i }
+    }
+    let stem = name[0..end].clone()
+    if stem.starts_with("sub-") { stem.split("_")[0].clone() } else { stem }
+}
+
+test "people are named after their files" {
+    assert person_of("a/b/sub-01/eeg/sub-01_task-x_eeg.set") == "sub-01"
+    assert person_of("anna.v2.vhdr") == "anna.v2" && person_of("x/S1.ds/") == "S1"
+}
+
+/// Electrodes of this person that don't work: those of the recipe, and with `repair` those that look broken.
+priv fn broken_of(m: Member, file: Opened, q: Recipe) -> Vec<u32> needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let r = file.r.clone()
+    let out: Vec<u32> = []
+    for (who, names) in q.broken {
+        if who != m.who { continue }
+        for name in names.split(",") {
+            let .Some(c) = r.find(name) else { fail Wrong { why: "no channel called ${name.trim()}, which the recipe calls bad" } }
+            if !(r.channels[c].kind is .Scalp) { fail Wrong { why: "${name.trim()} is no single electrode on the head, so it can't be made up from others" } }
+            if !out.contains(c.to_u32()) { out.push(c.to_u32()) }
+        }
+    }
+    if !q.repair { return few_enough(move out, r)? }
+    let who: Vec<u32> = []
+    for c in 0..r.channels.len() {
+        if r.channels[c].kind is .Scalp && (who.len() == 0 || r.channels[c].count == r.channels[who[0].to_u64()].count) { who.push(c.to_u32()) }
+    }
+    if who.len() < bleeg.FEWEST { fail wrong(.FewElectrodes) }
+    let found = judged(m.path, r, who, 0.0, r.seconds())?
+    let known = bleeg.places([c.label.clone() for c in r.channels])
+    for k in 0..who.len() {
+        if found[k].fault is .Nothing || out.contains(who[k]) { continue }
+        let c = who[k].to_u64()
+        if known[c] is .None { fail Wrong { why: "${r.channels[c].label} looks broken (${found[k].fault.word()}) and can't be made up, because its place on the head isn't known" } }
+        tell("  ${r.channels[c].label} is ${found[k].fault.word()} ${percent(found[k].share)} % of the time and is made up from the others")
+        out.push(who[k])
+    }
+    few_enough(move out, r)?
+}
+
+/// What is made up from too few others is a guess, and nobody watches here as with the command `repair`, which only warns.
+priv fn few_enough(move broken: Vec<u32>, r: bleeg.Recording) -> Vec<u32> fails { Wrong } {
+    let heads = r.channels.filter { c => c.kind is .Scalp }
+    if 4 * broken.len() > heads.len() { fail Wrong { why: "${broken.len()} of ${heads.len()} electrodes are broken, which are too many to make up from the others" } }
+    broken
+}
+
+/// What to take out of the channels so that the eyes are gone; nothing when they weren't found.
+priv fn eyes_of(mut m: Member, file: Opened, all: bleeg.Montage, q: Recipe, events: Vec<Vec<bleeg.Note>>, bad: Vec<(f64, f64)>, broken: Vec<u32>) -> Option<bleeg.Cut> needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let r = file.r.clone()
+    // What is broken shows no eyes either, and is made up afterwards from electrodes without them.
+    let good: Vec<u32> = [t.plus for t in all.traces if t.minus == bleeg.NOTHING && !broken.contains(t.plus)]
+    if good.len() == 0 || good.len() + all.traces.filter({ t => broken.contains(t.plus) }).len() < all.traces.len() { fail Wrong { why: "eyes can only be taken out of single channels, not of differences" } }
+    // Electrodes outside the chosen ones can be the reference or help to make up a broken one.
+    for c in 0..r.channels.len() {
+        if r.channels[c].kind is .Scalp && !r.channels[c].bad && r.channels[c].count == r.channels[good[0].to_u64()].count && !good.contains(c.to_u32()) && !broken.contains(c.to_u32()) { good.push(c.to_u32()) }
+    }
+    for c in all.refs {
+        if !all.average && !good.contains(c) && !broken.contains(c) { good.push(c) }
+    }
+    if q.eyes == "ica" {
+        // Any reference serves here, and the mean needs no electrode to be good.
+        let heads = good.filter { c => r.channels[c.to_u64()].kind is .Scalp }
+        let set = bleeg.Montage { traces: [bleeg.Trace { plus: c } for c in heads], average: heads.len() > 1, refs: broken.clone() }
+        if heads.len() < 2 { fail Wrong { why: "ica needs electrodes on the head; try eyes regression" } }
+        let a = taken_apart(m.path, file, set, Options { look: bleeg.Look { low: 1.0 }, eog: q.o.eog.clone(), seed: q.o.seed })?
+        if a.eyes.labels.len() == 0 { fail Wrong { why: "no channel shows the eyes; name one in the recipe with eog" } }
+        let gone = a.eyes.how.found.clone()
+        m.eyes = "${gone.len()} of ${a.f.components} components${if a.f.settled { "" } else { ", not settled" }}"
+        if gone.len() == 0 { return .None }
+        return .Some(a.f.cut(set, gone) catch { e => fail wrong(e) })
+    }
+    let (eyes, brain): (Vec<bleeg.Trace>, bool) = named(r, bleeg.plain(good), q.o.eog, false)?
+    if eyes.len() == 0 || brain && q.o.eog.len() == 0 { fail Wrong { why: "regression needs channels that show the eyes, and no name says EOG; name them in the recipe, such as: eog VEOG, HEOG" } }
+    for t in eyes {
+        for c in [t.plus, t.minus] {
+            if broken.contains(c) { tell("  ${r.channels[c.to_u64()].label} looks broken, but eog names it, so the eyes may not be gone") }
+        }
+    }
+    let set = bleeg.plain(good)
+    for t in eyes { set.traces.push(t) }
+    let o = q.o.clone()
+    o.reject = 0.0
+    let g = bleeg.no_gaze(good.len(), eyes.len())
+    for list in events {
+        if list.len() == 0 { continue }
+        let c = cut(m.path, r, set, o, list, bad, .Data)?
+        g.add(c.data, c.shape.size) catch { e => fail wrong(e) }
+    }
+    m.eyes = "regression on ${std.text.join([r.trace_name(t) for t in eyes], " and ")}"
+    .Some(g.cut(good, eyes) catch { _ => fail Wrong { why: "the channels of the eyes show nothing, or the same twice" } })
+}
+
+/// Clean and average one person. Their averages go into a table of their own, as `average` writes it.
+priv fn attend(mut m: Member, q: Recipe, to: str) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let file = settled(m.path)?
+    let r = file.r.clone()
+    let notes = annotations(m.path, file, "")?
+    let asked: Vec<str> = []
+    let events: Vec<Vec<bleeg.Note>> = []
+    for c in q.conditions {
+        let a = bleeg.answered(notes, c, q.answer_from, q.answer_to)
+        events.push([bleeg.Note { at: notes[i].at, lasts: notes[i].lasts, text: notes[i].text.clone() } for i in a.chosen])
+        m.missed.push(a.missed)
+        m.speed.push(a.after.fold(0.0, { sum, x => sum + x }) / a.after.len().to_f64())
+        for t in c.events { asked.push(t.clone()) }
+    }
+    if events.all({ l => l.len() == 0 }) { fail Wrong { why: "none of the events of the recipe is there; see what is with: bleeg notes ${m.path}" } }
+    for k in 0..events.len() {
+        // So few can't become more, and the eyes would have to be learned from almost nothing.
+        if events[k].len() < q.least { fail Wrong { why: "only ${events[k].len()} ${if events[k].len() == 1 { "trial" } else { "trials" }} of ${q.conditions[k].name}${if m.missed[k] > 0 { ", and ${m.missed[k]} without a right answer" } else { "" }}" } }
+    }
+    let bad = bleeg.bad_spans(notes, asked)
+    let set = montage(r, q.o, true, false)?
+    let broken = broken_of(m, file, q)?
+    m.broken = [r.channels[c.to_u64()].label.clone() for c in broken]
+    if q.eyes.len() > 0 { set.cut = eyes_of(mut m, file, set, q, events, bad, broken)? }
+    if broken.len() > 0 { set.patch = .Some(r.mend(broken) catch { e => fail wrong(e) }) }
+    let table = std.bytes.Bytes.new()
+    table.push_str("event,${heading(r, set, q.o.look)}")
+    for k in 0..q.conditions.len() {
+        let c = cut(m.path, r, set, q.o, events[k], bad, .Mean)?
+        tally("  ${q.conditions[k].name}", c, q.o)
+        m.kept.push(c.kept.len())
+        m.dropped.push(c.dropped.len())
+        m.means.push(c.mean.mean.clone())
+        if m.times.len() == 0 { m.times = [seconds_of(c.shape, i, c.rate) for i in 0..c.shape.size] }
+        if c.mean.count > 0 { moments(c, "${cell(q.conditions[k].name)},", mut table) }
+    }
+    m.names = [if t.minus == bleeg.NOTHING { bleeg.short_name(r.trace_name(t)) } else { r.trace_name(t) } for t in set.traces]
+    m.unit = r.channels[set.traces[0].plus.to_u64()].unit.clone()
+    save(to, std.bytes.Bytes.into_vec(move table))?
+    for k in 0..q.conditions.len() {
+        if m.kept[k] < q.least && m.out.len() == 0 { m.out = "only ${m.kept[k]} ${if m.kept[k] == 1 { "trial" } else { "trials" }} of ${q.conditions[k].name}" }
+    }
+}
+
+/// What the study is measured on: a region or a channel, and where its channels stand in `names`.
+struct Row {
+    name: str
+    which: Vec<u64>
+}
+
+/// What came out of everybody: the tables and the numbers that the page shows.
+struct Outcome {
+    people: Vec<Member>
+    /// Channels that all have, and for each person, condition, channel and moment the mean.
+    names: Vec<str>
+    times: Vec<f64>
+    data: Vec<f64>
+    rows: Vec<Row>
+}
+
+/// One person's line of a row.
+fn Outcome.line(u: Outcome, person: u64, condition: u64, conditions: u64, row: Row) -> Vec<f64> {
+    let n = u.times.len()
+    let wide = u.names.len() * n
+    let out: Vec<f64> = Vec.filled(n, 0.0)
+    for c in row.which {
+        let at = (person * conditions + condition) * wide + c * n
+        for i in 0..n { out[i] += u.data[at + i] / row.which.len().to_f64() }
+    }
+    out
+}
+
+priv fn same_name(a: str, b: str) -> bool { std.text.eq_ignore_ascii_case(a, b) }
+
+priv fn in_all(list: Vec<Member>, name: str) -> bool { list.all { m => m.names.any { x => same_name(x, name) } } }
+
+/// Bring everybody who stays in to the same channels.
+priv fn together(all: Vec<Member>, q: Recipe) -> Outcome needs { std.sys.Stdio } fails { Wrong } {
+    let inside = all.filter { m => m.out.len() == 0 }
+    if inside.len() < 2 { fail Wrong { why: "a test over people needs two or more, and ${if inside.len() == 0 { "nobody is" } else { "only ${inside[0].who} is" }} left" } }
+    let names: Vec<str> = [n.clone() for n in inside[0].names if in_all(inside, n)]
+    if names.len() == 0 { fail Wrong { why: "these people have no channel in common" } }
+    let most: u64 = 0
+    for m in inside { most = std.num.max(most, m.names.len()) }
+    if most > names.len() { tell("${names.len()} channels are there for everybody; the others are left out") }
+    let out = Outcome { people: [], names: names.clone(), times: inside[0].times.clone(), data: [], rows: [] }
+    let n = out.times.len()
+    for m in inside {
+        for k in 0..q.conditions.len() {
+            for name in names {
+                let c = m.names.find_index { x => same_name(x, name) } ?? 0
+                for v in m.means[k][c * n..(c + 1) * n] { out.data.push(v) }
+            }
+        }
+        out.people.push(m.clone())
+    }
+    for (name, list) in q.regions {
+        let which: Vec<u64> = []
+        for e in list {
+            let .Some(c) = names.find_index { x => same_name(x, e) } else { fail Wrong { why: "the region $name has $e, which not everybody has; these do: ${std.text.join(names, ", ")}" } }
+            if !which.contains(c) { which.push(c) }
+        }
+        out.rows.push(Row { name: name.clone(), which: which })
+    }
+    if q.regions.len() == 0 {
+        for c in 0..names.len() { out.rows.push(Row { name: names[c].clone(), which: [c] }) }
+    }
+    out
+}
+
+/// How the conditions compare in one row and window.
+struct Verdict {
+    row: str
+    window: u64
+    /// The mean of each condition over people.
+    means: Vec<f64>
+    /// With one condition or two; nothing else is known of more.
+    difference: f64 = std.f64.NAN
+    low: f64 = std.f64.NAN
+    high: f64 = std.f64.NAN
+    d: f64 = std.f64.NAN
+    /// t or F.
+    score: f64
+    df: f64
+    df_error: f64 = std.f64.NAN
+    p: f64
+}
+
+/// Persons × rows × windows for each condition.
+priv fn window_values(u: Outcome, q: Recipe) -> Vec<Vec<f64>> fails { Wrong } {
+    let spans: Vec<(f64, f64)> = [(w.from, w.to) for w in q.windows]
+    let out: Vec<Vec<f64>> = [[] for _ in q.conditions]
+    for p in 0..u.people.len() {
+        for k in 0..q.conditions.len() {
+            for row in u.rows {
+                for v in over(u.line(p, k, q.conditions.len(), row), u.times, spans, u.times.len())? { out[k].push(v) }
+            }
+        }
+    }
+    out
+}
+
+priv fn verdicts(u: Outcome, q: Recipe, x: Vec<Vec<f64>>) -> Vec<Verdict> fails { Wrong } {
+    let size = u.rows.len() * q.windows.len()
+    let n = u.people.len()
+    let out: Vec<Verdict> = []
+    for i in 0..size {
+        let means: Vec<f64> = []
+        for one in x {
+            let sum = 0.0
+            for p in 0..n { sum += one[p * size + i] / n.to_f64() }
+            means.push(sum)
+        }
+        out.push(Verdict { row: u.rows[i / q.windows.len()].name.clone(), window: i % q.windows.len(), means: means, score: std.f64.NAN, df: 0.0, p: std.f64.NAN })
+    }
+    if x.len() > 2 {
+        let data: Vec<f64> = []
+        for p in 0..n {
+            for one in x {
+                for v in one[p * size..(p + 1) * size] { data.push(v) }
+            }
+        }
+        let a = bleeg.anova(data, size, bleeg.Subjects { groups: [n], first: x.len() }, bleeg.Factors { first: true }) catch { e => fail wrong(e) }
+        for i in 0..size {
+            out[i].score = a.f[i]
+            out[i].df = a.df * a.epsilon[i]
+            out[i].df_error = a.df_error * a.epsilon[i]
+            out[i].p = a.p_corrected[i]
+        }
+        return out
+    }
+    let second: Vec<f64> = if x.len() == 2 { x[1].clone() } else { [] }
+    let how = if x.len() == 2 { bleeg.Design.Paired } else { bleeg.Design.One }
+    let e = bleeg.effects(x[0], second, size, how, 0.95) catch { e => fail wrong(e) }
+    let t = bleeg.t_test(x[0], second, size, how) catch { e => fail wrong(e) }
+    for i in 0..size {
+        out[i].difference = e.difference[i]
+        out[i].low = e.low[i]
+        out[i].high = e.high[i]
+        out[i].d = e.d[i]
+        out[i].score = t.t[i]
+        out[i].df = t.df[i]
+        out[i].p = t.p[i]
+    }
+    out
+}
+
+/// A number for a table, which stays empty where there is none.
+priv fn given(v: f64) -> str { if v.is_finite() { "$v" } else { "" } }
+
+priv fn results_table(v: Vec<Verdict>, u: Outcome, q: Recipe) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let many = q.conditions.len() > 2
+    out.push_str("where,window,from,to,people")
+    for c in q.conditions { out.push_str(",${cell(c.name)}") }
+    out.push_str(if many { ",F,df,df_error,p\n" } else { ",difference,low,high,d,t,df,p\n" })
+    for r in v {
+        let w = q.windows[r.window].clone()
+        out.push_str("${cell(r.row)},${cell(w.name)},${w.from},${w.to},${u.people.len()}")
+        for m in r.means { out.push_str(",$m") }
+        let numbers: Vec<f64> = if many { [r.score, r.df, r.df_error, r.p] } else { [r.difference, r.low, r.high, r.d, r.score, r.df, r.p] }
+        for x in numbers { out.push_str(",${given(x)}") }
+        out.push_str("\n")
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// A row for every person, condition, region and window, as R and SPSS like it.
+priv fn measures_table(u: Outcome, q: Recipe, x: Vec<Vec<f64>>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let size = u.rows.len() * q.windows.len()
+    let peaks = q.windows.any { w => w.peak != 0 }
+    out.push_str("person,condition,where,window,trials,mean${if peaks { ",peak,peak_seconds" } else { "" }}\n")
+    for p in 0..u.people.len() {
+        for k in 0..q.conditions.len() {
+            for l in 0..u.rows.len() {
+                let y = u.line(p, k, q.conditions.len(), u.rows[l])
+                for w in 0..q.windows.len() {
+                    let a = q.windows[w].clone()
+                    out.push_str("${cell(u.people[p].who)},${cell(q.conditions[k].name)},${cell(u.rows[l].name)},${cell(a.name)},${u.people[p].kept[k]},${x[k][p * size + l * q.windows.len() + w]}")
+                    if peaks {
+                        let from: u64 = 0
+                        while u.times[from] < a.from - 0.000001 { from += 1 }
+                        let to = u.times.len()
+                        while u.times[to - 1] > a.to + 0.000001 { to -= 1 }
+                        let top: Option<u64> = if a.peak == 0 { .None } else { bleeg.peak_in(y, from, to, a.peak < 0) }
+                        out.push_str(if top is .Some(i) { ",${y[i]},${u.times[i]}" } else { ",," })
+                    }
+                    out.push_str("\n")
+                }
+            }
+        }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn people_table(all: Vec<Member>, q: Recipe) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let answers = q.conditions.any { c => c.right.len() > 0 }
+    out.push_str("person,left out because,made up electrodes,eyes")
+    for c in q.conditions {
+        let heads: Vec<str> = if answers { ["kept", "dropped", "no right answer", "seconds to the answer"] } else { ["kept", "dropped"] }
+        for what in heads { out.push_str(",${cell("${c.name}: $what")}") }
+    }
+    out.push_str("\n")
+    for m in all {
+        out.push_str("${cell(m.who)},${cell(m.out)},${cell(std.text.join(m.broken, " "))},${cell(m.eyes)}")
+        for k in 0..q.conditions.len() {
+            out.push_str(if k < m.kept.len() { ",${m.kept[k]},${m.dropped[k]}" } else { ",," })
+            if answers { out.push_str(if q.conditions[k].right.len() > 0 && k < m.missed.len() { ",${m.missed[k]},${given(m.speed[k])}" } else { ",," }) }
+        }
+        out.push_str("\n")
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// The clusters over all channels and moments, as `group --clusters` finds them.
+priv fn searched(u: Outcome, q: Recipe) -> Vec<u8> needs { std.sys.Stdio } fails { Wrong } {
+    let wide = u.names.len() * u.times.len()
+    let n = u.people.len()
+    let data: Vec<f64> = []
+    for k in 0..q.conditions.len() {
+        for p in 0..n {
+            let at = (p * q.conditions.len() + k) * wide
+            for v in u.data[at..at + wide] { data.push(v) }
+        }
+    }
+    let two = q.conditions.len() == 2
+    clusters_table(data, if two { [n, n] } else { [n] }, if two { .Paired } else { .One }, "people", u.names, u.times, bleeg.neighbours(u.names), q.o)?
+}
+
+/// study RECIPE OUT FILE FILE ... or folders with recordings
+fn study(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    if a.len() < 4 || a.any({ x => x.starts_with("--") }) { fail Wrong { why: "study needs a recipe, a folder for the results, and the recordings or a folder that holds them: bleeg study RECIPE OUT FILE FILE ..." } }
+    if length(a[1])? > 1000000 { fail Wrong { why: "this is too long for a recipe" } }
+    let text = std.sys.Fs.read_text(a[1]) catch { _ => fail Wrong { why: "could not read this recipe" } }
+    let q = recipe(text)?
+    let files: Vec<str> = []
+    for p in a[3..a.len()] {
+        let low = std.text.ascii_lower_str(p)
+        let whole = low.ends_with(".ds") || low.ends_with(".ds/") || low.ends_with(".mff") || low.ends_with(".mff/")
+        let dir = (try { std.sys.Fs.stat(std.sys.Fs.resolve(p)?)? }) is .Ok(s) && s.kind is .Dir
+        if dir && !whole {
+            let before = files.len()
+            recordings(p, 0, mut files)?
+            if files.len() == before { fail Wrong { why: "there is no recording in $p" } }
+        } else { files.push(p.clone()) }
+    }
+    let all: Vec<Member> = [Member { who: person_of(p), path: p.clone() } for p in files]
+    for i in 0..all.len() {
+        for k in 0..i {
+            if all[k].who == all[i].who { fail Wrong { why: "${all[k].path} and ${all[i].path} both seem to be of ${all[i].who}; a study takes one recording of each person, with different names" } }
+        }
+    }
+    for who in q.skip {
+        if !all.any({ m => m.who == who }) { fail Wrong { why: "the recipe skips $who, but there are only ${std.text.join([m.who.clone() for m in all], ", ")}" } }
+    }
+    for (who, _) in q.broken {
+        if !all.any({ m => m.who == who }) { fail Wrong { why: "the recipe names bad electrodes of $who, but there are only ${std.text.join([m.who.clone() for m in all], ", ")}" } }
+    }
+    let to = if a[2].len() > 1 && a[2].ends_with("/") { a[2][0..a[2].len() - 1].clone() } else { a[2].clone() }
+    // Somebody who forgets the name of the result would get files among their recordings.
+    if std.sys.Fs.exists(to) catch { _ => false } {
+        let there = std.sys.Fs.list(to) catch { _ => fail Wrong { why: "$to is there and is no folder" } }
+        if there.len() > 0 && !there.any({ e => e.name == "study.html" || e.name == "people.csv" }) { fail Wrong { why: "the folder $to holds something else; name a new one for the results" } }
+        // What an earlier run found out about somebody must not stand beside new results.
+        for name in ["study.html", "results.csv", "measures.csv", "clusters.csv", "people.csv"] {
+            if there.any({ e => e.name == name }) { std.sys.Fs.remove("$to/$name") catch { _ => fail Wrong { why: "could not replace $to/$name" } } }
+        }
+        for e in std.sys.Fs.list("$to/people") catch { _ => [] } {
+            if e.name.ends_with(".csv") { std.sys.Fs.remove("$to/people/${e.name}") catch { _ => fail Wrong { why: "could not replace $to/people/${e.name}" } } }
+        }
+    }
+    std.sys.Fs.make_dir_all("$to/people") catch { _ => fail Wrong { why: "could not make the folder $to" } }
+
+    let first: Option<u64> = .None
+    for i in 0..all.len() {
+        tell("${all[i].who} (${i + 1} of ${all.len()})")
+        if q.skip.contains(all[i].who) {
+            all[i].out = "skipped, as the recipe says"
+            continue
+        }
+        // One recording that can't be used must not cost the others.
+        let m = all[i].clone()
+        attend(mut m, q, "$to/people/${m.who}.csv") catch { e => { m.out = e.why.clone() } }
+        if first is .Some(f) {
+            if m.out.len() == 0 && (m.times.len() != all[f].times.len() || apart(m.times, all[f].times)) { m.out = "another sample rate than ${all[f].who}" }
+            if m.out.len() == 0 && m.unit != all[f].unit { m.out = "another unit than ${all[f].who}" }
+        } else if m.out.len() == 0 { first = .Some(i) }
+        if m.out.len() > 0 { tell("  left out: ${m.out}") }
+        all[i] = move m
+    }
+    save("$to/people.csv", people_table(all, q))?
+    let u = together(all, q)?
+    let x = window_values(u, q)?
+    let v = verdicts(u, q, x)?
+    save("$to/results.csv", results_table(v, u, q))?
+    save("$to/measures.csv", measures_table(u, q, x))?
+    let clusters: Vec<u8> = []
+    if q.clusters {
+        clusters = searched(u, q)?
+        save("$to/clusters.csv", clusters.clone())?
+    }
+    save("$to/study.html", std.bytes.of_str(page_of(all, u, q, v, std.text.from_utf8_slice(clusters) ?? "", text)?))?
+    tell("${u.people.len()} of ${all.len()} people are in the test. Open $to/study.html")
+}

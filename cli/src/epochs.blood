@@ -155,6 +155,23 @@ fn events_in(path: str, file: Opened, o: Options) -> (Vec<bleeg.Note>, Vec<str>,
     (list, texts, bad)
 }
 
+fn heading(r: bleeg.Recording, m: bleeg.Montage, look: bleeg.Look) -> str { "seconds${names(r, m, look, "")}${names(r, m, look, " error")}\n" }
+
+/// A row for every moment of a mean, each after `before`.
+fn moments(c: Cut, before: str, mut out: std.bytes.Bytes) {
+    let error = c.mean.error()
+    let lines = error.len() / c.shape.size
+    for i in 0..c.shape.size {
+        out.push_str("$before${seconds_of(c.shape, i, c.rate)}")
+        for l in 0..lines { out.push_str(",${c.mean.mean[l * c.shape.size + i]}") }
+        for l in 0..lines {
+            // One epoch has no standard error, and an empty field says so.
+            out.push_str(if c.mean.count > 1 { ",${error[l * c.shape.size + i]}" } else { "," })
+        }
+        out.push_str("\n")
+    }
+}
+
 /// One mean per text of --events: a row per moment, the means of all channels and then their standard errors.
 fn average_table(path: str, file: Opened, m: bleeg.Montage, o: Options) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
     let r = file.r.clone()
@@ -164,24 +181,14 @@ fn average_table(path: str, file: Opened, m: bleeg.Montage, o: Options) -> Vec<u
         texts = Vec.filled(1, o.events.clone())
     }
     let out = std.bytes.Bytes.new()
-    out.push_str("${if texts.len() > 1 { "event," } else { "" }}seconds${names(r, m, o.look, "")}${names(r, m, o.look, " error")}\n")
+    out.push_str("${if texts.len() > 1 { "event," } else { "" }}${heading(r, m, o.look)}")
     let any = false
     for t in texts {
         let c = cut(path, r, m, o, if o.together { notes.clone() } else { notes.filter { n => n.text == t } }, bad, .Mean)?
         tally(t, c, o)
         if c.mean.count == 0 { continue }
         any = true
-        let error = c.mean.error()
-        for i in 0..c.shape.size {
-            if texts.len() > 1 { out.push_str("${cell(t)},") }
-            out.push_str("${seconds_of(c.shape, i, c.rate)}")
-            for l in 0..m.traces.len() { out.push_str(",${c.mean.mean[l * c.shape.size + i]}") }
-            for l in 0..m.traces.len() {
-                // One epoch has no standard error, and an empty field says so.
-                out.push_str(if c.mean.count > 1 { ",${error[l * c.shape.size + i]}" } else { "," })
-            }
-            out.push_str("\n")
-        }
+        moments(c, if texts.len() > 1 { "${cell(t)}," } else { "" }, mut out)
     }
     if !any { fail Wrong { why: "no epoch was left" } }
     std.bytes.Bytes.into_vec(move out)

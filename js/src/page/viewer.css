@@ -33,11 +33,16 @@ canvas { display: block; }
 aside { width: 230px; border-left: 1px solid var(--line); background: var(--side); display: flex; flex-direction: column; min-height: 0; }
 aside section { display: flex; flex-direction: column; min-height: 0; flex: 1 1 50%; padding: 10px 0 0 14px; }
 aside section + section { border-top: 1px solid var(--line); }
-h2 { font: 700 12px/1.5 var(--mono); margin: 0 0 8px; display: flex; justify-content: space-between; align-items: center; padding-right: 14px; }
-h2 span { background: var(--blood); color: var(--on); border-radius: 2px; padding: 1px 7px; }
+h2 { font: 700 12px/1.5 var(--mono); margin: 0 0 8px; display: flex; flex-wrap: wrap; gap: 4px; justify-content: space-between; align-items: center; padding-right: 14px; }
+h2 span { margin-right: auto; background: var(--blood); color: var(--on); border-radius: 2px; padding: 1px 7px; }
 h2 button { font: 12px/1.4 system-ui, sans-serif; min-height: 26px; padding: 2px 8px; }
 .list { overflow-y: auto; min-height: 0; padding: 0 14px 10px 0; }
 #marks button { display: flex; gap: 8px; width: 100%; text-align: left; border: 0; background: none; padding: 4px; min-height: 28px; border-radius: 4px; overflow-wrap: anywhere; }
+.mark { display: flex; }
+#marks .mark button + button { width: auto; flex: none; color: var(--soft); padding: 4px 8px; }
+#mark[aria-pressed=true] { background: var(--blood); color: var(--on); border-color: var(--blood); }
+.marking { cursor: crosshair; touch-action: none; }
+#pull { position: absolute; top: 0; background: var(--mark); opacity: .2; pointer-events: none; }
 #marks button:hover { background: var(--paper); }
 #marks time { color: var(--soft); font: 12px/1.65 var(--mono); flex: none; }
 #channels label { display: flex; gap: 8px; padding: 3px 4px; align-items: baseline; }

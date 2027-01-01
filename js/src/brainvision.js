@@ -10,6 +10,17 @@ const lost = message => new EegError('missing-file', message);
 
 /** The recording among the files, and the table with its events if that was given too. */
 async function gather(engine, source) {
+  const all = [source].flat(), marks = all.filter(isMarks), signals = all.filter(s => !isMarks(s));
+  if (!marks.length || !signals.length) return gatherTable(engine, source);
+  // Of a recording that is a folder, such as an EGI one, nobody knows the name here.
+  const own = marks.find(m => signals.some(s => marksOf(s.name).toLowerCase() === m.name.toLowerCase())) ?? (signals.some(s => s.name === 'signal1.bin') ? marks[0] : undefined);
+  return { ...await gatherTable(engine, signals), marks: { name: (own ?? marks[0]).name, blob: own } };
+}
+/** What somebody marked as bad in the viewer stands in a table that is named after the recording. */
+const isMarks = s => /_bad\.tsv$/i.test(s.name ?? '');
+const marksOf = (name = 'recording') => `${name.replace(/(?<=.)\.[^.]*$/, '')}_bad.tsv`;
+
+async function gatherTable(engine, source) {
   const tables = [source].flat().filter(s => /_events\.tsv$/i.test(s.name ?? '')), rest = [source].flat().filter(s => !tables.includes(s));
   if (!tables.length || !rest.length) return gatherSignals(engine, source);
   const wanted = new Set(rest.map(s => engine.text('eeg_events_name', new TextEncoder().encode(s.name ?? '')).toLowerCase()));

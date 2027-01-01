@@ -1,0 +1,91 @@
+namespace bleeg
+
+// Eye movements taken out by regression, after Gratton, Coles and Donchin (1983): how much of what the electrodes at the eyes
+// show reaches each electrode on the head. Each event's mean is taken away first, so that a response of the brain that
+// both see isn't mistaken for the eyes. Blinks and movements share their factors here, which the original keeps apart.
+
+/// Sums over epochs from which the factors follow.
+pub struct Gaze {
+    pub eyes: u64
+    pub lines: u64
+    /// Products of the eyes with each other, eyes × eyes, and with the lines, lines × eyes.
+    square: Vec<f64>
+    cross: Vec<f64>
+}
+
+pub fn no_gaze(lines: u64, eyes: u64) -> Gaze { Gaze { eyes: eyes, lines: lines, square: Vec.filled(eyes * eyes, 0.0), cross: Vec.filled(lines * eyes, 0.0) } }
+
+/// Take in the epochs around one event: epochs × lines × samples, the eyes after all other lines.
+pub fn Gaze.add(mut g: Gaze, data: [f64], size: u64) fails { Bad } {
+    let all = g.lines + g.eyes
+    if size == 0 || g.eyes == 0 || data.len() % (all * size) != 0 { fail .BadShape }
+    let count = data.len() / (all * size)
+    // With one epoch nothing is left without the mean.
+    if count < 2 { return }
+    let mean: Vec<f64> = Vec.filled(all * size, 0.0)
+    for e in 0..count {
+        for i in 0..all * size { mean[i] += data[e * all * size + i] / count.to_f64() }
+    }
+    let x: Vec<f64> = Vec.filled(all * size, 0.0)
+    for e in 0..count {
+        for l in 0..all {
+            let middle = 0.0
+            for i in l * size..(l + 1) * size {
+                x[i] = data[e * all * size + i] - mean[i]
+                middle += x[i] / size.to_f64()
+            }
+            for i in l * size..(l + 1) * size { x[i] -= middle }
+        }
+        for q in 0..g.eyes {
+            let eye = x[(g.lines + q) * size..(g.lines + q + 1) * size]
+            for p in 0..g.eyes { g.square[q * g.eyes + p] += dot(eye, x[(g.lines + p) * size..(g.lines + p + 1) * size]) }
+            for l in 0..g.lines { g.cross[l * g.eyes + q] += dot(eye, x[l * size..(l + 1) * size]) }
+        }
+    }
+}
+
+/// What share of each eye channel stands in each line: lines × eyes.
+pub fn Gaze.shares(g: Gaze) -> Vec<f64> fails { Bad } {
+    let n = g.eyes
+    let a = g.square.clone()
+    let b = g.cross.clone()
+    let most = 0.0
+    for q in 0..n { most = std.f64.max(most, a[q * n + q]) }
+    if !(most > 0.0) || !most.is_finite() { fail .Flat }
+    // The matrix is symmetric, so elimination without exchanging rows is safe as long as every step keeps something.
+    for q in 0..n {
+        let d = a[q * n + q]
+        if !(d > 1e-10 * most) { fail .Flat }
+        for p in 0..n {
+            if p == q { continue }
+            let f = a[p * n + q] / d
+            for k in 0..n { a[p * n + k] -= f * a[q * n + k] }
+            for l in 0..g.lines { b[l * n + p] -= f * b[l * n + q] }
+        }
+    }
+    for l in 0..g.lines {
+        for q in 0..n { b[l * n + q] /= a[q * n + q] }
+    }
+    b
+}
+
+/// The same as something to take out of the channels. `who` are the lines, and `eyes` the channels or differences that show the eyes.
+pub fn Gaze.cut(g: Gaze, who: Vec<u32>, eyes: Vec<Trace>) -> Cut fails { Bad } {
+    if who.len() != g.lines || eyes.len() != g.eyes { fail .BadShape }
+    let shares = g.shares()?
+    let all = who.clone()
+    for e in eyes {
+        for c in [e.plus, e.minus] {
+            if c != NOTHING && !all.contains(c) { all.push(c) }
+        }
+    }
+    let out = Cut { channels: all.clone(), mean: Vec.filled(all.len(), 0.0), unmixing: [], mixing: [] }
+    for e in eyes {
+        for c in all { out.unmixing.push(if c == e.plus { 1.0 } else if c == e.minus { -1.0 } else { 0.0 }) }
+    }
+    for i in 0..all.len() {
+        // The eye channels themselves stay as they are.
+        for q in 0..g.eyes { out.mixing.push(if i < g.lines { shares[i * g.eyes + q] } else { 0.0 }) }
+    }
+    out
+}

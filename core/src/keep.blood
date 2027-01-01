@@ -133,9 +133,12 @@ pub fn Patch.fill(p: Patch, channels: Vec<u32>, mut x: Vec<Vec<f64>>) fails { Ba
         place.push(i)
     }
     for k in 0..p.channels.len() {
-        let y: Vec<f64> = Vec.filled(x[0].len(), 0.0)
+        if !channels.contains(p.channels[k]) { continue }
+        // The others may have another rate than the first line.
+        let y: Vec<f64> = Vec.filled(if n > 0 { x[place[0]].len() } else { 0 }, 0.0)
         for i in 0..n {
             let s = p.shares[k * n + i]
+            if x[place[i]].len() != y.len() { fail .MixedRates }
             for t in 0..y.len() { y[t] += s * x[place[i]][t] }
         }
         for i in 0..channels.len() {

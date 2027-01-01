@@ -1,0 +1,187 @@
+namespace bleeg_cli
+
+// The page of a study: what was done, what came out, and everybody's trials.
+
+priv fn safe(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;") }
+
+/// Two or three figures, as in a paper.
+priv fn short(v: f64) -> str {
+    if !v.is_finite() { return "" }
+    let by = if v.abs() >= 100.0 { 1.0 } else if v.abs() >= 10.0 { 10.0 } else { 100.0 }
+    let n = (v * by).round() / by
+    "${if n == 0.0 { 0.0 } else { n }}"
+}
+
+priv fn chance(p: f64) -> str { if !p.is_finite() { "" } else if p < 0.001 { "&lt; 0.001" } else { "${(p * 1000.0).round() / 1000.0}" } }
+
+priv fn ms(t: f64) -> str { "${(t * 1000.0).round().to_i64()}" }
+
+/// The mean over people of one line, and half of its 95 % interval.
+priv fn middle(all: Vec<Vec<f64>>) -> (Vec<f64>, Vec<f64>) {
+    let n = all.len().to_f64()
+    let edge = bleeg.t_edge(0.05, n - 1.0)
+    let mean: Vec<f64> = Vec.filled(all[0].len(), 0.0)
+    let half: Vec<f64> = Vec.filled(all[0].len(), 0.0)
+    for i in 0..mean.len() {
+        for x in all { mean[i] += x[i] / n }
+        for x in all { half[i] += (x[i] - mean[i]) * (x[i] - mean[i]) }
+        half[i] = edge * (half[i] / (n - 1.0) / n).sqrt()
+    }
+    (mean, half)
+}
+
+priv fn gap_name(q: Recipe) -> str { "${q.conditions[0].name} minus ${q.conditions[1].name}" }
+
+/// Rows to draw: all regions, or of single electrodes some along the middle of the head.
+priv fn drawn_rows(u: Outcome, q: Recipe) -> Vec<Row> {
+    if q.regions.len() > 0 || u.rows.len() <= 6 { return u.rows.clone() }
+    let out: Vec<Row> = []
+    for want in ["Fz", "Cz", "Pz", "Oz"] {
+        for r in u.rows {
+            if std.text.eq_ignore_ascii_case(r.name, want) { out.push(r.clone()) }
+        }
+    }
+    if out.len() > 0 { out } else { u.rows[0..4].to_vec() }
+}
+
+const STYLE: str = "body{margin:0 auto;padding:24px 20px 60px;max-width:1180px;font:16px/1.5 system-ui,sans-serif;color:#1b1e23;background:#fff}h1{font-size:28px;margin:0 0 4px}h2{font-size:20px;margin:36px 0 8px}p{max-width:75ch;margin:6px 0}.quiet{color:#5d636d}.row{display:flex;flex-wrap:wrap;gap:16px}figure{margin:0;position:relative;max-width:100%}svg{max-width:100%;height:auto;display:block}.scroll{overflow-x:auto}table{border-collapse:collapse;font-size:14px;font-variant-numeric:tabular-nums}th,td{padding:5px 12px 5px 0;text-align:right;border-bottom:1px solid #e6e6e1;white-space:nowrap}th{color:#5d636d;font-weight:500}th:first-child,td:first-child,.text{text-align:left}td.text{white-space:normal;min-width:90px}.out td{color:#5d636d}pre{background:#f5f5f2;padding:12px 14px;overflow-x:auto;font-size:14px}.hair{position:absolute;width:1px;background:#8a909a;pointer-events:none}.tip{position:absolute;pointer-events:none;background:#fff;border:1px solid #c9cbc6;border-radius:4px;padding:4px 8px;font-size:13px;white-space:nowrap;z-index:1}"
+
+/// Shows the values under the pointer. Without it the page says the same, as everything is in the tables as well.
+const SCRIPT: str = "for (const f of document.querySelectorAll('figure[data-curves]')) {\n  const d = JSON.parse(f.dataset.curves), svg = f.querySelector('svg'), [w, h] = svg.getAttribute('viewBox').split(' ').slice(2).map(Number);\n  const hair = f.appendChild(document.createElement('div')), tip = f.appendChild(document.createElement('div'));\n  hair.className = 'hair'; tip.className = 'tip'; hair.hidden = tip.hidden = true;\n  f.onpointerleave = () => { hair.hidden = tip.hidden = true; };\n  f.onpointermove = e => {\n    const r = svg.getBoundingClientRect(), by = r.width / w, n = d.times.length;\n    const i = Math.round(((e.clientX - r.left) / by - d.left) / (w - d.left - d.right) * (n - 1));\n    if (i < 0 || i >= n) return f.onpointerleave();\n    const x = (d.left + i / (n - 1) * (w - d.left - d.right)) * by;\n    hair.hidden = tip.hidden = false;\n    hair.style.cssText = `left:$${x}px;top:$${d.top * by}px;height:$${(h - d.top - 40) * by}px`;\n    tip.replaceChildren(`$${d.times[i]} ms`, ...d.names.flatMap((name, k) => [document.createElement('br'), `$${name}: $${d.y[k][i]} $${d.unit}`]));\n    tip.style.top = `$${d.top * by}px`;\n    tip.style.left = x + 12 + tip.offsetWidth > r.width ? `$${x - 12 - tip.offsetWidth}px` : `$${x + 12}px`;\n  };\n}"
+
+/// A text inside JSON.
+priv fn quoted(s: str) -> str {
+    let out = s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", " ").replace("\t", " ").replace("\r", " ")
+    "\"$out\""
+}
+
+priv fn curves_of(u: Outcome, q: Recipe, r: Row) -> str fails { Wrong } {
+    let n = q.conditions.len()
+    let all: Vec<bleeg.Curve> = []
+    let lines: Vec<Vec<Vec<f64>>> = [[u.line(p, k, n, r) for p in 0..u.people.len()] for k in 0..n]
+    for k in 0..n {
+        let (mean, half): (Vec<f64>, Vec<f64>) = middle(lines[k])
+        all.push(bleeg.Curve { name: q.conditions[k].name.clone(), y: mean, band: if n == 1 { half } else { [] } })
+    }
+    if n == 2 {
+        let gaps: Vec<Vec<f64>> = [[lines[0][p][i] - lines[1][p][i] for i in 0..u.times.len()] for p in 0..u.people.len()]
+        let (mean, half): (Vec<f64>, Vec<f64>) = middle(gaps)
+        all.push(bleeg.Curve { name: gap_name(q), y: mean, band: half, aside: true })
+    }
+    let unit = u.people[0].unit.clone()
+    let svg = bleeg.curves(r.name, unit, u.times, all, [(w.from, w.to) for w in q.windows]) catch { e => fail wrong(e) }
+    let json = "{\"left\":${bleeg.CURVES_LEFT},\"right\":${bleeg.CURVES_RIGHT},\"top\":${30 + 18 * ((all.len() + 2) / 3)},\"unit\":${quoted(unit)},\"times\":[${std.text.join([ms(t) for t in u.times], ",")}],\"names\":[${std.text.join([quoted(c.name) for c in all], ",")}],\"y\":[${std.text.join(["[${std.text.join([if v.is_finite() { "${(v * 100.0).round() / 100.0}" } else { "0" } for v in c.y], ",")}]" for c in all], ",")}]}"
+    "<figure data-curves=\"${safe(json)}\">$svg</figure>\n"
+}
+
+/// Maps of every window: each condition, and for two their difference. Empty when the channels have no known places.
+priv fn maps_of(u: Outcome, q: Recipe) -> str {
+    let n = q.conditions.len()
+    let wide = u.names.len() * u.times.len()
+    if bleeg.places(u.names).filter({ p => p.is_some() }).len() < 4 { return "" }
+    let out = ""
+    for w in q.windows {
+        let all: Vec<(str, Vec<f64>)> = []
+        for k in 0..n {
+            let v: Vec<f64> = Vec.filled(u.names.len(), 0.0)
+            let many: f64 = 0.0
+            for i in 0..u.times.len() {
+                if u.times[i] < w.from - 0.000001 || u.times[i] > w.to + 0.000001 { continue }
+                many += 1.0
+                for p in 0..u.people.len() {
+                    for c in 0..u.names.len() { v[c] += u.data[(p * n + k) * wide + c * u.times.len() + i] }
+                }
+            }
+            for x in mut v { x /= many * u.people.len().to_f64() }
+            all.push((q.conditions[k].name.clone(), v))
+        }
+        let most = 0.0
+        for (_, v) in all {
+            for x in v { most = std.f64.max(most, x.abs()) }
+        }
+        let gap = 0.0
+        if n == 2 {
+            let d: Vec<f64> = [all[0].1[c] - all[1].1[c] for c in 0..u.names.len()]
+            for x in d { gap = std.f64.max(gap, x.abs()) }
+            all.push((gap_name(q), d))
+        }
+        let row = ""
+        for k in 0..all.len() {
+            let end = if k >= n { gap } else { most }
+            let how = bleeg.Map { title: all[k].0.clone(), unit: u.people[0].unit.clone(), low: 0.0 - end, high: end, size: 260 }
+            let svg = bleeg.topography(all[k].1, u.names, how) catch { _ => return "" }
+            row.push("<figure>$svg</figure>")
+        }
+        out.push("<p>${safe(w.name)}, ${ms(w.from)} to ${ms(w.to)} ms</p><div class=\"row\">$row</div>\n")
+    }
+    out
+}
+
+/// "0.1 to 30 Hz, against the mean of TP9 and TP10, ..." in the order in which it happens.
+priv fn steps(q: Recipe) -> Vec<str> {
+    let out: Vec<str> = []
+    if q.repair { out.push("Electrodes that look broken are made up from the others.") } else if q.broken.len() > 0 { out.push("The electrodes that the recipe calls bad are made up from the others.") }
+    if q.eyes == "ica" { out.push("Components of an independent component analysis that go along with the eyes are taken out.") }
+    if q.eyes == "regression" { out.push("Blinks and eye movements are taken out by regression on the eye channels, after Gratton, Coles and Donchin, with the same factors for both.") }
+    if q.o.reference.len() > 0 { out.push("Reference: ${if q.o.reference == "average" { "the mean of all head electrodes" } else if q.o.reference == "ears" { "both ears or mastoids" } else { q.o.reference.replace("+", " + ") }}.") } else { out.push("Reference: as recorded.") }
+    let f = if q.o.look.low > 0.0 && q.o.look.high > 0.0 { "${bleeg.brief(q.o.look.low)} to ${bleeg.brief(q.o.look.high)} Hz" } else if q.o.look.low > 0.0 { "above ${bleeg.brief(q.o.look.low)} Hz" } else if q.o.look.high > 0.0 { "below ${bleeg.brief(q.o.look.high)} Hz" } else { "" }
+    if f.len() > 0 { out.push("Filters: $f, forwards and backwards.") } else { out.push("No filters for slow or fast activity.") }
+    if q.conditions.any({ c => c.right.len() > 0 }) { out.push("Of conditions with answers, only trials with a right one from ${ms(q.answer_from)} to ${ms(q.answer_to)} ms after the event count.") }
+    out.push("Trials from ${ms(0.0 - q.o.before)} to ${ms(q.o.after)} ms${if q.o.reject > 0.0 { "; dropped when a channel varies by more than ${bleeg.brief(q.o.reject)} µV from peak to peak" } else { "; none is dropped for its size" }}.")
+    out.push("People need ${q.least} trials or more in each condition.")
+    out
+}
+
+fn page_of(all: Vec<Member>, u: Outcome, q: Recipe, v: Vec<Verdict>, clusters: str, text: str) -> str fails { Wrong } {
+    let n = q.conditions.len()
+    let unit = safe(u.people[0].unit)
+    let o = std.bytes.Bytes.with_capacity(1000000)
+    let title = std.text.join([safe(c.name) for c in q.conditions], if n == 2 { " and " } else { ", " })
+    o.push_str("<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>$title</title><style>$STYLE</style></head><body>\n<h1>$title</h1>\n<p class=\"quiet\">${u.people.len()} of ${all.len()} people. Made with bleeg, which is young: check results that matter with another tool.</p>\n")
+    o.push_str("<h2>Means over people</h2>\n<div class=\"row\">")
+    for r in drawn_rows(u, q) { o.push_str(curves_of(u, q, r)?) }
+    o.push_str("</div>\n<p class=\"quiet\">Every person counts the same, however many trials they have. ${if n == 2 { "The grey band is the 95 % interval of the difference, for each moment by itself. " } else if n == 1 { "The band is the 95 % interval, for each moment by itself. " } else { "" }}The windows of the recipe are shaded.</p>\n")
+    o.push_str("<h2>Test</h2>\n<div class=\"scroll\"><table><tr><th>Where</th><th class=\"text\">Window</th>")
+    for c in q.conditions { o.push_str("<th>${safe(c.name)} ($unit)</th>") }
+    o.push_str(if n > 2 { "<th>F</th><th>p</th></tr>\n" } else { "<th>${if n == 2 { "Difference" } else { "Against 0" }} ($unit)</th><th>95 % interval</th><th>d</th><th>t</th><th>p</th></tr>\n" })
+    for r in v {
+        o.push_str("<tr><td>${safe(r.row)}</td><td class=\"text\">${safe(q.windows[r.window].name)}</td>")
+        for m in r.means { o.push_str("<td>${short(m)}</td>") }
+        if n > 2 { o.push_str("<td>F(${short(r.df)}, ${short(r.df_error)}) = ${short(r.score)}</td>") } else { o.push_str("<td>${short(r.difference)}</td><td>${short(r.low)} to ${short(r.high)}</td><td>${short(r.d)}</td><td>t(${short(r.df)}) = ${short(r.score)}</td>") }
+        o.push_str("<td>${chance(r.p)}</td></tr>\n")
+    }
+    o.push_str("</table></div>\n<p class=\"quiet\">${if n > 2 { "An analysis of variance over the conditions, with p after Greenhouse and Geisser. " } else if n == 2 { "A paired t-test; d is the mean difference over the standard deviation of the differences. " } else { "A t-test against 0. " }}${if v.len() > 1 { "p isn't corrected for the ${v.len()} rows. " } else { "" }}It only means what it says when the windows and places were chosen before looking at these data.</p>\n")
+    if clusters.len() > 0 {
+        let t = fields(clusters)
+        let sure = [r.clone() for r in t[1..t.len()] if value_in(r[2]) <= 0.05]
+        o.push_str("<h2>Search over all channels and moments</h2>\n")
+        if sure.len() == 0 { o.push_str("<p>No cluster with p up to 0.05.</p>\n") } else {
+            o.push_str("<div class=\"scroll\"><table><tr><th>From (ms)</th><th>To (ms)</th><th class=\"text\">Direction</th><th>p</th><th class=\"text\">Channels</th></tr>\n")
+            for r in sure { o.push_str("<tr><td>${ms(value_in(r[3]))}</td><td>${ms(value_in(r[4]))}</td><td class=\"text\">${if value_in(r[1]) > 0.0 { if n == 2 { "${safe(q.conditions[0].name)} higher" } else { "above 0" } } else { if n == 2 { "${safe(q.conditions[0].name)} lower" } else { "below 0" } }}</td><td>${chance(value_in(r[2]))}</td><td class=\"text\">${safe(r[5].replace(",", ", "))}</td></tr>\n") }
+            o.push_str("</table></div>\n")
+        }
+        o.push_str("<p class=\"quiet\">A cluster permutation test. Its p says that the conditions differ somewhere, not exactly where or when.</p>\n")
+    }
+    let maps = maps_of(u, q)
+    if maps.len() > 0 { o.push_str("<h2>Maps of the head</h2>\n$maps") }
+    let answers = q.conditions.any { c => c.right.len() > 0 }
+    o.push_str("<h2>People</h2>\n<div class=\"scroll\"><table><tr><th>Person</th>")
+    for c in q.conditions {
+        o.push_str("<th>${safe(c.name)}: trials</th><th>dropped</th>")
+        if c.right.len() > 0 { o.push_str("<th>no right answer</th><th>answer after (ms)</th>") }
+    }
+    o.push_str("<th class=\"text\">Made up</th>${if q.eyes == "ica" { "<th class=\"text\">Eyes</th>" } else { "" }}<th class=\"text\">Left out because</th></tr>\n")
+    for m in all {
+        o.push_str("<tr${if m.out.len() > 0 { " class=\"out\"" } else { "" }}><td>${safe(m.who)}</td>")
+        for k in 0..n {
+            let there = k < m.kept.len()
+            o.push_str(if there { "<td>${m.kept[k]}</td><td>${m.dropped[k]}</td>" } else { "<td></td><td></td>" })
+            if q.conditions[k].right.len() > 0 { o.push_str(if k < m.missed.len() { "<td>${m.missed[k]}</td><td>${if m.speed[k].is_finite() { ms(m.speed[k]) } else { "" }}</td>" } else { "<td></td><td></td>" }) }
+        }
+        o.push_str("<td class=\"text\">${safe(std.text.join(m.broken, ", "))}</td>${if q.eyes == "ica" { "<td class=\"text\">${safe(m.eyes)}</td>" } else { "" }}<td class=\"text\">${safe(m.out)}</td></tr>\n")
+    }
+    o.push_str("</table></div>\n<h2>What was done</h2>\n<ol>")
+    for s in steps(q) { o.push_str("<li>${safe(s)}</li>") }
+    o.push_str("</ol>\n<p>The recipe:</p>\n<pre>${safe(text)}</pre>\n<p class=\"quiet\">Beside this page: results.csv is the test, measures.csv has a row for each person, condition, place and window for R or SPSS, people.csv is the table of people, and the folder people holds everybody's averages.</p>\n<script>$SCRIPT</script>\n</body></html>\n")
+    o.to_str() ?? ""
+}

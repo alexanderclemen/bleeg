@@ -112,6 +112,8 @@ export class Recording {
   readonly trigger?: Channel;
   /** The name of the table (BIDS `events.tsv`) from which the annotations come, if they do. */
   readonly events?: string;
+  /** What the viewer's table of marks (`NAME_bad.tsv`) calls bad, if it was opened too. `notes()` has it as well. */
+  readonly marks: readonly Note[];
   /** Why such a table that was given isn't used. */
   readonly unused?: string;
   readonly channels: readonly Channel[];

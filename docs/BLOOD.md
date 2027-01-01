@@ -17,6 +17,7 @@ each function are the reference.
 | `brainvision.blood` | BrainVision headers and markers: `is_brainvision`, `brainvision_files`, `Recording.markers` |
 | `keep.blood` | any recording as BrainVision: `Kept.header`, `Recording.kept_markers`, `frames` |
 | `follow.blood`, `sound.blood` | how the brain follows what goes on: `follow`, `Follow.page`; the loudness of a WAV file: `sound`, `Sound.loudness` |
+| `answers.blood`, `gaze.blood`, `curves.blood` | for a whole study: trials with a right answer and peaks (`answered`, `peak_in`), eyes taken out by regression (`Gaze`), the picture of means (`curves`) |
 | `marks.blood` | stretches marked as bad: `bad_spans`, `unspoiled`, `spoiled` |
 | `eeglab.blood`, `matlab.blood`, `hdf.blood`, `known.blood` | EEGLAB: `eeglab` finds the samples, channels and events in a MATLAB 5 or 7.3 (HDF5) file and asks for the parts of the file that it needs |
 | `shelf.blood` | Nihon Kohden, Persyst, EGI: `shelved` asks for the parts of the files that it needs and makes a header for `parse` |
@@ -55,6 +56,7 @@ average the powers. Bands are delta 1 to 4, theta 4 to 8, alpha 8 to 13, beta 13
 epochs kept and dropped, and why, appears on the terminal and not in the table.
 
 Annotations come from the file, or else from its trigger channel (BioSemi's Status). A table with a name of the BIDS standard beside the recording (`sub-01_task-x_events.tsv` for `sub-01_task-x_eeg.bdf`) goes before both.
+What somebody [marked as bad by eye](STUDY.md#marking-trials-by-eye) in the viewer, `x_bad.tsv` beside `x.edf`, is added to them.
 `--notes` takes any other table that ends in `.tsv`; with the recording itself it takes the events that are in there.
 
 `--reference ears` finds A1 and A2, M1 and M2, LM and RM, or EARL and EARR.
@@ -83,6 +85,8 @@ bleeg group result.csv maps-*.csv --events A,B --clusters --tfce                
 
 A row holds the mean difference with its 95 % interval, d, g, t and p, and in how many people it is above 0. The p isn't corrected for the number of rows; `--clusters` takes care of
 that, over channels, moments and, for tables of `timefreq`, frequencies. With `--tfce` it needs no threshold: every value counts by how high it and its surroundings stand and how far they reach (threshold-free cluster enhancement), here and in `compare`. Choose the window first here too. [Example](../examples/README.md#a-test-over-people)
+
+`study RECIPE OUT FOLDER` does all of this for a whole study, from the recordings to the test over people: [A whole study in one go](STUDY.md).
 
 `alike OUT TABLE TABLE ... --people 1,1,2,2` tells how alike the patterns over the head are, within one person and between people, such as those of several seizures. It takes tables of
 `bands`, one per recording or stretch of time, and `--against` the tables of a calm time to look at the change:
@@ -295,4 +299,4 @@ pytest python/tests                          # the Python package, after pip ins
 
 The viewer's tests need `playwright-core` and a Chromium, and the outside checks need Python; they say how at the top:
 [`js/test/viewer.test.mjs`](../js/test/viewer.test.mjs), and the `compare_*.py` in
-[`tests`](../tests). `compare_decode.py` sets `decode` against scikit-learn and pyRiemann, `compare_rhythms.py` sets `rhythms` against specparam, `compare_microstates.py` sets `microstates` against pycrostates, `compare_forecast.py` sets `measures`, `foretell` and `score` against the Python package, and `compare_gallery.py` the [worked examples](../examples/gallery/README.md) against MNE. `sleep_nights.py` fetches the nights from which `sleep` learned and those on which it is judged; `build/tools learn` and `build/tools judge` do the rest. `compare_links.py` sets `connect` against MNE-Connectivity and looks for connections where there are none. `compare_events.py` sets the events on trigger channels against MNE. `compare_timefreq.py` sets `timefreq` against MNE's wavelets. `compare_repair.py` sets `repair` against MNE and plants faults in recordings. `compare_marks.py`, `compare_keep.py`, `compare_follow.py`, `compare_tfce.py` and `compare_clinic.py` set bad stretches, copies, `follow`, `--tfce` and the formats of Nihon Kohden, Persyst and EGI against MNE. Whole questions on public recordings, answered by MNE and by bleeg, are in [`demos`](../demos).
+[`tests`](../tests). `compare_decode.py` sets `decode` against scikit-learn and pyRiemann, `compare_rhythms.py` sets `rhythms` against specparam, `compare_microstates.py` sets `microstates` against pycrostates, `compare_forecast.py` sets `measures`, `foretell` and `score` against the Python package, and `compare_gallery.py` the [worked examples](../examples/gallery/README.md) against MNE. `sleep_nights.py` fetches the nights from which `sleep` learned and those on which it is judged; `build/tools learn` and `build/tools judge` do the rest. `compare_links.py` sets `connect` against MNE-Connectivity and looks for connections where there are none. `compare_study.py` sets `study` against MNE and SciPy on six people of a public study. `compare_events.py` sets the events on trigger channels against MNE. `compare_timefreq.py` sets `timefreq` against MNE's wavelets. `compare_repair.py` sets `repair` against MNE and plants faults in recordings. `compare_marks.py`, `compare_keep.py`, `compare_follow.py`, `compare_tfce.py` and `compare_clinic.py` set bad stretches, copies, `follow`, `--tfce` and the formats of Nihon Kohden, Persyst and EGI against MNE. Whole questions on public recordings, answered by MNE and by bleeg, are in [`demos`](../demos).

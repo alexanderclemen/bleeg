@@ -13,6 +13,7 @@ File only the parts that are needed are read, so long recordings don't have to f
 | `format`, `date`, `time`, `seconds`, `cutShort` | from the header; `cutShort` when the file holds less than it promises |
 | `channels`, `signals` | all channels, and those that aren't annotations: `label`, `unit`, `filters`, `kind`, `rate`, for a contact inside the skull `shaft`, its electrode, `bad` when the file says so, and for MEG `place`. Bad channels only take part when they are named |
 | `missing` | the name of a BrainVision marker file that wasn't given; then there are no annotations and no date |
+| `marks` | what was marked as bad by eye, from `NAME_bad.tsv` of the viewer if that was opened together with the recording; `notes()` has it too |
 | `trigger`, `events`, `unused` | the channel with the event codes; the name of the table from which the annotations come; why a table that was given isn't used |
 | `projections`, `shielded`, `files`, `continues` | of MEG and EEGLAB: patterns of outside noise that the file describes, whether MaxShield distorts the signals, the files that were used, and the next one when it wasn't given |
 | `pauses`, `runs(rate?)`, `elapsed(t)` | where an interrupted recording stood still, its continuous runs, and the seconds that had really passed at a recorded time |

@@ -1,5 +1,5 @@
 import { open, Recording, EegError } from './index.js';
-import { lab, several } from './lab.js';
+import { lab, several, save } from './lab.js';
 
 // <eeg-viewer>: the page around the engine. Blood decides what the lines are; this only loads, paints and listens.
 
@@ -48,6 +48,8 @@ export function canvas(c, w, h) {
 }
 /** A table with the events of a recording. */
 const isTable = f => /_events\.tsv$/i.test(f.name);
+/** What somebody marked as bad by eye stands in a table that is named after the recording: night_bad.tsv for night.edf. */
+export const isMarks = f => /_bad\.tsv$/i.test(f.name ?? '');
 /** The files that were dropped, and for a folder, as CTF recordings are, those directly inside. */
 async function dropped({ items, files }) {
   // Both lists are empty again after the first wait.
@@ -132,6 +134,23 @@ function mount(host, root) {
     if (mine === turn) await show(blob, e.name, e);
   }
 
+  /** Marks that aren't saved would be lost with the recording. */
+  const leave = () => !rec?.unsaved || confirm('The stretches that you marked as bad aren\'t saved. Go on without them?');
+  /** The name for the table of marks, after the recording's own file or folder. */
+  function tableName() {
+    const files = [rec.r.source].flat().filter(f => !isTable(f) && !isMarks(f)), head = files.find(f => /\.(vhdr|res4|set|lay)$/i.test(f.name ?? '')) ?? files.find(f => /\.eeg$/i.test(f.name ?? '')) ?? files[0];
+    return `${(rec.r.files?.[0] ?? head?.name ?? 'recording').replace(/(?<=.)\.[^.]*$/, '')}_bad.tsv`;
+  }
+  const table = () => new File([`onset\tduration\ttrial_type\n${rec.marks.map(n => `${n.at}\t${n.lasts}\t${n.text.replace(/[\t\r\n]/g, ' ')}\n`).join('')}`], tableName());
+  /** Everything that was opened, with the marks as they are now, for analyses that read the files again. */
+  const sources = () => { const all = [rec.r.source].flat(); return rec.marks.length || all.some(isMarks) ? [...all.filter(f => !isMarks(f)), ...rec.marks.length ? [table()] : []] : rec.r.source; };
+  /** Put the marks among the annotations, and show both. */
+  function marked(list) {
+    rec.marks = list.sort((a, b) => a.at - b.at);
+    rec.notes = [...rec.found, ...rec.marks].sort((a, b) => a.at - b.at);
+    marks(); draw();
+  }
+
   async function show(source, name, example) {
     const mine = ++turn;
     say('');
@@ -144,13 +163,13 @@ function mount(host, root) {
       // Of MEG one kind of sensor at first, and all of it: a head map with a hole would mislead.
       const shown = new Set(meg ?? (best.length ? best : r.signals).slice(0, MOST));
       // `without` holds the components that are taken out of everything shown, or nothing.
-      rec = { r, without: undefined, reading: true, total: r.seconds, at: 0, shown, notes: [] };
+      rec = { r, without: undefined, reading: true, total: r.seconds, at: 0, shown, notes: [], found: [], marks: r.marks.map(n => ({ ...n })), unsaved: false };
       cleaned(); $('lab').close();
       const [h, m, s] = r.time.split(/[.:]/).map(Number);
       rec.clock = !example && [h, m, s].every(Number.isFinite) ? h * 3600 + m * 60 + s : null;
       for (const id of ['top', 'view', 'foot']) $(id).hidden = false;
       $('start').hidden = true;
-      const files = [source].flat().filter(f => !isTable(f)), heads = files.filter(f => /\.(vhdr|res4|set)$/i.test(f.name));
+      const files = [source].flat().filter(f => !isTable(f) && !isMarks(f)), heads = files.filter(f => /\.(vhdr|res4|set)$/i.test(f.name));
       $('name').textContent = name || r.files?.[0] || (heads[0] ?? files.find(f => !/\.(eeg|vmrk)$/i.test(f.name)) ?? files[0]).name?.replace(/\.res4$/i, '') || 'Recording';
       const rates = [...new Set(r.signals.map(c => +c.rate.toFixed(2)))];
       $('facts').textContent = `${r.format}, ${r.signals.length} channels, ${rates.length > 3 ? `${Math.min(...rates)} to ${Math.max(...rates)}` : rates.join(' / ')} Hz, ${clock(rec.total)}${r.date && !example ? `, recorded ${r.date} at ${r.time}` : ''}`;
@@ -175,13 +194,13 @@ function mount(host, root) {
       sensitivities(r.signals);
       const noise = r.projections.filter(p => !p.done);
       $('noisebox').hidden = !noise.length; $('noise').value = '1'; $('noise').title = noise.map(p => p.name).join(', ');
-      montages(); channels(); marks(); draw();
+      montages(); channels(); marked(rec.marks);
       host.focus({ preventScroll: true });
       host.dispatchEvent(new CustomEvent('eeg-open', { detail: r }));
       // Annotations can sit anywhere, so the file is read once in the background.
       // A bad file opened meanwhile leaves this one on screen, so only another recording ends the reading.
       const now = rec;
-      await r.notes(all => { if (rec !== now) return false; rec.notes = all; marks(); draw(); bench.heard(); });
+      await r.notes(all => { if (rec !== now) return false; const own = new Set(r.marks.map(n => `${n.at} ${n.text}`)); rec.found = all.filter(n => !own.has(`${n.at} ${n.text}`)); marked(rec.marks); bench.heard(); });
       if (rec === now) { rec.reading = false; bench.heard(); }
       return r;
     } catch (e) {
@@ -195,12 +214,18 @@ function mount(host, root) {
   const events = ({ r, notes }) => r.pauses.length ? [...r.pauses.map(p => ({ at: p.at, lasts: 0, text: pauseText(p.lasts), pause: true })), ...notes].sort((a, b) => a.at - b.at) : notes;
 
   function marks() {
+    $('savemarks').hidden = !rec.unsaved;
     const all = events(rec), box = $('marks'), some = all.slice(0, 2000);
     box.replaceChildren(...some.map(n => {
       const b = document.createElement('button'), t = document.createElement('time'), s = document.createElement('span');
       t.textContent = clock(Math.floor(n.at)); s.textContent = n.text; b.append(t, s);
       b.onclick = () => go(n.at - num('win') / 4);
-      return b;
+      if (!rec.marks.includes(n)) return b;
+      const row = document.createElement('div'), off = document.createElement('button');
+      row.className = 'mark'; off.textContent = '×'; off.title = 'Take this mark away'; off.setAttribute('aria-label', `Take away the mark at ${clock(n.at)}`);
+      off.onclick = () => { rec.unsaved = true; marked(rec.marks.filter(m => m !== n)); };
+      row.append(b, off);
+      return row;
     }));
     if (!some.length || all.length > some.length) {
       const p = document.createElement('div'); p.className = 'none';
@@ -376,13 +401,13 @@ function mount(host, root) {
     $('cleanedsay').textContent = n ? `${several(n, 'component')} removed` : '';
   }
   function remove(without) { rec.without = without; cleaned(); draw(); }
-  const bench = lab(host, root, () => ({ r: rec.r, without: rec.without, ticked: rec.r.signals.filter(c => rec.shown.has(c)), notes: rec.notes, reading: rec.reading, montage: montage(), look: look(), up: num('up'), from: rec.at, to: Math.min(rec.at + num('win'), rec.total) }), remove);
+  const bench = lab(host, root, () => ({ r: rec.r, source: sources(), without: rec.without, ticked: rec.r.signals.filter(c => rec.shown.has(c)), notes: rec.notes, reading: rec.reading, montage: montage(), look: look(), up: num('up'), from: rec.at, to: Math.min(rec.at + num('win'), rec.total) }), remove);
   $('uncleaned').onclick = () => { remove(undefined); $('analyse').focus(); };
   $('analyse').onclick = () => { if (rec) bench.open(); };
   const again = () => $('pick').click();
   $('open').onclick = $('again').onclick = again;
-  $('pick').onchange = e => { const files = [...e.target.files]; e.target.value = ''; if (files.length) show(files); };
-  for (const b of root.querySelectorAll('[data-example]')) b.onclick = () => example(b.dataset.example);
+  $('pick').onchange = e => { const files = [...e.target.files]; e.target.value = ''; if (files.length && leave()) show(files); };
+  for (const b of root.querySelectorAll('[data-example]')) b.onclick = () => leave() && example(b.dataset.example);
   for (const id of ['sens', 'low', 'high', 'notch', 'up', 'montage', 'noise']) $(id).onchange = draw;
   $('win').onchange = () => go(rec.at);
   $('all').onclick = () => { rec.shown = new Set(rec.r.signals); channels(); draw(); };
@@ -405,7 +430,28 @@ function mount(host, root) {
     if (act) { e.preventDefault(); act(); }
   });
 
+  // Marking what is bad: with the button down or Shift held, drag over the traces.
+  let from = null;
+  const marking = e => e.shiftKey || $('mark').getAttribute('aria-pressed') === 'true';
+  $('mark').onclick = () => { const on = $('mark').getAttribute('aria-pressed') !== 'true'; $('mark').setAttribute('aria-pressed', on); $('traces').classList.toggle('marking', on); };
+  const timeAt = e => Math.max(0, Math.min(rec.total, last.from + Math.max(0, Math.min(1, (e.clientX - $('traces').getBoundingClientRect().left - GUTTER) / last.wide)) * last.win));
+  const pull = e => { const x = t => GUTTER + (t - last.from) / last.win * last.wide, [a, b] = [from, timeAt(e)].sort((p, q) => p - q); $('pull').hidden = false; $('pull').style.left = `${x(a)}px`; $('pull').style.width = `${x(b) - x(a)}px`; $('pull').style.height = $('traces').style.height; return [a, b]; };
+  const letGo = () => { from = null; $('pull').hidden = true; };
+  $('traces').onpointerdown = e => { if (e.button || !last || !marking(e)) return; e.preventDefault(); host.focus({ preventScroll: true }); $('traces').setPointerCapture(e.pointerId); from = timeAt(e); $('tip').hidden = true; };
+  $('traces').onpointerup = e => {
+    if (from === null) return;
+    const [a, b] = pull(e).map(t => Math.round(t * 1000) / 1000);
+    letGo();
+    // A click without a pull marks nothing.
+    if (b - a < last.win / last.wide * 3) return;
+    rec.unsaved = true; marked([...rec.marks, { at: a, lasts: Math.round((b - a) * 1000) / 1000, text: 'bad' }]);
+  };
+  $('traces').onpointercancel = letGo;
+  $('savemarks').onclick = () => { const f = table(); save(f.name, f, 'text/tab-separated-values'); rec.unsaved = false; marks(); say(`Put ${f.name} beside the recording, and bleeg leaves out what it marks. To go on marking, open both files together.`); };
+  addEventListener('beforeunload', e => { if (rec?.unsaved && host.isConnected) e.preventDefault(); });
+
   $('traces').onpointermove = e => {
+    if (from !== null) return void pull(e);
     const r = $('traces').getBoundingClientRect(), px = e.clientX - r.left - GUTTER;
     const o = last?.lines[Math.floor((e.clientY - r.top) / last.row)];
     if (!o || px < 0) { $('tip').hidden = true; return; }
@@ -424,7 +470,7 @@ function mount(host, root) {
 
   host.addEventListener('dragover', e => { e.preventDefault(); host.classList.add('drop'); });
   host.addEventListener('dragleave', e => { if (!host.contains(e.relatedTarget)) host.classList.remove('drop'); });
-  host.addEventListener('drop', e => { e.preventDefault(); host.classList.remove('drop'); dropped(e.dataTransfer).then(files => { if (files.length) show(files); }); });
+  host.addEventListener('drop', e => { e.preventDefault(); host.classList.remove('drop'); dropped(e.dataTransfer).then(files => { if (files.length && leave()) show(files); }); });
   new ResizeObserver(() => { if (rec) draw(); }).observe($('body'));
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if (rec && host.isConnected) draw(); });
   return { show, go, turns: () => turn, fail: e => { say(e.message); host.dispatchEvent(new CustomEvent('eeg-error', { detail: e })); } };

@@ -70,7 +70,7 @@ priv fn because(c: Compared, k: u64) needs { std.sys.Stdio } {
     tell("component ${k + 1} goes: its correlation with $label is ${(score * 100.0).round() / 100.0}")
 }
 
-priv fn compare(path: str, r: bleeg.Recording, m: bleeg.Montage, f: bleeg.Ica, who: Vec<u32>, brain: bool, from: f64, to: f64, sign: bleeg.Sign, step: u64, bad: Vec<(f64, f64)>) -> Compared needs { std.sys.Fs, std.tasks.Tasks } fails { Wrong } {
+priv fn compare(path: str, r: bleeg.Recording, m: bleeg.Montage, f: bleeg.Ica, who: Vec<bleeg.Trace>, brain: bool, from: f64, to: f64, sign: bleeg.Sign, step: u64, bad: Vec<(f64, f64)>) -> Compared needs { std.sys.Fs, std.tasks.Tasks } fails { Wrong } {
     if who.len() == 0 { return Compared { labels: [], how: bleeg.Match { scores: [], found: [] } } }
     let rate = r.rate(m.traces[0].plus.to_u64())
     let run = std.num.max(rate.to_u64(), 1)
@@ -81,30 +81,31 @@ priv fn compare(path: str, r: bleeg.Recording, m: bleeg.Montage, f: bleeg.Ica, w
         // A channel that is one of the lines is taken with their reference, any other as it was recorded.
         let at = m.traces.len()
         for i in 0..m.traces.len() {
-            if m.traces[i].plus == c { at = i }
+            if m.traces[i] == c { at = i }
         }
         if at < m.traces.len() {
             for v in x[at * long..(at + 1) * long] { others.push(v) }
         } else {
-            for v in thinned(path, r, bleeg.plain([c]), from, to, sign.look, step, run, bad)? { others.push(v) }
+            for v in thinned(path, r, bleeg.Montage { traces: [c] }, from, to, sign.look, step, run, bad)? { others.push(v) }
         }
     }
     let found = f.compare(x, others, rate, sign, brain) catch { e => fail wrong(e) }
-    Compared { labels: [r.channels[c.to_u64()].label.clone() for c in who], how: move found }
+    Compared { labels: [r.trace_name(c) for c in who], how: move found }
 }
 
-/// Channels that the user named, or those whose names say what they show, and whether they see the brain as well.
-priv fn named(r: bleeg.Recording, m: bleeg.Montage, names: str, heart: bool) -> (Vec<u32>, bool) fails { Wrong } {
+/// Channels or differences of two that the user named, or those whose names say what they show, and whether they see the brain as well.
+fn named(r: bleeg.Recording, m: bleeg.Montage, names: str, heart: bool) -> (Vec<bleeg.Trace>, bool) fails { Wrong } {
     let rate = r.channels[m.traces[0].plus.to_u64()].count
-    let out: Vec<u32> = []
+    let out: Vec<bleeg.Trace> = []
     let brain = false
     if names.len() > 0 {
         for name in names.split(",") {
-            let .Some(c) = r.find(name) else { fail Wrong { why: "no channel called ${name.trim()}" } }
+            let .Some(t) = r.find_trace(name.trim()) else { fail Wrong { why: "no channel called ${name.trim()}" } }
+            let c = t.plus.to_u64()
             if r.channels[c].kind is .Notes { fail Wrong { why: "${name.trim()} holds annotations and no signal" } }
-            if r.channels[c].count != rate { fail Wrong { why: "${name.trim()} has another sample rate than the channels that are taken apart" } }
+            if r.channels[c].count != rate || t.minus != bleeg.NOTHING && r.channels[t.minus.to_u64()].count != rate { fail Wrong { why: "${name.trim()} has another sample rate than the channels of the head" } }
             if r.channels[c].kind is .Scalp | .Contact | .Bipolar { brain = true }
-            out.push(c.to_u32())
+            out.push(t)
         }
         return (out, brain)
     }
@@ -114,15 +115,45 @@ priv fn named(r: bleeg.Recording, m: bleeg.Montage, names: str, heart: bool) -> 
     }
     let labels = [r.channels[c.to_u64()].label.clone() for c in there]
     let (which, sees): (Vec<u64>, bool) = if heart { (bleeg.hearts(labels), false) } else { bleeg.eyes(labels) }
-    for i in which { out.push(there[i]) }
+    for i in which { out.push(bleeg.Trace { plus: there[i] }) }
     (out, sees)
 }
 
 /// What takes part when nobody chose: the head electrodes, or without any the voltages.
-priv fn heads(r: bleeg.Recording, m: bleeg.Montage) -> bleeg.Montage {
+fn heads(r: bleeg.Recording, m: bleeg.Montage) -> bleeg.Montage {
     let head = m.traces.filter { t => !(r.channels[t.plus.to_u64()].kind is .Volts) }
     if head.len() == 0 { return m.clone() }
     bleeg.Montage { traces: head, average: m.average, refs: m.refs.clone() }
+}
+
+/// A recording taken apart, and how its components go along with the eyes and the heart.
+struct Apart {
+    f: bleeg.Ica
+    eyes: Compared
+    heart: Compared
+}
+
+/// Find the components of these channels in the part that the options choose.
+fn taken_apart(path: str, file: Opened, m: bleeg.Montage, o: Options) -> Apart needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let r = file.r.clone()
+    let c0 = m.traces[0].plus.to_u64()
+    let end = if o.seconds > 0.0 { std.f64.min(o.from + o.seconds, r.seconds()) } else { r.seconds() }
+    let step = bleeg.thinning(r.sample_at(c0, end) - r.sample_at(c0, o.from), m.traces.len())
+    let bad: Vec<(f64, f64)> = if o.keep_bad { [] } else { bleeg.bad_spans(worded(path, file)?, []) }
+    let lost = 0.0
+    for (a, b) in bad { lost += std.f64.max(std.f64.min(b, end) - std.f64.max(a, o.from), 0.0) }
+    if lost > 0.0 { tell("${bleeg.brief((lost * 10.0).round() / 10.0)} s have no part in the search for components because they are marked as bad; --keep-bad takes them in") }
+    let x = thinned(path, r, m, o.from, end, o.look, step, 1, bad)?
+    let f = bleeg.ica(x, m.traces.len(), o.components, o.seed) catch { e => fail wrong(e) }
+    // The filter took the electrodes' constant voltages away. They belong to no component and have to stay.
+    x = thinned(path, r, m, o.from, end, bleeg.Look {}, step, 1, bad)?
+    f.level(x) catch { e => fail wrong(e) }
+    std.sys.Stdio.eprintln("${f.components} ${if f.components == 1 { "component" } else { "components" }} from ${m.traces.len()} ${if m.traces.len() == 1 { "channel" } else { "channels" }}${if step > 1 { ", one sample in $step" } else { "" }}, ${if f.settled { "settled after" } else { "NOT settled after" }} ${f.rounds} ${if f.rounds == 1 { "round" } else { "rounds" }}")
+    let (front, brain) = named(r, m, o.eog, false)?
+    let eyes = compare(path, r, m, f, front, brain, o.from, end, bleeg.EYES, step, bad)?
+    let (chest, _) = named(r, m, o.ecg, true)?
+    let heart = compare(path, r, m, f, chest, false, o.from, end, bleeg.HEART, step, bad)?
+    Apart { f: move f, eyes: move eyes, heart: move heart }
 }
 
 fn ica(path: str, to: str, file: Opened, all: bleeg.Montage, o: Options) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
@@ -141,22 +172,10 @@ fn ica(path: str, to: str, file: Opened, all: bleeg.Montage, o: Options) needs {
     let anew = is_header(to)
     if writes && !anew && !(r.family is .Edf) { fail Wrong { why: "a copy of this recording is written as BrainVision, so its name has to end in .vhdr" } }
     if writes && !anew { same_sort(r, to)? }
-    let end = if o.seconds > 0.0 { std.f64.min(o.from + o.seconds, r.seconds()) } else { r.seconds() }
-    let step = bleeg.thinning(r.sample_at(c0, end) - r.sample_at(c0, o.from), m.traces.len())
-    let bad: Vec<(f64, f64)> = if o.keep_bad { [] } else { bleeg.bad_spans(worded(path, file)?, []) }
-    let lost = 0.0
-    for (a, b) in bad { lost += std.f64.max(std.f64.min(b, end) - std.f64.max(a, o.from), 0.0) }
-    if lost > 0.0 { tell("${bleeg.brief((lost * 10.0).round() / 10.0)} s have no part in the search for components because they are marked as bad; --keep-bad takes them in") }
-    let x = thinned(path, r, m, o.from, end, o.look, step, 1, bad)?
-    let f = bleeg.ica(x, m.traces.len(), o.components, o.seed) catch { e => fail wrong(e) }
-    // The filter took the electrodes' constant voltages away. They belong to no component and have to stay.
-    x = thinned(path, r, m, o.from, end, bleeg.Look {}, step, 1, bad)?
-    f.level(x) catch { e => fail wrong(e) }
-    std.sys.Stdio.eprintln("${f.components} ${if f.components == 1 { "component" } else { "components" }} from ${m.traces.len()} ${if m.traces.len() == 1 { "channel" } else { "channels" }}${if step > 1 { ", one sample in $step" } else { "" }}, ${if f.settled { "settled after" } else { "NOT settled after" }} ${f.rounds} ${if f.rounds == 1 { "round" } else { "rounds" }}")
-    let (front, brain) = named(r, m, o.eog, false)?
-    let eyes = compare(path, r, m, f, front, brain, o.from, end, bleeg.EYES, step, bad)?
-    let (chest, _) = named(r, m, o.ecg, true)?
-    let heart = compare(path, r, m, f, chest, false, o.from, end, bleeg.HEART, step, bad)?
+    let a = taken_apart(path, file, m, o)?
+    let f = a.f.clone()
+    let eyes = a.eyes.clone()
+    let heart = a.heart.clone()
     if !writes {
         save(to, components(r, m, f, eyes, heart))?
         return

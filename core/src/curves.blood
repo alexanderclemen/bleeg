@@ -1,0 +1,115 @@
+namespace bleeg
+
+// The means of several conditions over time, over people, as a picture.
+
+/// Lines over the same moments, each maybe with a band around it.
+pub struct Curve {
+    pub name: str
+    pub y: Vec<f64>
+    /// Half the height of the band; empty for none.
+    pub band: Vec<f64> = []
+    /// Grey instead of a colour of its own, as for a difference.
+    pub aside: bool = false
+}
+
+/// In this order, so that neighbours can also be told apart by colour-blind people.
+const HUES: [str; 8] = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]
+/// More conditions than colours can't be told apart in one picture.
+pub const MOST_CURVES: u64 = 8
+
+pub const CURVES_WIDE: f64 = 560.0
+pub const CURVES_LEFT: f64 = 52.0
+pub const CURVES_RIGHT: f64 = 12.0
+
+/// A round step that fits about four times into this length.
+priv fn stride_of(long: f64) -> f64 {
+    let rough = long / 4.0
+    let ten = (rough.log10().floor() * 10.0f64.ln()).exp()
+    for k in [1.0f64, 2.0, 5.0] {
+        if k * ten >= rough { return k * ten }
+    }
+    10.0 * ten
+}
+
+/// Where times and values stand in the picture.
+@derive(Copy)
+struct Frame {
+    from: f64
+    by: f64
+    top: f64
+    high: f64
+    tall: f64
+}
+
+priv fn Frame.across(f: Frame, t: f64) -> f64 { CURVES_LEFT + (t - f.from) * f.by }
+priv fn Frame.up(f: Frame, v: f64) -> f64 { f.top + (f.high - v) * f.tall }
+
+/// `times` are seconds from the event, ascending; `windows` are shaded behind the lines. Positive is up.
+pub fn curves(title: str, unit: str, times: [f64], all: Vec<Curve>, windows: Vec<(f64, f64)>) -> str fails { Bad } {
+    let n = times.len()
+    if n < 2 || all.len() == 0 || all.any({ c => c.y.len() != n || c.band.len() != 0 && c.band.len() != n }) { fail .BadShape }
+    if all.filter({ c => !c.aside }).len() > MOST_CURVES { fail .BadShape }
+    let low: f64 = 0.0
+    let high: f64 = 0.0
+    for c in all {
+        for i in 0..n {
+            let b = if c.band.len() > 0 && c.band[i].is_finite() { c.band[i] } else { 0.0 }
+            if !c.y[i].is_finite() { fail .Flat }
+            low = std.f64.min(low, c.y[i] - b)
+            high = std.f64.max(high, c.y[i] + b)
+        }
+    }
+    if !(high > low) { high = low + 1.0 }
+    let step = stride_of(high - low)
+    low = (low / step).floor() * step
+    high = (high / step).ceil() * step
+    let wide = CURVES_WIDE - CURVES_LEFT - CURVES_RIGHT
+    // Names of conditions stand in rows above the picture.
+    let rows = (all.len() + 2) / 3
+    let top = 30.0 + 18.0 * rows.to_f64()
+    let tall = 200.0
+    let from = times[0]
+    let long = times[n - 1] - from
+    let f = Frame { from: from, by: wide / long, top: top, high: high, tall: tall / (high - low) }
+    let o = std.bytes.Bytes.with_capacity(65536)
+    o.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"${px(CURVES_WIDE)}\" height=\"${px(top + tall + 40.0)}\" viewBox=\"0 0 ${px(CURVES_WIDE)} ${px(top + tall + 40.0)}\" font-family=\"sans-serif\" font-size=\"12\" fill=\"#1b1e23\"><rect width=\"100%\" height=\"100%\" fill=\"#fff\"/>\n<text x=\"${px(CURVES_LEFT)}\" y=\"16\" font-size=\"14\">${escaped(title)}</text>\n")
+    for (a, b) in windows {
+        let x = f.across(std.f64.max(a, from))
+        let e = f.across(std.f64.min(b, times[n - 1]))
+        if e > x { o.push_str("<rect x=\"${px(x)}\" y=\"${px(top)}\" width=\"${px(e - x)}\" height=\"${px(tall)}\" fill=\"#f1f1ee\"/>\n") }
+    }
+    for k in 0..((high - low) / step).round().to_u64() + 1 {
+        let v = low + k.to_f64() * step
+        let y = px(f.up(v))
+        o.push_str("<path d=\"M${px(CURVES_LEFT)} ${y}h${px(wide)}\" stroke=\"${if v.abs() < step / 1000.0 { "#8a909a" } else { "#e6e6e1" }}\"/><text x=\"${px(CURVES_LEFT - 6.0)}\" y=\"$y\" dy=\"4\" text-anchor=\"end\" fill=\"#5d636d\">${brief((v / step).round() * step)}</text>\n")
+    }
+    let every = stride_of(long)
+    let t = (from / every - 0.000001).ceil()
+    while t * every <= times[n - 1] + 0.000001 {
+        let x = px(f.across(t * every))
+        if t == 0.0 { o.push_str("<path d=\"M$x ${px(top)}v${px(tall)}\" stroke=\"#8a909a\"/>") }
+        o.push_str("<text x=\"$x\" y=\"${px(top + tall + 16.0)}\" text-anchor=\"middle\" fill=\"#5d636d\">${(t * every * 1000.0).round().to_i64()}</text>\n")
+        t += 1.0
+    }
+    o.push_str("<text x=\"${px(CURVES_LEFT + wide)}\" y=\"${px(top + tall + 32.0)}\" text-anchor=\"end\" fill=\"#5d636d\">ms after the event across, ${escaped(unit)} upwards</text>\n")
+    let hue: u64 = 0
+    for k in 0..all.len() {
+        let c = all[k].clone()
+        let colour = if c.aside { "#6b7078" } else { HUES[hue].clone() }
+        if !c.aside { hue += 1 }
+        if c.band.len() > 0 {
+            o.push_str("<path d=\"")
+            for i in 0..n { o.push_str("${if i == 0 { "M" } else { "L" }}${px(f.across(times[i]))} ${px(f.up(c.y[i] + (if c.band[i].is_finite() { c.band[i] } else { 0.0 })))}") }
+            for i in 0..n { o.push_str("L${px(f.across(times[n - 1 - i]))} ${px(f.up(c.y[n - 1 - i] - (if c.band[n - 1 - i].is_finite() { c.band[n - 1 - i] } else { 0.0 })))}") }
+            o.push_str("Z\" fill=\"$colour\" fill-opacity=\"0.18\"/>\n")
+        }
+        o.push_str("<path d=\"")
+        for i in 0..n { o.push_str("${if i == 0 { "M" } else { "L" }}${px(f.across(times[i]))} ${px(f.up(c.y[i]))}") }
+        o.push_str("\" fill=\"none\" stroke=\"$colour\" stroke-width=\"2\" stroke-linejoin=\"round\"/>\n")
+        let x = CURVES_LEFT + (k % 3).to_f64() * wide / 3.0
+        let y = 34.0 + 18.0 * (k / 3).to_f64()
+        o.push_str("<path d=\"M${px(x)} ${px(y)}h16\" stroke=\"$colour\" stroke-width=\"3\"/><text x=\"${px(x + 22.0)}\" y=\"${px(y + 4.0)}\">${escaped(c.name)}</text>\n")
+    }
+    o.push_str("</svg>")
+    o.to_str() ?? ""
+}

@@ -8,7 +8,7 @@ const WINDOW: f64 = 4.0
 const WINDOWS: u64 = 150
 
 /// How each of these channels did between two times.
-priv fn judged(path: str, r: bleeg.Recording, who: Vec<u32>, from: f64, to: f64) -> Vec<bleeg.Judged> needs { std.sys.Fs, std.tasks.Tasks } fails { Wrong } {
+fn judged(path: str, r: bleeg.Recording, who: Vec<u32>, from: f64, to: f64) -> Vec<bleeg.Judged> needs { std.sys.Fs, std.tasks.Tasks } fails { Wrong } {
     let n = std.num.min(std.num.max(((to - from) / WINDOW).to_u64(), 1), WINDOWS)
     let m = bleeg.plain(who)
     let spans: Vec<(f64, f64)> = []
@@ -33,7 +33,7 @@ priv fn judged(path: str, r: bleeg.Recording, who: Vec<u32>, from: f64, to: f64)
     bleeg.odd_ones(all) catch { e => fail wrong(e) }
 }
 
-priv fn percent(share: f64) -> u64 { (100.0 * share).round().to_u64() }
+fn percent(share: f64) -> u64 { (100.0 * share).round().to_u64() }
 
 fn repair(a: Vec<str>, file: Opened) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
     let r = file.r.clone()

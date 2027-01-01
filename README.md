@@ -47,7 +47,7 @@ Click a picture for its axes, numbers and script. All [ten worked examples](exam
 | **Analyses** | spectra, averages, statistics, head maps, time-frequency maps, ICA, rhythms apart from the background, connections, decoding, microstates, stages of sleep, how the brain follows speech |
 | **Cleans** | filters, references, broken electrodes, blinks, and the person's name in EDF and BDF |
 
-In the viewer all of these are under **Analyse**. The [command line](docs/BLOOD.md#the-command-line) has the same with more to choose, and tests over people.
+In the viewer all of these are under **Analyse**. The [command line](docs/BLOOD.md#the-command-line) has the same with more to choose, and tests over people. [A whole study](docs/STUDY.md) runs in one go: a short recipe and a folder of recordings in, averages, tests and a page with pictures out.
 
 A BrainVision recording has three files: open them together. The same goes for an EEGLAB `.set` with its `.fdt`, a Persyst `.lay` with its `.dat`, and a Nihon Kohden `.EEG` with its `.21E` and `.LOG`, which hold names and events. Of a CTF (.ds) or EGI (.mff) recording drop the whole folder. Events come from the annotations, the trigger channel, or a table (BIDS `events.tsv`) that you open together with the recording.
 

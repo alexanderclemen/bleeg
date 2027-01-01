@@ -26,6 +26,8 @@ pub struct Montage {
     pub project: bool = false
     /// Components of an ICA to take out of the channels first.
     pub cut: Option<Cut> = .None
+    /// Broken electrodes to make up from the others, after that and before any reference.
+    pub patch: Option<Patch> = .None
 }
 
 /// Channels as recorded.
@@ -174,6 +176,9 @@ pub fn Recording.compared(r: Recording, d: [u8], first: u64, m: Montage) -> (Vec
     for v in away {
         for (c, _) in v { wanted.push(c) }
     }
+    if m.patch is .Some(p) && wanted.any({ c => p.channels.contains(c) }) {
+        for c in p.from { wanted.push(c) }
+    }
     for c in wanted {
         if have.contains(c) { continue }
         if c.to_u64() >= r.channels.len() { fail .BadWindow }
@@ -192,6 +197,7 @@ pub fn Recording.compared(r: Recording, d: [u8], first: u64, m: Montage) -> (Vec
             }
         }
     }
+    if m.patch is .Some(p) && have.any({ c => p.channels.contains(c) }) { p.fill(have, mut raw)? }
     for v in away {
         // Only channels that have the pattern are in it, and all have one rate.
         let long = raw[position(have, v[0].0)].len()

@@ -1,0 +1,36 @@
+namespace bleeg
+
+test "the shares of the eyes are found beside a response to the event" {
+    // Two lines and two eyes, which are alike in part; every epoch has the same response in all four.
+    let size: u64 = 50
+    let seed: u64 = 7
+    let data: Vec<f64> = []
+    for _ in 0..12 {
+        let a: Vec<f64> = [random_unit(mut seed) - 0.5 for _ in 0..size]
+        let b: Vec<f64> = [0.4 * a[i] + random_unit(mut seed) - 0.5 for i in 0..size]
+        let bump: Vec<f64> = [(i.to_f64() / 8.0).sin() for i in 0..size]
+        for i in 0..size { data.push(0.7 * a[i] - 0.2 * b[i] + 5.0 * bump[i] + 3.0) }
+        for i in 0..size { data.push(0.1 * b[i] - 2.0 * bump[i]) }
+        for i in 0..size { data.push(a[i] + 4.0 * bump[i] - 9.0) }
+        for i in 0..size { data.push(b[i] + bump[i]) }
+    }
+    let g = no_gaze(2, 2)
+    g.add(data, size)?
+    let s = g.shares()?
+    let want: [f64; 4] = [0.7, -0.2, 0.0, 0.1]
+    for i in 0..4 { assert (s[i] - want[i]).abs() < 1e-9 }
+    let c = g.cut([5, 6], [Trace { plus: 7 }, Trace { plus: 8, minus: 5 }])?
+    assert c.channels == [5, 6, 7, 8]
+    assert c.unmixing == [0.0, 0.0, 1.0, 0.0, -1.0, 0.0, 0.0, 1.0]
+    assert c.mixing[4..8].to_vec() == [0.0, 0.0, 0.0, 0.0]
+}
+
+test "eyes that show nothing, or the same twice, are refused" {
+    let g = no_gaze(1, 1)
+    g.add([1.0, 2.0, 0.0, 0.0, 3.0, 1.0, 0.0, 0.0], 2)?
+    assert (try g.shares()).err() is .Some(.Flat)
+    let h = no_gaze(1, 2)
+    h.add([1.0, 2.0, 1.0, 4.0, 1.0, 4.0, 3.0, 1.0, 2.0, 0.0, 2.0, 0.0], 2)?
+    assert (try h.shares()).err() is .Some(.Flat)
+    assert (try h.add([1.0], 2)).err() is .Some(.BadShape)
+}

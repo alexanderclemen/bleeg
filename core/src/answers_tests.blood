@@ -1,0 +1,34 @@
+namespace bleeg
+
+priv fn said(at: f64, text: str) -> Note { Note { at: at, lasts: 0.0, text: text.clone() } }
+
+test "only events with a right answer in time are chosen" {
+    let notes: Vec<Note> = [
+        said(1.0, "word"), said(1.5, "yes"),
+        said(3.0, "word"), said(3.4, "no"), said(3.6, "yes"),
+        said(5.0, "word"), said(5.1, "yes"),
+        said(7.0, "word"), said(9.0, "yes"),
+        said(10.0, "other"), said(10.5, "yes"),
+        said(12.0, "word"), said(12.2, "picture"), said(13.5, "yes"),
+        said(20.0, "word"),
+    ]
+    let c = Condition { name: "words", events: ["word"], right: ["yes"], wrong: ["no"] }
+    let a = answered(notes, c, 0.2, 1.5)
+    assert a.chosen == [0, 11]
+    assert a.after == [0.5, 1.5]
+    assert a.missed == 4
+    // Without wrong answers the later right one counts.
+    assert answered(notes, Condition { name: "words", events: ["word"], right: ["yes"] }, 0.2, 1.5).chosen == [0, 2, 11]
+    let all = answered(notes, Condition { name: "words", events: ["word", "other"] }, 0.2, 1.5)
+    assert all.chosen == [0, 2, 5, 7, 9, 11, 14] && all.after.len() == 0 && all.missed == 0
+}
+
+test "a peak stands above both its neighbours" {
+    let x: [f64; 8] = [9.0, 1.0, 3.0, 2.0, 5.0, 5.0, 4.0, 8.0]
+    assert peak_in(x, 0, 8, false) is .Some(4)
+    assert peak_in(x, 1, 4, false) is .Some(2)
+    assert peak_in(x, 0, 8, true) is .Some(1)
+    assert peak_in(x, 6, 8, false) is .None
+    assert peak_in([1.0, 2.0, 3.0], 0, 3, false) is .None
+    assert peak_in([], 0, 3, false) is .None
+}

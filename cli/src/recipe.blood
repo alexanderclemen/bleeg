@@ -1,0 +1,195 @@
+namespace bleeg_cli
+
+// A recipe: the steps of a whole study, one on each line of a text file, in the words of the other commands' options.
+
+struct Window {
+    name: str
+    from: f64
+    to: f64
+    /// Look for a peak as well: 1 above, -1 below, 0 not.
+    peak: i64 = 0
+}
+
+struct Recipe {
+    /// What the other commands take as options.
+    o: Options
+    conditions: Vec<bleeg.Condition> = []
+    /// Seconds from an event in which its answer counts.
+    answer_from: f64 = 0.1
+    answer_to: f64 = 2.0
+    /// "ica", "regression" or nothing.
+    eyes: str = ""
+    repair: bool = false
+    /// Fewer trials than this in any condition leave a person out.
+    least: u64 = 10
+    windows: Vec<Window> = []
+    /// Means over some electrodes; none takes every electrode by itself.
+    regions: Vec<(str, Vec<str>)> = []
+    clusters: bool = false
+    /// Broken electrodes by person, and people who don't take part.
+    broken: Vec<(str, str)> = []
+    skip: Vec<str> = []
+}
+
+/// "related = 211, 212": what stands before the sign, and what after it.
+priv fn two_sides(v: str, what: str) -> (str, str) fails { Wrong } {
+    let at = v.find("=") catch { _ => fail Wrong { why: "$what" } }
+    let a = v[0..at].trim().clone()
+    let b = v[at + 1..v.len()].trim().clone()
+    if a.len() == 0 || b.len() == 0 { fail Wrong { why: "$what" } }
+    (a, b)
+}
+
+priv fn listed(s: str) -> Vec<str> fails { Wrong } {
+    let out: Vec<str> = []
+    for p in s.split(",") {
+        if p.trim().len() == 0 { fail Wrong { why: "there is an empty name between its commas" } }
+        out.push(p.trim().clone())
+    }
+    out
+}
+
+/// Cut a text in two at a word that stands by itself.
+priv fn at_word(s: str, by: str) -> (str, Option<str>) {
+    let k = s.find(" $by ") catch { _ => return (s.clone(), .None) }
+    (s[0..k].clone(), .Some(s[k + by.len() + 2..s.len()].clone()))
+}
+
+priv fn condition(v: str) -> bleeg.Condition fails { Wrong } {
+    let (name, rest): (str, str) = two_sides(v, "a condition needs a name and its events, such as: condition related = 211, 212")?
+    let (first, after): (str, Option<str>) = at_word(rest, "then")
+    let out = bleeg.Condition { name: name, events: listed(first)? }
+    if after is .Some(a) {
+        let (right, wrong): (str, Option<str>) = at_word(a, "not")
+        out.right = listed(right)?
+        if wrong is .Some(w) { out.wrong = listed(w)? }
+    }
+    out
+}
+
+priv fn window(v: str) -> Window fails { Wrong } {
+    let how = "a window needs a name and two times in seconds, such as: window N400 = 0.3:0.5, and negative or positive after them to look for a peak"
+    let (name, rest): (str, str) = two_sides(v, how)?
+    let p = rest.split(" ").filter { w => w.len() > 0 }
+    let t = p[0].split(":")
+    let a = std.num.parse_f64(t[0]) ?? std.f64.NAN
+    let b = if t.len() == 2 { std.num.parse_f64(t[1]) ?? std.f64.NAN } else { std.f64.NAN }
+    if !(a < b) || !a.is_finite() || !b.is_finite() || p.len() > 2 { fail Wrong { why: how.clone() } }
+    let peak: i64 = if p.len() < 2 { 0 } else if p[1] == "positive" { 1 } else if p[1] == "negative" { -1 } else { fail Wrong { why: how.clone() } }
+    Window { name: name, from: a, to: b, peak: peak }
+}
+
+priv fn line(mut q: Recipe, key: str, v: str) fails { Wrong } {
+    // The same readers as on the command line, which name the option when something is wrong.
+    let a: Vec<str> = [key.clone()]
+    if v.len() > 0 { a.push(v.clone()) }
+    match key {
+        "low" => { q.o.look.low = number(a, 1)? },
+        "high" => { q.o.look.high = number(a, 1)? },
+        "notch" => { hums(word(a, 1)?, mut q.o.look)? },
+        "reference" => { q.o.reference = word(a, 1)? },
+        "channels" => { q.o.channels = word(a, 1)? },
+        "before" => { q.o.before = number(a, 1)? },
+        "after" => { q.o.after = above(a, 1)? },
+        "baseline" => { q.o.baseline = word(a, 1)? },
+        "reject" => { q.o.reject = above(a, 1)? },
+        "eog" => { q.o.eog = word(a, 1)? },
+        "seed" => { q.o.seed = whole(a, 1, 0, 9007199254740991)? },
+        "permutations" => { q.o.permutations = whole(a, 1, 1, 100000000)?.to_f64() },
+        "least" => { q.least = whole(a, 1, 1, 1000000)? },
+        "answer" => {
+            let t = word(a, 1)?.split(":")
+            let from = std.num.parse_f64(t[0]) ?? std.f64.NAN
+            let to = if t.len() == 2 { std.num.parse_f64(t[1]) ?? std.f64.NAN } else { std.f64.NAN }
+            if !(from >= 0.0) || !(to > from) || !to.is_finite() { fail Wrong { why: "answer needs the seconds after the event in which one counts, such as 0.2:1.5" } }
+            q.answer_from = from
+            q.answer_to = to
+        },
+        "eyes" => {
+            q.eyes = word(a, 1)?
+            if q.eyes != "ica" && q.eyes != "regression" { fail Wrong { why: "eyes can be ica or regression" } }
+        },
+        "repair" | "clusters" => {
+            if v.len() > 0 { fail Wrong { why: "$key stands by itself" } }
+            if key == "repair" { q.repair = true } else { q.clusters = true }
+        },
+        "condition" => {
+            let c = condition(v)?
+            if q.conditions.any({ x => x.name == c.name }) { fail Wrong { why: "there are two conditions called ${c.name}" } }
+            q.conditions.push(c)
+        },
+        "window" => {
+            let w = window(v)?
+            if q.windows.any({ x => x.name == w.name }) { fail Wrong { why: "there are two windows called ${w.name}" } }
+            q.windows.push(w)
+        },
+        "region" => {
+            let (name, rest): (str, str) = two_sides(v, "a region needs a name and its electrodes, such as: region centre = Cz, CPz, Pz")?
+            if q.regions.any({ x => x.0 == name }) { fail Wrong { why: "there are two regions called $name" } }
+            q.regions.push((name, listed(rest)?))
+        },
+        "bad" => { q.broken.push(two_sides(v, "bad needs a person and their broken electrodes, such as: bad sub-03 = Cz, Pz")?) },
+        "skip" => {
+            for s in listed(word(a, 1)?)? { q.skip.push(s.clone()) }
+        },
+        _ => fail Wrong { why: "a recipe doesn't know \"$key\"" },
+    }
+}
+
+/// Lines that may come more than once.
+priv fn repeats(key: str) -> bool { match key { "condition" | "window" | "region" | "bad" | "skip" => true, _ => false } }
+
+fn recipe(text: str) -> Recipe fails { Wrong } {
+    let q = Recipe { o: Options {} }
+    let seen: Vec<str> = []
+    let lines = text.split("\n")
+    for i in 0..lines.len() {
+        // A name could hold the sign, so a remark needs a blank before it.
+        let s = lines[i].replace("\t", " ").replace("\r", "")
+        if i == 0 { s = s.replace("\u{feff}", "") }
+        if s.trim().starts_with("#") { continue }
+        let end = s.find(" #") catch { _ => s.len() }
+        let t = s[0..end].trim()
+        if t.len() == 0 { continue }
+        let cut = t.find(" ") catch { _ => t.len() }
+        let key = t[0..cut].clone()
+        let value = t[cut..t.len()].trim().clone()
+        if seen.contains(key) && !repeats(key) { fail Wrong { why: "line ${i + 1}: there are two lines for $key" } }
+        line(mut q, key, value) catch { e => fail Wrong { why: "line ${i + 1}: ${e.why}" } }
+        seen.push(key)
+    }
+    if q.conditions.len() == 0 { fail Wrong { why: "the recipe names no condition; add a line such as: condition related = 211, 212" } }
+    if q.conditions.len().to_f64() > bleeg.MOST_CURVES.to_f64() { fail Wrong { why: "a study takes up to ${bleeg.MOST_CURVES} conditions" } }
+    if q.windows.len() == 0 { fail Wrong { why: "the recipe names no window over which to measure; add a line such as: window N400 = 0.3:0.5" } }
+    for w in q.windows {
+        if w.from < 0.0 - q.o.before || w.to > q.o.after { fail Wrong { why: "the window ${w.name} reaches past the epoch, which lasts from ${0.0 - q.o.before} to ${q.o.after} s; see before and after" } }
+    }
+    if q.o.look.low > 0.0 && q.o.look.high > 0.0 && q.o.look.low >= q.o.look.high { fail Wrong { why: "low (${q.o.look.low}) has to be below high (${q.o.look.high})" } }
+    if q.o.eog.len() > 0 && q.eyes.len() == 0 { fail Wrong { why: "eog names the channels of the eyes; say with eyes ica or eyes regression what to do with them" } }
+    if q.clusters && q.conditions.len() > 2 { fail Wrong { why: "clusters can search with one condition or two" } }
+    if q.o.channels.len() == 0 { q.o.channels = "eeg" }
+    baseline(q.o)?
+    q
+}
+
+test "a recipe is read" {
+    let q = recipe("# words\nlow 0.1 # slow drifts\nrepair\r\ncondition yes, really = S  1, S  2 then 201, 203 not 202\ncondition no = 5\n\nwindow N400 = 0.3:0.5 negative\nregion middle = Cz , Pz\nbad sub-1 = Cz\n") catch {
+        e => {
+            assert e.why == ""
+            return
+        },
+    }
+    assert q.o.look.low == 0.1 && q.repair && !q.clusters
+    assert q.conditions[0].name == "yes, really" && q.conditions[0].events == ["S  1", "S  2"] && q.conditions[0].right == ["201", "203"] && q.conditions[0].wrong == ["202"]
+    assert q.conditions[1].right.len() == 0
+    assert q.windows[0].peak == -1 && q.regions[0].1 == ["Cz", "Pz"] && q.broken[0].0 == "sub-1"
+    for (bad, want) in [
+        ("lo 3", "line 1: a recipe doesn't know \"lo\""), ("low 1\nlow 2", "line 2: there are two lines for low"), ("low", "line 1: low needs a value"), ("repair yes", "line 1: repair stands by itself"),
+        ("condition a", "line 1: a condition needs a name"), ("condition a = 1,", "line 1: there is an empty name"), ("window a = 3", "line 1: a window needs"), ("low 1", "the recipe names no condition"),
+        ("condition a = 1", "the recipe names no window"), ("condition a = 1\nwindow b = 0.3:2", "the window b reaches past"),
+    ] {
+        let why = ""
+        if (try recipe(bad)) is .Err(e) { why = e.why.clone() }
+        assert why.starts_with(want)
+    }
+}

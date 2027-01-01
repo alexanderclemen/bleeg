@@ -1,0 +1,11 @@
+namespace bleeg
+
+test "curves are drawn with their names, and senseless ones refused" {
+    let times: Vec<f64> = [-0.2, 0.0, 0.2, 0.4]
+    let s = curves("Cz <x>", "µV", times, [Curve { name: "a & b", y: [0.0, 1.0, -2.0, 3.5] }, Curve { name: "gap", y: [0.0, 0.0, 1.0, 1.0], band: [0.5, 0.5, std.f64.NAN, 0.5], aside: true }], [(0.1, 9.0)])?
+    assert s.contains("Cz &lt;x>") || s.contains("Cz &lt;x&gt;")
+    assert s.contains("a &amp; b") && !s.contains("NaN")
+    assert curves("", "", times, [Curve { name: "flat", y: [0.0, 0.0, 0.0, 0.0] }], [])?.contains("flat")
+    assert (try curves("", "", times, [Curve { name: "", y: [1.0] }], [])).err() is .Some(.BadShape)
+    assert (try curves("", "", times, [Curve { name: "", y: [1.0, std.f64.NAN, 1.0, 1.0] }], [])).err() is .Some(.Flat)
+}

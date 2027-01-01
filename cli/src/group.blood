@@ -315,7 +315,7 @@ priv fn of_hz(x: Vec<f64>, deep: u64, n: u64, some: Vec<u64>, mean: bool) -> Vec
     out
 }
 
-priv fn apart(a: Vec<f64>, b: Vec<f64>) -> bool {
+fn apart(a: Vec<f64>, b: Vec<f64>) -> bool {
     for k in 0..a.len() {
         if !((a[k] - b[k]).abs() < 0.000001) { return true }
     }
@@ -323,7 +323,7 @@ priv fn apart(a: Vec<f64>, b: Vec<f64>) -> bool {
 }
 
 /// The mean over every window, both ends included, or the values themselves when there are no windows.
-priv fn over(x: Vec<f64>, times: Vec<f64>, spans: Vec<(f64, f64)>, n: u64) -> Vec<f64> fails { Wrong } {
+fn over(x: Vec<f64>, times: Vec<f64>, spans: Vec<(f64, f64)>, n: u64) -> Vec<f64> fails { Wrong } {
     if spans.len() == 0 { return x.clone() }
     let out: Vec<f64> = []
     for row in 0..x.len() / n {

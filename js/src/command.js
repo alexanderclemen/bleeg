@@ -1,4 +1,5 @@
 import { element, save } from './lab.js';
+import { isMarks } from './viewer.js';
 
 // The command line inside the page: the same Blood program as in the terminal, given the opened files. It runs in the worker,
 // where files can be read piece by piece, and draws the pictures itself.
@@ -63,7 +64,7 @@ function commandView(lab) {
   /** The recording's own file among those that were opened. */
   function main() {
     const { r } = now(), files = [r.source].flat(), first = files.findIndex(f => f.name && f.name === r.files?.[0]), head = files.findIndex(f => /\.vhdr$/i.test(f.name));
-    return Math.max(0, first >= 0 ? first : head >= 0 ? head : files.findIndex(f => !/_events\.tsv$/i.test(f.name)));
+    return Math.max(0, first >= 0 ? first : head >= 0 ? head : files.findIndex(f => !/_events\.tsv$/i.test(f.name) && !isMarks(f)));
   }
   /** The choice of channels and reference in the viewer, in the words of the command line. */
   function channels() {

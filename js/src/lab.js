@@ -60,9 +60,9 @@ function lab(host, root, now, remove) {
   async function run(work, show, failed = () => {}) {
     const mine = ++turn;
     stop(); say('Computing …'); box.setAttribute('aria-busy', 'true');
-    const { r } = now();
+    const { r, source } = now();
     try {
-      const got = await work((kind, options) => ask({ kind, source: r.source, options }, step => { if (mine === turn) say(`${step} …`); }));
+      const got = await work((kind, options) => ask({ kind, source, options }, step => { if (mine === turn) say(`${step} …`); }));
       if (mine === turn) show(got);
     } catch (e) {
       if (mine === turn) { failed(); say(e.message); }

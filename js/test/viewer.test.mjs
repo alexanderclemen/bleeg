@@ -586,3 +586,50 @@ test('a table of events goes with its recording', async () => {
   await p.waitForFunction(() => /belongs to another recording/.test(document.querySelector('eeg-viewer').shadowRoot.getElementById('say').textContent));
   assert.deepEqual(p.faults, []);
 });
+
+test('what is bad is marked by eye, saved, and left out', async () => {
+  const p = await page(new URL('eeg-viewer.html', dist).href), file = (name, buffer) => ({ name, mimeType: '', buffer });
+  const rows = Array.from({ length: 12 }, (_, i) => `${3 + i * 4}\t0\tgo`).join('\n'), table = file('sub-1_events.tsv', Buffer.from(`onset\tduration\ttrial_type\n${rows}\n`)), eeg = file('sub-1_eeg.edf', made());
+  await p.setInputFiles('#pick', [table, eeg]);
+  await p.locator('#marks button').nth(11).waitFor();
+  const box = await p.locator('#traces').boundingBox(), at = s => box.x + 118 + (box.width - 118) * s / 10, pull = async (a, b) => { await p.mouse.move(at(a), box.y + 80); await p.mouse.down(); await p.mouse.move(at((a + b) / 2), box.y + 90); await p.mouse.move(at(b), box.y + 90); await p.mouse.up(); };
+  // Without the button a pull marks nothing, and neither does a click with it.
+  await pull(2.8, 3.5);
+  assert.equal(await p.locator('.mark').count(), 0);
+  await p.click('#mark'); await pull(5, 5);
+  assert.equal(await p.locator('.mark').count(), 0);
+  await pull(3.5, 2.8);
+  await p.click('#mark');
+  await p.keyboard.down('Shift'); await pull(6.9, 7.4); await p.keyboard.up('Shift');
+  assert.equal(await p.locator('.mark').count(), 2);
+  await p.click('#analyse'); await p.click('.views :text("Average")');
+  await p.selectOption('#event', 'at go');
+  await p.waitForFunction(() => /go: 10 epochs kept, 2 dropped \(2 marked as bad\)/.test(document.querySelector('eeg-viewer').shadowRoot.getElementById('labsay').textContent));
+  await p.keyboard.press('Escape');
+  await p.locator('.mark button').nth(3).click();
+  assert.equal(await p.locator('.mark').count(), 1);
+  // The command line in the page hears of the marks as they are now.
+  assert.match(await command(p, 'timefreq', { around: 'at go' }), /1 stretch is marked as bad in sub-1_eeg_bad\.tsv/); await drawn(p);
+  await p.keyboard.press('Escape');
+  const [down] = await Promise.all([p.waitForEvent('download'), p.click('#savemarks')]), saved = await readFile(await down.path());
+  assert.equal(down.suggestedFilename(), 'sub-1_eeg_bad.tsv');
+  const [, line] = saved.toString().split('\n'), [from, lasts, text] = line.split('\t');
+  assert.ok(Math.abs(from - 2.8) < 0.03 && Math.abs(lasts - 0.7) < 0.05 && text === 'bad', line);
+  assert.ok(await p.locator('#savemarks').isHidden());
+  // Opened together with the recording the marks are there again, and can be taken away.
+  await p.setInputFiles('#pick', [eeg, file('sub-1_eeg_bad.tsv', saved), table]);
+  await p.waitForFunction(() => document.querySelector('eeg-viewer').shadowRoot.querySelectorAll('#marks button').length === 14);
+  assert.equal(await inner(p, 'name'), 'sub-1_eeg.edf');
+  await p.locator('.mark button').nth(1).click();
+  assert.equal(await p.locator('.mark').count(), 0);
+  assert.equal(await p.locator('#marks button').count(), 12);
+  assert.ok(await p.locator('#savemarks').isVisible());
+  // Another recording would take them away, so somebody is asked first.
+  let question = '';
+  p.once('dialog', d => { question = d.message(); d.dismiss(); });
+  await p.setInputFiles('#pick', [file('other.edf', recording)]);
+  await p.waitForTimeout(300);
+  assert.match(question, /aren't saved/);
+  assert.equal(await inner(p, 'name'), 'sub-1_eeg.edf');
+  assert.deepEqual(p.faults, []);
+});

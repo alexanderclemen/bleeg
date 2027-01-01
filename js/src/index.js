@@ -10,11 +10,11 @@ export async function load() { await boot(); }
 
 /** Open a recording from a File, a Blob or bytes, or from a list with the files of a BrainVision, EEGLAB, CTF or divided FIF recording, and the table with its events (BIDS `events.tsv`). Only the parts that are needed are read. */
 export async function open(source) {
-  const engine = await boot(), { blob, start, facts: more, table } = await gather(engine, source);
+  const engine = await boot(), { blob, start, facts: more, table, marks } = await gather(engine, source);
   const facts = { ...JSON.parse(engine.text('eeg_open', start, blob.size)), ...more }, head = more ? start : start.slice(0, facts.header);
   const clock = facts.interrupted ? await clockOf(engine, blob, head, facts) : facts.pauses ? Float64Array.from([facts.begin, ...facts.pauses.flat()], v => v ?? NaN) : facts.blocks.length ? Float64Array.from([facts.begun, ...facts.stops.flat()], v => v ?? NaN) : null;
   const whole = clock && !facts.blocks.length ? await bytesOf(new Blob(more ? [head, '\0bleeg pauses\0', clock] : [head, clock])) : head;
-  const recording = new Recording(engine, blob, whole, facts, clock, table && await eventsOf(engine, whole, blob.size, table));
+  const recording = new Recording(engine, blob, whole, facts, clock, table && await eventsOf(engine, whole, blob.size, table), marks && await marksIn(engine, whole, blob.size, marks));
   /** What was opened, to open it once more somewhere else, such as in a worker. */
   recording.source = source;
   return recording;
@@ -28,6 +28,13 @@ async function eventsOf(engine, head, size, { name, blob }) {
     const notes = JSON.parse(engine.text('eeg_event_table', head, size, await bytesOf(blob, 0, blob.size)));
     return notes.length ? { name, notes: notes.sort((a, b) => a.at - b.at) } : undefined;
   } catch (e) { if (!(e instanceof EegError)) throw e; return { unused: `${name} isn't used. ${e.message}` }; }
+}
+
+/** What somebody marked as bad by eye. A table that can't be read is an error, because what it marks would be taken for good. */
+async function marksIn(engine, head, size, table) {
+  const { notes = [], unused } = await eventsOf(engine, head, size, table) ?? {};
+  if (unused) throw new EegError('not-events', unused);
+  return notes.map(n => ({ ...n, text: /^\s*bad/i.test(n.text) ? n.text : `bad ${n.text}` }));
 }
 
 /**
@@ -78,7 +85,7 @@ function flat(list) { const n = list[0].length, out = new Float64Array(n * list.
 
 export class Recording {
   #engine; #blob; #head; #facts; #held = null; #base = null; #codes = null; #table = null; #jumps = [];
-  constructor(engine, blob, head, facts, clock, table) {
+  constructor(engine, blob, head, facts, clock, table, marks = []) {
     this.#engine = engine; this.#table = table?.notes ?? null; this.#blob = blob; this.#facts = facts; this.#head = head;
     this.format = facts.format; this.date = facts.date; this.time = facts.time; this.cutShort = facts.short; this.missing = facts.missing;
     /** Of a divided FIF recording the next file, when it wasn't given: then this is only the part before it. */
@@ -91,6 +98,8 @@ export class Recording {
     this.projections = facts.projections;
     /** The name of the table from which the annotations come, if they do, or why one that was given isn't used. */
     this.events = table?.name; this.unused = table?.unused;
+    /** What the table of marks calls bad, which is among the annotations too. */
+    this.marks = marks;
     this.seconds = facts.records * facts.span;
     this.channels = facts.channels.map((c, index) => ({ index, ...c, place: c.place.length ? { x: c.place[0], y: c.place[1], z: c.place[2] } : null }));
     /** The channel whose codes mark the events of an EDF, BDF or MEG recording, such as BioSemi's Status. */
@@ -225,6 +234,12 @@ export class Recording {
 
   /** All annotations: { at, lasts, text }, in recorded seconds from the first sample. `found` hears of them piece by piece. */
   async notes(found) {
+    const { marks } = this, and = all => marks.length ? [...all, ...marks.map(n => ({ ...n }))].sort((a, b) => a.at - b.at) : all;
+    const all = and(await this.#own(found && (some => found(and(some)))));
+    if (marks.length) found?.(all);
+    return all;
+  }
+  async #own(found) {
     let all = [];
     if (this.#table) { all = this.#table.map(n => ({ ...n })); found?.(all); return all; }
     // BrainVision markers were read when the recording was opened.
@@ -260,7 +275,7 @@ export class Recording {
   async bad(notes, skip = true, asked = []) {
     if (!skip) return new Float64Array(0);
     // The codes on a trigger channel are numbers and mark nothing.
-    if (!notes && !this.#table && !this.#facts.notes && !this.#facts.blocks.length && this.signals.length === this.channels.length) return new Float64Array(0);
+    if (!notes && !this.marks.length && !this.#table && !this.#facts.notes && !this.#facts.blocks.length && this.signals.length === this.channels.length) return new Float64Array(0);
     const some = (notes ?? await this.notes()).filter(n => /^\s*bad/i.test(n.text) && !asked.includes(n.text)).map(({ at, lasts = 0, text }) => ({ at, lasts, text }));
     return some.length ? this.#engine.sized(Float64Array, 1 << 10, 'eeg_bad', json(some)).slice() : new Float64Array(0);
   }
