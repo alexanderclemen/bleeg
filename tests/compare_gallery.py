@@ -55,6 +55,14 @@ def symmetry(it):
     raw.drop_channels([c for c in raw.ch_names if c.startswith("EXG") or c == "Status"]).set_eeg_reference("average").pick(["PO7", "PO8"])
     return averages(filtered(raw, 0.1, 25), events, (1, 3), tmin=-0.2, tmax=1)
 
+def nonsense(it):
+    """1980's way: Fp1 and Fp2 show the blinks, the 100 ms before the word are the baseline."""
+    raw = mne.io.read_raw_bdf(it["path"], include=["C21", "A1", "A19", "C29", "C16", "D32", "B10"], preload=True).set_eeg_reference(["D32", "B10"])
+    raw = filtered(raw.pick(["C21", "A1", "A19", "C29", "C16"]), 0.1, 30)
+    said = [r for r in rows(it["path"].replace("_eeg.bdf", "_events.tsv")) if r["trial_type"] in ("NPC", "NPI")]
+    events = np.array([[round(float(r["onset"]) * raw.info["sfreq"]), 0, 1 + (r["trial_type"] == "NPI")] for r in said])
+    return np.concatenate([mne.Epochs(raw, events, k, tmin=-0.1, tmax=0.9, baseline=(None, 0), picks="all", preload=True, reject=dict(eeg=100e-6)).average(["C21", "A1", "A19"]).data * 1e6 for k in (1, 2)])
+
 def sedation(it):
     raw = mne.io.read_raw_brainvision(it["path"], preload=True).drop_channels(["VEOG", "HEOG", "EMG"]).set_eeg_reference("average")
     fs = raw.info["sfreq"]
@@ -118,7 +126,7 @@ def mice(it):
     return total / count
 
 # How far they may differ, as a share of the largest value. The averages pass a filter that starts differently at the ends of the recording.
-ALL = {ageing: 1e-6, sedation: 1e-6, seizures: 1e-6, faces: 0.01, symmetry: 0.01, oddball: 0.01, errors: 0.01, flicker: 1e-6, mice: 1e-6, looking: 1e-3}
+ALL = {ageing: 1e-6, sedation: 1e-6, seizures: 1e-6, faces: 0.01, symmetry: 0.01, oddball: 0.01, errors: 0.01, flicker: 1e-6, mice: 1e-6, looking: 1e-3, nonsense: 0.01}
 
 def flat(ours, theirs):
     if isinstance(theirs, dict):

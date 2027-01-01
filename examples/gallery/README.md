@@ -1,11 +1,11 @@
-# Ten questions, answered with public recordings
+# Eleven questions, answered with public recordings
 
 Each script reads the recordings of a group, computes one thing that is known from the literature, tests it over people and draws it, in JavaScript
 with bleeg's own engine. The windows, bands and electrodes were set before the first look at the result, and the people are the first ones in each database, not the best.
 For developers, [`tests/compare_gallery.py`](../../tests/compare_gallery.py) computes a part of every script's numbers again with MNE.
 
 ```
-node examples/gallery/fetch.mjs DATA oddball        # or several names, or none for all ten (19 GB)
+node examples/gallery/fetch.mjs DATA oddball        # or several names, or none for all eleven (33 GB)
 node examples/gallery/oddball.mjs DATA
 ```
 
@@ -21,6 +21,7 @@ This needs Node 22 or newer and nothing else. The figures go to `examples/galler
 | [Symmetry](#symmetry) | 24 people, BDF, trigger channel | 2.8 µV more negative |
 | [A rare letter](#a-letter-that-matters) | 30 people, BrainVision | P3 larger by 6.0 µV |
 | [Mistakes](#noticing-a-mistake) | 27 people, BrainVision | 8.0 µV more negative |
+| [Nonsense](#a-sentence-that-ends-in-nonsense) | 19 people, BDF, `events.tsv` | N400 larger by 2.7 µV |
 | [Flicker](#which-light-is-it) | 11 people, BrainVision | the right light of three in 78 % of trials |
 | [Mice](#how-a-mouse-sleeps) | 10 mice, EDF of up to 3 days | theta in REM, slow waves in NREM sleep |
 | [Seeing](#seeing-from-inside-the-skull) | 9 people with electrodes in the brain, BrainVision, `events.tsv` | high gamma up by 2.6 dB |
@@ -96,6 +97,21 @@ In the first 100 ms after a wrong press FC1 and FC2 are 8.0 µV more negative th
 people were left out because fewer than 65 % of their presses count as correct, one of them probably with the buttons the other way round. That rule was made
 after seeing the presses and before seeing the EEG. [`errors.mjs`](errors.mjs), `average` with its own baseline.
 
+## A sentence that ends in nonsense
+
+![Response to last words that make sense and last words that don't, at Fz, Cz and Pz](figures/nonsense.svg)
+
+![Map of the difference](figures/nonsense-map.svg)
+
+"He puts gas in his chest." In 1980 Marta Kutas and Steven Hillyard found that the voltage dips after a last word that makes no sense, most at about 400 ms: the N400.
+Their recordings aren't public. These are newer ones of the same idea, analysed with the electrodes, the baseline and the window of 1980. From 300 to 600 ms Cz is 2.7 µV more negative after nonsense
+(18 of 19 people, p = 0.00003), Fz 2.3 µV (13 of 19, p = 0.002) and Pz 2.4 µV (16 of 19, p = 0.006). The cluster test finds the same from about 290 ms on (p = 0.0002).
+
+It isn't an exact repeat. Here people of 12 to 17 years heard the sentences and then said whether the end was right, and half of the ends were nonsense. In 1980 adults read them word by word, and a quarter were.
+The difference is smaller here and largest at about 550 ms. Before this, the same window was tried on
+[13 people who read Chinese sentences](https://doi.org/10.5281/zenodo.18362006) and judged them: there it showed no N400, and from 510 to 770 ms the voltage was higher after nonsense.
+[`nonsense.mjs`](nonsense.mjs), `epochs`, `clusterTest`, `topography`.
+
 ## Which light is it?
 
 ![Spectra while looking at lights of 10, 12 and 15 Hz](figures/flicker.svg)
@@ -131,6 +147,7 @@ the doctors needed them. [`looking.mjs`](looking.mjs), `epochs` with `power` and
 | Faces | [ds003645](https://doi.org/10.18112/openneuro.ds003645.v2.1.0), [Wakeman and Henson 2015](https://doi.org/10.1038/sdata.2015.1) | CC0 |
 | Symmetry | [ds004347](https://doi.org/10.18112/openneuro.ds004347.v1.0.0), [Makin et al. 2012](https://doi.org/10.1016/j.neuropsychologia.2012.10.003) | CC0 |
 | A rare letter, mistakes | [ds006018](https://doi.org/10.18112/openneuro.ds006018.v1.2.2), [Isbell et al. 2025](https://doi.org/10.1038/s41597-025-05209-z) | CC0 |
+| Nonsense | [ds004940](https://doi.org/10.18112/openneuro.ds004940.v1.0.1), [Toffolo et al. 2024](https://doi.org/10.1016/j.neuroscience.2024.10.008); the experiment: [Kutas and Hillyard 1980](https://doi.org/10.1126/science.7350657) | CC0 |
 | Flicker | [ds008081](https://doi.org/10.18112/openneuro.ds008081.v1.0.2), Liang and Fan | CC0 |
 | Mice | [ds006366](https://doi.org/10.18112/openneuro.ds006366.v1.0.1), [Rose et al.](https://doi.org/10.1093/sleepadvances/zpaf025) | CC0 |
 | Seeing | [ds004194](https://doi.org/10.18112/openneuro.ds004194.v3.0.0), [Groen et al. 2022](https://doi.org/10.1523/JNEUROSCI.1812-21.2022) | CC0 |

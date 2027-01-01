@@ -3,7 +3,7 @@
 - [`alpha.mjs`](alpha.mjs): alpha rhythm second by second, in Node.
 - [`viewer.html`](viewer.html): the viewer in a page of your own.
 - [`recordings`](recordings/README.md): three real recordings to try, small enough to keep here.
-- [`gallery`](gallery/README.md): ten questions over groups of people, with figures, in Node.
+- [`gallery`](gallery/README.md): eleven questions over groups of people, with figures, in Node.
 - [`../demos`](../demos): the same questions asked of MNE and bleeg, for several people at a time.
 
 The commands below use public recordings and were run as they stand. [Build](../docs/BLOOD.md#building) the command line first. Then:

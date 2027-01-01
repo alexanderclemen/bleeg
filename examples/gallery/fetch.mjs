@@ -1,8 +1,8 @@
 // Download the recordings of the gallery.
 //
-//   node fetch.mjs FOLDER [ageing sedation seizures faces symmetry oddball errors flicker mice looking]
+//   node fetch.mjs FOLDER [ageing sedation seizures faces symmetry oddball errors flicker mice looking nonsense]
 //
-// All ten need about 19 GB. People are the first ones in each database, not the best ones. Of some long BrainVision
+// All eleven need about 33 GB. People are the first ones in each database, not the best ones. Of some long BrainVision
 // recordings only the beginning is fetched; bleeg reads such a file as a shorter recording.
 import { createWriteStream, existsSync, mkdirSync, renameSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -78,6 +78,8 @@ const ALL = {
     const s = `sub-p${String(i).padStart(2, '0')}`, base = `ds004194/${s}/ses-${place}/ieeg/${s}_ses-${place}_task-spatialpattern_acq-clinical_run-0${run}_`;
     return [...vision(`${base}ieeg`), [`${base}events.tsv`], [`${base}channels.tsv`]];
   })),
+  /** Left out are 4, 7 and 12, whose recordings are in two parts with a single table for both. */
+  nonsense: () => people(1, 22).filter(s => !/004|007|012/.test(s)).flatMap(s => ['eeg.bdf', 'events.tsv'].map(e => [`ds004940/${s}/eeg/${s}_task-N400Active_${e}`])),
 };
 
 const [folder, ...names] = process.argv.slice(2), unknown = names.filter(n => !Object.hasOwn(ALL, n));

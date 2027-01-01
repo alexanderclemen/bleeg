@@ -28,7 +28,7 @@ For everyone who wants to look at EEG, MEG or iEEG and work with it, in the brow
 <a href="examples/gallery/README.md#seeing-from-inside-the-skull"><img src="docs/front/tile-seeing.png" width="49%" alt="High gamma power after a picture appears: up at five chosen places, hardly at the others. 9 people"></a>
 </p>
 
-Click a picture for its axes, numbers and script. All [ten worked examples](examples/gallery/README.md) use public recordings.
+Click a picture for its axes, numbers and script. All [eleven worked examples](examples/gallery/README.md) use public recordings.
 
 ## Open a recording
 
