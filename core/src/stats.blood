@@ -201,6 +201,25 @@ pub fn fdr(p: [f64]) -> Vec<f64> fails { Bad } {
     out
 }
 
+/// p-values adjusted for their number after Holm: the chance of even one false alarm among those that stay below 0.05 is
+/// at most 0.05, however the tests hang together. NaN stays NaN and doesn't count.
+pub fn holm(p: [f64]) -> Vec<f64> fails { Bad } {
+    let order: Vec<u64> = []
+    for i in 0..p.len() {
+        if p[i].is_nan() { continue }
+        if p[i] < 0.0 || p[i] > 1.0 { fail .BadShape }
+        order.push(i)
+    }
+    order.sort_by { i, j => if p[i] < p[j] { .Less } else if p[i] > p[j] { .Greater } else { .Equal } }
+    let out: Vec<f64> = Vec.filled(p.len(), std.f64.NAN)
+    let most = 0.0
+    for k in 0..order.len() {
+        most = std.f64.max(most, std.f64.min(1.0, p[order[k]] * (order.len() - k).to_f64()))
+        out[order[k]] = most
+    }
+    out
+}
+
 /// Settings of `cluster_test`.
 pub struct ClusterSearch {
     /// The values of one measurement are lines × samples.

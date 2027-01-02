@@ -12,6 +12,7 @@ bleeg study words.txt results recordings/
 |---|---|
 | `study.html` | the page: means over people, the test, maps of the head, who was left out and why, and the recipe |
 | `results.csv` | the test, a row for each place and window |
+| `pairs.csv` | with three or more conditions: which of them differ, a row for every two |
 | `measures.csv` | a row for each person, condition, place and window, for R or SPSS, with the peak if the recipe asks for it |
 | `people.csv` | trials kept and dropped, trials without a right answer, time to the answer, electrodes that were made up |
 | `clusters.csv` | with `clusters`: the search over all channels and moments |
@@ -67,7 +68,9 @@ Open a recording in the [viewer](https://alexanderclemen.github.io/bleeg/js/dist
 
 ## What to know
 
-- **Two conditions** are compared by a paired t-test, one condition is tested against 0, and three or more by an analysis of variance with the correction of Greenhouse and Geisser. That says only that they differ, not which ones. `clusters` takes one or two conditions. The p aren't corrected for the number of windows and places.
+- **Two conditions** are compared by a paired t-test, one condition is tested against 0, and three or more by an analysis of variance with the correction of Greenhouse and Geisser. That says only that they differ, not which ones.
+- **Which conditions differ** is under the test on the page and in `pairs.csv`: with three or more, every two are compared by a paired t-test. `p_holm` is corrected after Holm for the number of pairs in one place and window, so look at this one and not at `p`. It stands by itself and doesn't need a small p of the analysis of variance first. The intervals and d are those of each pair alone.
+- `clusters` takes one or two conditions. No p is corrected for the number of windows and places.
 - **Choose windows and places before you look at the data**, or the effect comes out too large.
 - **The peak** is the lowest or highest point inside the window that is lower or higher than its neighbours. Where the curve only rises or falls through the window there is none, and the cell stays empty.
 - **Regression** uses the same factors for blinks and eye movements; the original method has factors of its own for each. They are learned from the trials after the mean of each condition is taken away. Brain waves that reach the eye channels are lost in part.
@@ -77,6 +80,8 @@ Open a recording in the [viewer](https://alexanderclemen.github.io/bleeg/js/dist
 ## Checked
 
 [`compare_study.py`](../tests/compare_study.py) repeats the study for six people with MNE, SciPy and NumPy, with regression and without anything about the eyes. The same trials are left, averages agree to 0.0001 µV, and t and p to one part in a million. In one person an electrode came loose and jumped by 400 mV; its averages agree to 0.001 µV, because bleeg filters each trial with 30 seconds around it and not with the whole recording.
+
+The same script cuts one of the two conditions in two and compares the pairs of the three with SciPy: t, intervals, p and `p_holm` agree to 14 digits.
 
 In 29 of the 30 people that we tried, unrelated words are 6.7 µV more negative from 0.3 to 0.5 s with regression (95 % 5.5 to 7.9) and 7.7 µV with ICA (6.3 to 9.1). The thirtieth has almost no right answers and is left out.
 

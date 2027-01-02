@@ -24,7 +24,7 @@ each function are the reference.
 | `fif.blood`, `ctf.blood`, `meg.blood` | MEG: headers and places of the samples in FIF files and CTF folders, trigger codes, projections |
 | `events.blood` | codes on a trigger channel and tables of events: `Recording.codes`, `status_events`, `events_name`, `Recording.event_table` |
 | `epochs.blood` | epochs and their mean: `plan_epochs`, `epochs`, `Mean`, `window_means` |
-| `stats.blood`, `effect.blood`, `anova.blood` | `t_test`, `fdr`, `cluster_test`; `effects`; `anova`, `anova_clusters` |
+| `stats.blood`, `effect.blood`, `anova.blood` | `t_test`, `fdr`, `holm`, `cluster_test`; `effects`; `anova`, `anova_clusters` |
 | `measures.blood` | many measures of a long recording at once: `measure`, `measure_names` |
 | `tangents.blood` | a line against its own past and its rhythms against each other: `tangents` |
 | `alike.blood` | how alike patterns are within people and between them: `alike` |

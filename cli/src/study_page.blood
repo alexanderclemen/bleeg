@@ -132,7 +132,28 @@ priv fn steps(q: Recipe) -> Vec<str> {
     out
 }
 
-fn page_of(all: Vec<Member>, u: Outcome, q: Recipe, v: Vec<Verdict>, clusters: str, text: str) -> str fails { Wrong } {
+/// More pairs than this are too long to read, and the page shows only those that differ.
+const MOST_PAIRS: u64 = 60
+
+/// Which conditions differ, for three or more.
+priv fn pairs_part(pairs: Vec<Pair>, q: Recipe, rows: u64, unit: str) -> str {
+    let sure = pairs.filter { a => a.p_pairs <= 0.05 }
+    let shown = if pairs.len() > MOST_PAIRS { sure.clone() } else { pairs.clone() }
+    let each = pairs.len() / rows
+    let o = "<h2>Which conditions differ</h2>\n<p>${if sure.len() == 0 { "No pair of conditions differs with a corrected p up to 0.05." } else { "${sure.len()} of ${pairs.len()} comparisons ${if sure.len() == 1 { "has" } else { "have" }} a corrected p up to 0.05${if shown.len() < pairs.len() { ". Only these are shown; all are in pairs.csv" } else { ", in bold" }}." }}</p>\n"
+    if shown.len() > 0 {
+        o.push("<div class=\"scroll\"><table><tr><th>Where</th><th class=\"text\">Window</th><th class=\"text\">Conditions</th><th>Difference ($unit)</th><th>95 % interval</th><th>d</th><th>t</th><th>p</th><th>Corrected p</th></tr>\n")
+        for a in shown {
+            let p = if a.p_pairs <= 0.05 { "<b>${chance(a.p_pairs)}</b>" } else { chance(a.p_pairs) }
+            o.push("<tr><td>${safe(a.v.row)}</td><td class=\"text\">${safe(q.windows[a.v.window].name)}</td><td class=\"text\">${safe(q.conditions[a.first].name)} minus ${safe(q.conditions[a.second].name)}</td><td>${short(a.v.difference)}</td><td>${short(a.v.low)} to ${short(a.v.high)}</td><td>${short(a.v.d)}</td><td>t(${short(a.v.df)}) = ${short(a.v.score)}</td><td>${chance(a.v.p)}</td><td>$p</td></tr>\n")
+        }
+        o.push("</table></div>\n")
+    }
+    o.push("<p class=\"quiet\">A paired t-test for every two conditions. The last p is corrected after Holm for the $each pairs of a place and window${if rows > 1 { ", but not for the $rows rows of the table above" } else { "" }}. The intervals and d are those of each pair by itself. A pair without a small p may still differ.</p>\n")
+    o
+}
+
+fn page_of(all: Vec<Member>, u: Outcome, q: Recipe, v: Vec<Verdict>, pairs: Vec<Pair>, clusters: str, text: str) -> str fails { Wrong } {
     let n = q.conditions.len()
     let unit = safe(u.people[0].unit)
     let o = std.bytes.Bytes.with_capacity(1000000)
@@ -151,6 +172,7 @@ fn page_of(all: Vec<Member>, u: Outcome, q: Recipe, v: Vec<Verdict>, clusters: s
         o.push_str("<td>${chance(r.p)}</td></tr>\n")
     }
     o.push_str("</table></div>\n<p class=\"quiet\">${if n > 2 { "An analysis of variance over the conditions, with p after Greenhouse and Geisser. " } else if n == 2 { "A paired t-test; d is the mean difference over the standard deviation of the differences. " } else { "A t-test against 0. " }}${if v.len() > 1 { "p isn't corrected for the ${v.len()} rows. " } else { "" }}It only means what it says when the windows and places were chosen before looking at these data.</p>\n")
+    if pairs.len() > 0 { o.push_str(pairs_part(pairs, q, v.len(), unit)) }
     if clusters.len() > 0 {
         let t = fields(clusters)
         let sure = [r.clone() for r in t[1..t.len()] if value_in(r[2]) <= 0.05]
@@ -182,6 +204,6 @@ fn page_of(all: Vec<Member>, u: Outcome, q: Recipe, v: Vec<Verdict>, clusters: s
     }
     o.push_str("</table></div>\n<h2>What was done</h2>\n<ol>")
     for s in steps(q) { o.push_str("<li>${safe(s)}</li>") }
-    o.push_str("</ol>\n<p>The recipe:</p>\n<pre>${safe(text)}</pre>\n<p class=\"quiet\">Beside this page: results.csv is the test, measures.csv has a row for each person, condition, place and window for R or SPSS, people.csv is the table of people, and the folder people holds everybody's averages.</p>\n<script>$SCRIPT</script>\n</body></html>\n")
+    o.push_str("</ol>\n<p>The recipe:</p>\n<pre>${safe(text)}</pre>\n<p class=\"quiet\">Beside this page: results.csv is the test, ${if pairs.len() > 0 { "pairs.csv compares every two conditions, " } else { "" }}measures.csv has a row for each person, condition, place and window for R or SPSS, people.csv is the table of people, and the folder people holds everybody's averages.</p>\n<script>$SCRIPT</script>\n</body></html>\n")
     o.to_str() ?? ""
 }

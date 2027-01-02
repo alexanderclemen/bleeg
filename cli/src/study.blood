@@ -259,7 +259,7 @@ struct Verdict {
     window: u64
     /// The mean of each condition over people.
     means: Vec<f64>
-    /// With one condition or two; nothing else is known of more.
+    /// With one condition or two; of more, `Pair` says it for every two.
     difference: f64 = std.f64.NAN
     low: f64 = std.f64.NAN
     high: f64 = std.f64.NAN
@@ -269,6 +269,16 @@ struct Verdict {
     df: f64
     df_error: f64 = std.f64.NAN
     p: f64
+}
+
+/// Two of three or more conditions in one row and window.
+struct Pair {
+    first: u64
+    second: u64
+    /// The first condition minus the second, as if there were no others.
+    v: Verdict
+    /// p corrected for the number of pairs in this row and window, after Holm.
+    p_pairs: f64
 }
 
 /// Persons × rows × windows for each condition.
@@ -314,11 +324,16 @@ priv fn verdicts(u: Outcome, q: Recipe, x: Vec<Vec<f64>>) -> Vec<Verdict> fails 
         }
         return out
     }
-    let second: Vec<f64> = if x.len() == 2 { x[1].clone() } else { [] }
-    let how = if x.len() == 2 { bleeg.Design.Paired } else { bleeg.Design.One }
-    let e = bleeg.effects(x[0], second, size, how, 0.95) catch { e => fail wrong(e) }
-    let t = bleeg.t_test(x[0], second, size, how) catch { e => fail wrong(e) }
-    for i in 0..size {
+    by_t(mut out, x[0], if x.len() == 2 { x[1].clone() } else { [] })?
+    out
+}
+
+/// Fill in a t-test of one condition against another in the same people, or against 0.
+priv fn by_t(mut out: Vec<Verdict>, first: Vec<f64>, second: Vec<f64>) fails { Wrong } {
+    let how = if second.len() > 0 { bleeg.Design.Paired } else { bleeg.Design.One }
+    let e = bleeg.effects(first, second, out.len(), how, 0.95) catch { e => fail wrong(e) }
+    let t = bleeg.t_test(first, second, out.len(), how) catch { e => fail wrong(e) }
+    for i in 0..out.len() {
         out[i].difference = e.difference[i]
         out[i].low = e.low[i]
         out[i].high = e.high[i]
@@ -326,6 +341,23 @@ priv fn verdicts(u: Outcome, q: Recipe, x: Vec<Vec<f64>>) -> Vec<Verdict> fails 
         out[i].score = t.t[i]
         out[i].df = t.df[i]
         out[i].p = t.p[i]
+    }
+}
+
+/// Which of three or more conditions differ: every two of them by a paired t-test, all pairs of a row and window together.
+priv fn pairs_of(v: Vec<Verdict>, x: Vec<Vec<f64>>) -> Vec<Pair> fails { Wrong } {
+    let tests: Vec<(u64, u64, Vec<Verdict>)> = []
+    for a in 0..x.len() {
+        for b in a + 1..x.len() {
+            let one: Vec<Verdict> = [Verdict { row: r.row.clone(), window: r.window, means: [r.means[a], r.means[b]], score: std.f64.NAN, df: 0.0, p: std.f64.NAN } for r in v]
+            by_t(mut one, x[a], x[b])?
+            tests.push((a, b, one))
+        }
+    }
+    let out: Vec<Pair> = []
+    for i in 0..v.len() {
+        let p = bleeg.holm([t.2[i].p for t in tests]) catch { e => fail wrong(e) }
+        for k in 0..tests.len() { out.push(Pair { first: tests[k].0, second: tests[k].1, v: tests[k].2[i].clone(), p_pairs: p[k] }) }
     }
     out
 }
@@ -345,6 +377,18 @@ priv fn results_table(v: Vec<Verdict>, u: Outcome, q: Recipe) -> Vec<u8> {
         for m in r.means { out.push_str(",$m") }
         let numbers: Vec<f64> = if many { [r.score, r.df, r.df_error, r.p] } else { [r.difference, r.low, r.high, r.d, r.score, r.df, r.p] }
         for x in numbers { out.push_str(",${given(x)}") }
+        out.push_str("\n")
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn pairs_table(pairs: Vec<Pair>, u: Outcome, q: Recipe) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("where,window,from,to,people,first,second,difference,low,high,d,t,df,p,p_holm\n")
+    for a in pairs {
+        let w = q.windows[a.v.window].clone()
+        out.push_str("${cell(a.v.row)},${cell(w.name)},${w.from},${w.to},${u.people.len()},${cell(q.conditions[a.first].name)},${cell(q.conditions[a.second].name)}")
+        for x in [a.v.difference, a.v.low, a.v.high, a.v.d, a.v.score, a.v.df, a.v.p, a.p_pairs] { out.push_str(",${given(x)}") }
         out.push_str("\n")
     }
     std.bytes.Bytes.into_vec(move out)
@@ -449,7 +493,7 @@ fn study(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails
         let there = std.sys.Fs.list(to) catch { _ => fail Wrong { why: "$to is there and is no folder" } }
         if there.len() > 0 && !there.any({ e => e.name == "study.html" || e.name == "people.csv" }) { fail Wrong { why: "the folder $to holds something else; name a new one for the results" } }
         // What an earlier run found out about somebody must not stand beside new results.
-        for name in ["study.html", "results.csv", "measures.csv", "clusters.csv", "people.csv"] {
+        for name in ["study.html", "results.csv", "pairs.csv", "measures.csv", "clusters.csv", "people.csv"] {
             if there.any({ e => e.name == name }) { std.sys.Fs.remove("$to/$name") catch { _ => fail Wrong { why: "could not replace $to/$name" } } }
         }
         for e in std.sys.Fs.list("$to/people") catch { _ => [] } {
@@ -480,12 +524,14 @@ fn study(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails
     let x = window_values(u, q)?
     let v = verdicts(u, q, x)?
     save("$to/results.csv", results_table(v, u, q))?
+    let pairs: Vec<Pair> = if x.len() > 2 { pairs_of(v, x)? } else { [] }
+    if pairs.len() > 0 { save("$to/pairs.csv", pairs_table(pairs, u, q))? }
     save("$to/measures.csv", measures_table(u, q, x))?
     let clusters: Vec<u8> = []
     if q.clusters {
         clusters = searched(u, q)?
         save("$to/clusters.csv", clusters.clone())?
     }
-    save("$to/study.html", std.bytes.of_str(page_of(all, u, q, v, std.text.from_utf8_slice(clusters) ?? "", text)?))?
+    save("$to/study.html", std.bytes.of_str(page_of(all, u, q, v, pairs, std.text.from_utf8_slice(clusters) ?? "", text)?))?
     tell("${u.people.len()} of ${all.len()} people are in the test. Open $to/study.html")
 }

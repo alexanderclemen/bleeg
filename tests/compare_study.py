@@ -126,4 +126,20 @@ for eyes in (False, True):
     t = stats.ttest_rel(w[:, 0], w[:, 1])
     check("t over people", abs(float(row["t"]) / t.statistic - 1), 1e-4)
     check("p over people", abs(float(row["p"]) / t.pvalue - 1), 1e-3)
+# Which of three conditions differ: one of the two is cut in two by its codes. The means of the windows were checked above.
+with open("recipe.txt", "w") as f: f.write("\n".join(l for l in RECIPE.replace("LIMIT", "250").replace("condition unrelated = 221, 222", "condition first = 221 then 201 not 202\ncondition second = 222").split("\n") if not l.startswith("eog")) + "window late = 0.5:0.7\n")
+subprocess.run([tool, "study", "recipe.txt", "out", *paths], check=True, capture_output=True)
+mean = {}
+for r in csv.DictReader(open("out/measures.csv")): mean.setdefault((r["window"], r["condition"]), []).append(float(r["mean"]))
+rows, off = list(csv.DictReader(open("out/pairs.csv"))), 0
+for window in ("N400", "late"):
+    mine = [r for r in rows if r["window"] == window]
+    t = [stats.ttest_rel(mean[window, r["first"]], mean[window, r["second"]]) for r in mine]
+    p = np.array([x.pvalue for x in t])
+    # Holm, written another way: the largest of the steps up to this one.
+    holm = [min(1, max((p >= q).sum() * q for q in p if q <= one)) for one in p]
+    for r, x, h in zip(mine, t, holm):
+        ci = x.confidence_interval(0.95)
+        for got, want in ((r["t"], x.statistic), (r["p"], x.pvalue), (r["low"], ci.low), (r["high"], ci.high), (r["p_holm"], h)): off = max(off, abs(float(got) / want - 1))
+check(f"{len(rows)} pairs of three conditions: t, interval, p and p after Holm", off, 1e-9)
 sys.exit(bad > 0)
